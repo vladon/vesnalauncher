@@ -13,7 +13,7 @@ import dev.vladon.vesna.launcher.workspace.WorkspaceItem
 
 @Database(
     entities = [WorkspaceItemEntity::class, FolderEntity::class, WorkspacePageEntity::class, WorkspaceGridEntity::class, WidgetEntity::class],
-    version = 7,
+    version = 8,
     exportSchema = true,
 )
 abstract class LauncherDatabase : RoomDatabase() {
@@ -63,12 +63,43 @@ abstract class LauncherDatabase : RoomDatabase() {
                         "`providerClass` TEXT NOT NULL, " +
                         "`pageId` INTEGER NOT NULL, " +
                         "`cellIndex` INTEGER NOT NULL, " +
-                        "`spanX` INTEGER NOT NULL DEFAULT 2, " +
-                        "`spanY` INTEGER NOT NULL DEFAULT 2, " +
-                        "`userSerial` INTEGER NOT NULL DEFAULT 0)",
+                        "`spanX` INTEGER NOT NULL, " +
+                        "`spanY` INTEGER NOT NULL, " +
+                        "`userSerial` INTEGER NOT NULL)",
                 )
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_widgets_pageId` ON `widgets` (`pageId`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_widgets_appWidgetId` ON `widgets` (`appWidgetId`)")
+            }
+        }
+
+        /**
+         * 7 → 8 (#267): the slice-1 migration created `widgets` with column
+         * defaults the entity does not declare, which Room's schema validation
+         * rejects on every launch of an upgraded database. Recreate the table
+         * in the exact Room-expected form, preserving any rows.
+         */
+        private val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `widgets_new` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`appWidgetId` INTEGER NOT NULL, " +
+                        "`providerPackage` TEXT NOT NULL, " +
+                        "`providerClass` TEXT NOT NULL, " +
+                        "`pageId` INTEGER NOT NULL, " +
+                        "`cellIndex` INTEGER NOT NULL, " +
+                        "`spanX` INTEGER NOT NULL, " +
+                        "`spanY` INTEGER NOT NULL, " +
+                        "`userSerial` INTEGER NOT NULL)",
+                )
+                db.execSQL(
+                    "INSERT INTO `widgets_new` (`id`, `appWidgetId`, `providerPackage`, `providerClass`, `pageId`, `cellIndex`, `spanX`, `spanY`, `userSerial`) " +
+                        "SELECT `id`, `appWidgetId`, `providerPackage`, `providerClass`, `pageId`, `cellIndex`, `spanX`, `spanY`, `userSerial` FROM `widgets`",
+                )
+                db.execSQL("DROP TABLE `widgets`")
+                db.execSQL("ALTER TABLE `widgets_new` RENAME TO `widgets`")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_widgets_appWidgetId` ON `widgets` (`appWidgetId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_widgets_pageId` ON `widgets` (`pageId`)")
             }
         }
 
@@ -152,7 +183,7 @@ abstract class LauncherDatabase : RoomDatabase() {
 
         fun build(appContext: Context): LauncherDatabase =
             Room.databaseBuilder(appContext, LauncherDatabase::class.java, "vesna-launcher.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                 .addCallback(DEFAULT_PAGE_SEED_CALLBACK)
                 .build()
     }
