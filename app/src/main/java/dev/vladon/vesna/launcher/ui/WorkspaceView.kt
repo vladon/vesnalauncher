@@ -624,8 +624,16 @@ class WorkspaceView @JvmOverloads constructor(
             if (cell == null || cell !in cells) removeViewAt(i)
         }
         for ((cell, content) in cells) {
-            val existing = findChildForCell(cell)
-            val view = existing ?: if (content is CellContent.WidgetCell) {
+            val wantWidget = content is CellContent.WidgetCell
+            var view = findChildForCell(cell)
+            // A stale tag mismatch (a widget child at a cell whose content
+            // became an app/folder, or the reverse) must not survive the
+            // rebind: replace the child with the correct view type.
+            if (view != null && (view is WidgetCellView) != wantWidget) {
+                removeView(view)
+                view = null
+            }
+            view = view ?: if (wantWidget) {
                 WidgetCellView(context).also {
                     it.tag = cell
                     addView(it)
