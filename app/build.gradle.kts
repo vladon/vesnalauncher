@@ -27,6 +27,7 @@ android {
     // Package the approved adaptive icon handoff directly so artwork cannot drift.
     sourceSets.getByName("main").res.directories.add(rootProject.file("design/system/adaptive-icon/res").path)
 
+
     signingConfigs {
         create("release") {
             // Signing material comes from CI secrets; local release builds stay
@@ -90,4 +91,5 @@ dependencies {
     androidTestImplementation(libs.androidx.test.core)
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.runner)
+
 }
