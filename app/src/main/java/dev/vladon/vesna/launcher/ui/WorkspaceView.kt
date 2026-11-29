@@ -198,7 +198,7 @@ class WorkspaceView @JvmOverloads constructor(
             if (field == value) return
             field = value
             for (index in 0 until childCount) {
-                val view = getChildAt(index) as AppIconView
+                val view = getChildAt(index) as? AppIconView ?: continue
                 if (boundContent[view.tag as Int] is CellContent.App) view.setAppNameVisible(value)
             }
         }
@@ -208,7 +208,7 @@ class WorkspaceView @JvmOverloads constructor(
         set(value) {
             if (field == value) return
             field = value
-            for (index in 0 until childCount) (getChildAt(index) as AppIconView).artworkScale = value
+            for (index in 0 until childCount) (getChildAt(index) as? AppIconView)?.artworkScale = value
         }
 
     private var lastCellW = 0
