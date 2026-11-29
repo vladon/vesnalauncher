@@ -1,6 +1,7 @@
 package dev.vladon.vesna.launcher.data
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 /**
@@ -10,7 +11,10 @@ import androidx.room.PrimaryKey
  * Created only after the host ID is bound (never before); deleted before
  * the host ID is released (ADR-WIDGET-1 ordering).
  */
-@Entity(tableName = "widgets")
+@Entity(
+    tableName = "widgets",
+    indices = [Index("appWidgetId"), Index("pageId")],
+)
 data class WidgetEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val appWidgetId: Int,
