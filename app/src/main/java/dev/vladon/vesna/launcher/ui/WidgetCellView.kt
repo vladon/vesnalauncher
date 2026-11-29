@@ -19,11 +19,31 @@ class WidgetCellView(context: Context) : FrameLayout(context) {
     /** Fired on a long press; taps still reach the live widget. */
     var onWidgetLongPress: (() -> Unit)? = null
 
+    /** Drag progress: the finger position in WorkspaceView-local coordinates. */
+    var onWidgetDragProgress: ((Float, Float) -> Unit)? = null
+    /** The drag ended: finger position and whether the stream was cancelled. */
+    var onWidgetDragEnd: ((Float, Float, Boolean) -> Unit)? = null
+    private var dragEngaged = false
+
     private val gestureDetector = GestureDetector(
         context,
         object : GestureDetector.SimpleOnGestureListener() {
             override fun onLongPress(e: MotionEvent) {
+                dragEngaged = true
                 onWidgetLongPress?.invoke()
+            }
+
+            override fun onScroll(
+                e1: MotionEvent?,
+                e2: MotionEvent,
+                distanceX: Float,
+                distanceY: Float,
+            ): Boolean {
+                if (dragEngaged) {
+                    onWidgetDragProgress?.invoke(x + e2.x, y + e2.y)
+                    return true
+                }
+                return false
             }
         },
     )
@@ -32,6 +52,22 @@ class WidgetCellView(context: Context) : FrameLayout(context) {
         // Observe the gesture for the cell options without stealing taps from
         // the platform host view.
         gestureDetector.onTouchEvent(ev)
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_MOVE ->
+                if (dragEngaged) onWidgetDragProgress?.invoke(x + ev.x, y + ev.y)
+            MotionEvent.ACTION_UP -> {
+                if (dragEngaged) {
+                    dragEngaged = false
+                    onWidgetDragEnd?.invoke(x + ev.x, y + ev.y, false)
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                if (dragEngaged) {
+                    dragEngaged = false
+                    onWidgetDragEnd?.invoke(x + ev.x, y + ev.y, true)
+                }
+            }
+        }
         return false
     }
 

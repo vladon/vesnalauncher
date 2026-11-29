@@ -64,6 +64,17 @@ class WorkspaceView @JvmOverloads constructor(
     /** The long-press options for a placed widget (ENG-102 slice 2b). */
     var onWidgetOptions: ((dev.vladon.vesna.launcher.data.WidgetEntity, View) -> Unit)? = null
 
+    // The widget drag gesture (ENG-102 slice 2c): a long press on a placed
+    // widget arms the drag; finger movement highlights the target cell;
+    // release on a free cell moves the widget, release on the same cell
+    // opens the options popup.
+    private var widgetDragEntity: dev.vladon.vesna.launcher.data.WidgetEntity? = null
+    private var widgetDragArmed = false
+    private var widgetDragActive = false
+    private var widgetDragLastX = 0f
+    private var widgetDragLastY = 0f
+    private var widgetDragFromCell = -1
+
     /** The pending widget move: set by the options, consumed by the next cell tap. */
     var widgetMoveTarget: dev.vladon.vesna.launcher.data.WidgetEntity? = null
     var onWidgetMoveCellPicked: ((dev.vladon.vesna.launcher.data.WidgetEntity, Int) -> Unit)? = null
@@ -332,7 +343,28 @@ class WorkspaceView @JvmOverloads constructor(
                     fireGesture(dev.vladon.vesna.launcher.settings.GestureId.TWO_FINGER_SWIPE_UP)
                 }
             }
-            if (!longPressed && !pageSwipe && !pageSwipeInterrupted) {
+        // An engaged widget drag owns the whole stream: no page swipes, no
+        // empty-grid gestures while the finger drags the widget.
+        if (widgetDragActive) {
+            when (action) {
+                MotionEvent.ACTION_MOVE -> reportWidgetDragProgress(ev.x, ev.y)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                    finishWidgetDrag(ev.x, ev.y, cancelled = action == MotionEvent.ACTION_CANCEL)
+            }
+            return true
+        }
+        // An engaged widget drag owns the whole stream: no page swipes, no
+        // empty-grid gestures while the finger drags the widget.
+        if (widgetDragActive) {
+            when (action) {
+                MotionEvent.ACTION_MOVE -> reportWidgetDragProgress(ev.x, ev.y)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                    finishWidgetDrag(ev.x, ev.y, cancelled = action == MotionEvent.ACTION_CANCEL)
+            }
+            return true
+        }
+        if (!longPressed && !pageSwipe && !pageSwipeInterrupted) {
+
                 val dx = abs(ev.x - downX)
                 pageSwipe = dx >= PAGE_SWIPE_DP * density && dx > abs(ev.y - downY) * 1.5f
                 if (pageSwipe) {
@@ -408,6 +440,30 @@ class WorkspaceView @JvmOverloads constructor(
         }
         if (action == MotionEvent.ACTION_DOWN) lastDownEmpty = emptyAreaPressed
         return handled
+    }
+
+    /** Highlights the drop target under the dragging finger. */
+    private fun reportWidgetDragProgress(x: Float, y: Float) {
+        widgetDragActive = true
+        val cell = cellAtLocal(x, y)
+        val entity = widgetDragEntity ?: return
+        showDropHighlight(if (cell != null && cell != entity.cellIndex) cell else null)
+    }
+
+    /** Drops the dragged widget: a free cell commits the move, the original cell opens the options. */
+    private fun finishWidgetDrag(x: Float, y: Float, cancelled: Boolean) {
+        val entity = widgetDragEntity
+        val fromCell = widgetDragFromCell
+        widgetDragEntity = null
+        widgetDragArmed = false
+        showDropHighlight(null)
+        if (cancelled || entity == null) return
+        val cell = cellAtLocal(x, y)
+        if (cell != null && cell != fromCell) {
+            onWidgetMoveCellPicked?.invoke(entity, cell)
+        } else {
+            findChildForCell(fromCell)?.let { onWidgetOptions?.invoke(entity, it) }
+        }
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -658,7 +714,13 @@ class WorkspaceView @JvmOverloads constructor(
                 view.contentDescription = context.getString(R.string.widget_cell_description)
                 // The long press arrives through the cell's own gesture
                 // detector: the host view consumes ordinary taps.
-                view.onWidgetLongPress = { onWidgetOptions?.invoke(content.widget, view) }
+                view.onWidgetDragProgress = { x, y -> reportWidgetDragProgress(x, y) }
+                view.onWidgetDragEnd = { x, y, cancelled -> finishWidgetDrag(x, y, cancelled) }
+                view.onWidgetLongPress = {
+                    widgetDragEntity = content.widget
+                    widgetDragFromCell = cell
+                    widgetDragArmed = true
+                }
                 val moveTarget = widgetMoveTarget
                 view.setOnClickListener {
                     if (moveTarget != null) {
