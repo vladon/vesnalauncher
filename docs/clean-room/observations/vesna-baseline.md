@@ -5473,3 +5473,17 @@ exercised on an isolated Android 15 AVD with Nova 9.0.1 as system Home.
   (ADR-NOTIF-1 revision required), Dynamic-style mapping, test button.
 - Evidence: `parity163-fresh119.png`, `parity163-menu.png`,
   `parity162-migration-crash/full.txt`.
+
+### OBS-176 addendum 3 — the #267 migration defect precisely diagnosed
+
+- The upgrade repro on a v0.4.92-era fresh-seed database: the 119 upgrade **launched
+  successfully this time** (TotalTime 6184 ms WARM) — the earlier crash depended on the
+  database state that had passed through the 95→107→111 upgrade chain (data-dependent).
+- The persistent crash-buffer record yielded the FULL Expected/Found TableInfo dump:
+  the `widgets` **columns are identical** (9 columns, same names/notNull/pk), and the
+  mismatch is the **indices**: the migration created `index_widgets_appWidgetId` and
+  `index_widgets_pageId` (both unique=false) while `WidgetEntity` declares no indices.
+  Room's TableInfo.equals fails on the indices → the crash loop.
+- Precise diagnosis + fix directions posted on #267 (comment 7261196265): drop the
+  extra CREATE INDEX statements from the migration, or declare the indices on the
+  entity. Full dump: `parity163-migration-full.txt`.
