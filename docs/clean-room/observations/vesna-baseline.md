@@ -5487,3 +5487,21 @@ exercised on an isolated Android 15 AVD with Nova 9.0.1 as system Home.
 - Precise diagnosis + fix directions posted on #267 (comment 7261196265): drop the
   extra CREATE INDEX statements from the migration, or declare the indices on the
   entity. Full dump: `parity163-migration-full.txt`.
+
+### OBS-176 addendum 4 — refined bisect: the breaking release is v0.4.111
+
+- Upgrade-chain bisect with a fresh-seeded database per step (`pm clear` between
+  versions; cross-version data incompatible): v0.4.92 fresh seed → 95 → 107 all launch
+  (COLD 4357/4917/4106 ms), **v0.4.111 kills the launcher** (install Success, launch →
+  pid DEAD, focus falls to Nova); the subsequent v0.4.119 install then failed
+  (post-crash package state) until a recovery pass.
+- **Breaking release: v0.4.111 (versionCode 116) — the ENG-102 slice 1 widget host
+  (#256, 3bbaaf24)**, the commit introducing the `widgets` table and its migration.
+  v0.4.119 inherits the broken migration on any pre-slice-1 database.
+- Full findings posted on #267 (comments 7261196265 + 7261420782): columns identical,
+  mismatch = the two `index_widgets_*` indices the migration creates while the entity
+  declares none; fix directions (drop the CREATE INDEX statements or declare the
+  @Index annotations); repro = any database predating slice 1.
+- The 17-pin restored layout was consumed by the bisect wipes (pm clear); the AVD now
+  runs the v0.4.119 fresh-seeded state; the exact pre-bisect layout map remains in
+  `parity161-baseline.json` if a rebuild is needed.
