@@ -9,6 +9,7 @@
 
 <p align="center">
   <a href="https://github.com/vladon/vesnalauncher/releases/latest"><strong>Get the signed APK</strong></a><br>
+  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium%3A%2F%2Fapp%2F%257B%2522id%2522%253A%2522dev.vladon.vesna.launcher%2522%252C%2522url%2522%253A%2522https%253A%252F%252Fgithub.com%252Fvladon%252Fvesnalauncher%2522%252C%2522author%2522%253A%2522vladon%2522%252C%2522name%2522%253A%2522Vesna%2520Launcher%2522%257D"><img src="./design/readme/badge-obtainium.png" alt="Add Vesna Launcher to Obtainium" width="161"></a><br>
   <a href="#features">Features</a>
   · <a href="#design">Design</a>
   · <a href="#build">Build</a>
