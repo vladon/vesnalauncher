@@ -166,6 +166,12 @@ free 2x2 cell, and the live `AppWidgetHostView` render (recorded in
 widget long-press options, the remove with undo (the record first, the
 binding released after the undo window), recorded in
 [VESNA-QA-WIDGET-REMOVAL](verification/VESNA-QA-WIDGET-REMOVAL.md).
+**Slice 2c shipped (v0.4.116-v0.4.123):** move (options + drag gesture),
+resize (Widen/Narrow/Taller/Shorter with occupancy validation), and the
+drag gesture for placed widgets (long press arms, finger drag drops the
+widget on a free cell; release on the same cell opens the options).
+The widget stack is feature-complete: place, browse catalog, remove with
+undo, move, resize, drag gesture.
 Before enabling placement, verify provider configuration cancellation,
 restart recovery, and restore behavior against that contract. Removal with
 undo (`WIDGET-102`) is a separate interaction.
