@@ -5505,3 +5505,19 @@ exercised on an isolated Android 15 AVD with Nova 9.0.1 as system Home.
 - The 17-pin restored layout was consumed by the bisect wipes (pm clear); the AVD now
   runs the v0.4.119 fresh-seeded state; the exact pre-bisect layout map remains in
   `parity161-baseline.json` if a rebuild is needed.
+
+### OBS-177 addendum — picker catalog verified; snapshot cycle 0.4.119 completed
+
+- The **Add widget → picker catalog verified on device**: the dialog renders the
+  **Search widgets** field (searchable per #261) and a grouped catalog with sizes
+  (Chrome Shortcuts 4×2, Chrome Dino 4×5, Chrome bookmarks 4×5, Chrome search) — the
+  WIDGET-001..008/#149 picker surface works from a fresh database.
+- Snapshot cycle corrected: the first `baseline_research_0.4.119` save actually baked
+  the **v0.4.111 state** (the bisect had left v0.4.111 installed — the "install 119"
+  in that pass had failed on a vanished TEMP apk and I missed it). Re-installed
+  v0.4.119 (asset `ab029ec8…` re-verified), pm clear, re-saved the snapshot over the
+  true 0.4.119 state and proved the reload (versionName 0.4.119, Vesna focused,
+  no pills). `baseline_research_0.4.107` had been deleted earlier as planned.
+- Lesson recorded: after ANY bisect/upgrade chain, re-check `dumpsys package
+  versionName` IMMEDIATELY before snapshot save — the save bakes whatever is
+  installed, not what was intended.
