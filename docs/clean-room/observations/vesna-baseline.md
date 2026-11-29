@@ -5445,3 +5445,31 @@ exercised on an isolated Android 15 AVD with Nova 9.0.1 as system Home.
 - Item re-verified: **Work tab always-on** (bar without the switch) and **#231 dock
   labels** (full «Calendar»/«Camera» after re-adding dock pins — the px/sp fix works
   on the release).
+
+## OBS-VESNA-177 — v0.4.119: CRITICAL upgrade crash (#267); gesture-only desktop verified; widget picker landed
+
+- **CRITICAL DEFECT (#267)**: upgrading to v0.4.119 over pre-widgets data crash-loops
+  the launcher — Room rejects the ENG-102 widgets-table migration
+  (`Migration didn't properly handle: widgets(WidgetEntity)`, FATAL on every start,
+  Nova takes over). Fresh install (pm clear) is unaffected: v0.4.119 launches
+  (8224 ms COLD) and the widget feature works from scratch. Repro path + Expected
+  schema captured (`parity162-migration-crash.txt`); the Found section was truncated
+  by the logcat buffer. Filed as #267.
+- **Gesture-only desktop VERIFIED on v0.4.119** (#254 landed in v0.4.109): no
+  Home options / Open app drawer pills on the workspace (dump + screenshot); the
+  long-press empty-space menu works with all items preserved: Vesna settings, Set
+  wallpaper, Default launcher, **Add widget** (the #149/#261 picker entry), Add home
+  page. Nova-presentation parity reached for the pills surface.
+- **Widget ecosystem quick-verify** (ENG-102 slices in 112-119): Add widget entry
+  present in the Home options menu on the fresh database — the picker pipeline works
+  from scratch; deeper placement/resize/undo verification next cycle.
+- **Dock labels FULL on 0.4.119** (the #231 px/sp fix holds; the dock pins survived
+  pm clear re-seed: Calendar ×2 / Camera ×2 with work twins).
+- Upgrade-bisect result (from the previous pass): v0.4.92-94 dock labels full,
+  v0.4.95 truncated — the breaking commit was #229 (79b72ec); the dock-label
+  px/sp regression was fixed in #235 (v0.4.96) per the dev's release notes.
+- Audit statuses: §1 item 5 (pills) → RESOLVED+verified on v0.4.119; §2 item 22
+  (widget picker) → implemented, quick-verified; remaining: popup-content toggle
+  (ADR-NOTIF-1 revision required), Dynamic-style mapping, test button.
+- Evidence: `parity163-fresh119.png`, `parity163-menu.png`,
+  `parity162-migration-crash/full.txt`.
