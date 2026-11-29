@@ -164,9 +164,15 @@ abstract class LauncherDatabase : RoomDatabase() {
             }
         }
 
+        /** Every migration in order; exposed for MigrationTestHelper-based tests. */
+        internal val MIGRATIONS_1_TO_8: Array<Migration> = arrayOf(
+            MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
+            MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
+        )
+
         fun build(appContext: Context): LauncherDatabase =
             Room.databaseBuilder(appContext, LauncherDatabase::class.java, "vesna-launcher.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+                .addMigrations(*MIGRATIONS_1_TO_8)
                 .addCallback(DEFAULT_PAGE_SEED_CALLBACK)
                 .build()
     }
