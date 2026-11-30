@@ -47,3 +47,26 @@ full-copy Nova-parity direction:
   routes.
 - The Home options menu itself (wallpaper, pages, settings) stays
   reachable through the long-press and the accessibility actions.
+
+## Essential gestures follow-up (CAND-202, 2026-11-30)
+
+Approved after the pills removal: the essential-gestures settings.
+Implemented in v0.4.124-v0.4.125:
+
+- **The swipe-up is an assignable gesture** (R-GESTURE-112.1): one owner
+  per gesture stream, routed through the binding dispatcher regardless of
+  the swipe start zone. The preset binding opens the drawer, so the
+  gesture-only desktop behavior is unchanged until the user rebinds.
+- **The drawer-open gesture is a separate setting** (R-GESTURE-100.6):
+  «Список приложений» ▸ «Открывать свайпом вверх» (default on). Turning
+  it off frees the swipe-up for its gesture-assignment binding; the
+  drawer stays reachable through the search pill (R-GESTURE-112.4).
+- **The Home-button binding** (R-GESTURE-100.5): default none = plain
+  HOME. When bound with the Nova-style scope «Только на главной
+  странице», the first press of the Home button returns to the main home
+  page (paging-aware: the main page is the one pinned as main, not merely
+  the first), and a press on the main page runs the bound action through
+  the single gesture-action dispatcher (R-GESTURE-112.2).
+
+All routes verified on-device (emulator + Pixel 9a, v0.4.124-v0.4.125).
+
