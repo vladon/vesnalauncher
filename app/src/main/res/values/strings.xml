@@ -283,4 +283,5 @@
     <string name="widget_resize_taller">Make taller</string>
     <string name="widget_resize_shorter">Make shorter</string>
     <string name="widget_resize_no_room">No room to resize here</string>
+    <string name="settings_gesture_swipe_up">Swipe up (workspace)</string>
 </resources>

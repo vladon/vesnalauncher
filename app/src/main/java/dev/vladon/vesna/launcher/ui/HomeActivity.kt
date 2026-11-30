@@ -388,7 +388,7 @@ class HomeActivity : ComponentActivity() {
             if (effectiveLayoutLocked()) showLockedWorkspaceSnackbar()
             else showLauncherMenu()
         }
-        workspace.onSwipeUp = ::openDrawer
+        workspace.onSwipeUp = { handleGesture(dev.vladon.vesna.launcher.settings.GestureId.SWIPE_UP) }
         workspace.onSwipePage = ::stepPage
         workspace.onGesture = ::handleGesture
         workspace.onGestureOpenDrawer = ::openDrawer

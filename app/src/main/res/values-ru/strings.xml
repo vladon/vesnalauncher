@@ -287,4 +287,5 @@
     <string name="widget_resize_taller">Сделать выше</string>
     <string name="widget_resize_shorter">Сделать ниже</string>
     <string name="widget_resize_no_room">Здесь нет места для изменения размера</string>
+    <string name="settings_gesture_swipe_up">Свайп вверх (рабочий стол)</string>
 </resources>
