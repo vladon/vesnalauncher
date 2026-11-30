@@ -103,7 +103,7 @@ class LauncherController(
     /**
      * The catalogue the drawer shows. It starts on the fast phase-1 list (labels
      * with pending icons) and is replaced by the fully decoded one after the
-     * first frame — the workspace never rebinds for it.
+     * first frame — a second pass decodes the rest and re-emits so pending artwork lands (#283).
      */
     private val drawerCatalogue = MutableStateFlow<List<LauncherApp>>(emptyList())
     val drawerApps: StateFlow<List<LauncherApp>> = drawerCatalogue.asStateFlow()
@@ -724,7 +724,8 @@ class LauncherController(
      *
      * Two phases: the first catalogue decodes icons only for the saved layout
      * (the tiles the first frame shows) so Home renders without waiting for one
-     * launcher IPC per app; the drawer's icons then arrive in a second pass.
+     * launcher IPC per app; a second pass decodes the rest and re-emits so pending
+     * artwork lands (#283).
      */
     private suspend fun refresh(quickPhase: Boolean = true, added: PackageEvent.Added? = null): Unit = refreshMutex.withLock {
         // The fast phase (process init) decodes icons only for the tiles the first
@@ -751,10 +752,13 @@ class LauncherController(
         val deferred = if (quickPhase) catalogue.apps.count { it.icon == null } else 0
         if (deferred > 0) {
             // Let the fast catalogue propagate to Home before the slower full decode.
-            // Only the drawer takes the fully decoded list — the workspace keeps the
-            // fast one, so its tiles never rebind for artwork alone.
             yield()
-            drawerCatalogue.value = discoverApps(decodeIconsFor = null).apps
+            // #283: on first run the layout is seeded with no saved keys, so the fast
+            // phase decodes zero icons. Re-emit the fully decoded catalogue so workspace
+            // tiles bind with artwork instead of staying label-only until restart.
+            val full = discoverApps(decodeIconsFor = null)
+            appCatalogue.value = full
+            drawerCatalogue.value = full.apps
         }
     }
 }
