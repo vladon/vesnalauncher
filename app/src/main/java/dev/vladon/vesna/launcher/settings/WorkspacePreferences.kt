@@ -58,6 +58,12 @@ internal class WorkspacePreferences(private val prefs: SharedPreferences) {
      */
     fun gestureBinding(gesture: GestureId): GestureAction {
         val stored = prefs.getString(gesture.preferenceKey, null)
+        // Preset bindings (CAND-202 / R-GESTURE-100.1): the swipe-up opens
+        // the drawer and the swipe-down expands notifications while the
+        // preference is unset; an explicit «Не назначено» persists and wins.
+        if (stored == null && gesture == GestureId.SWIPE_UP) {
+            return GestureAction.OPEN_DRAWER
+        }
         if (stored == null && gesture == GestureId.SWIPE_DOWN) {
             return GestureAction.EXPAND_NOTIFICATIONS
         }

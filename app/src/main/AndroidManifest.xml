@@ -69,6 +69,7 @@
                 <data android:scheme="vesna" android:host="settings" android:path="/app-drawer" />
                 <data android:scheme="vesna" android:host="settings" android:path="/appearance" />
                 <data android:scheme="vesna" android:host="settings" android:path="/about" />
+                <data android:scheme="vesna" android:host="settings" android:path="/gestures" />
             </intent-filter>
         </activity>
 

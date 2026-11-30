@@ -833,6 +833,7 @@ private fun GesturesSettings(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         val gestures = listOf(
+            GestureId.SWIPE_UP to R.string.settings_gesture_swipe_up,
             GestureId.SWIPE_DOWN to R.string.settings_gesture_swipe_down,
             GestureId.DOUBLE_TAP to R.string.settings_gesture_double_tap,
             GestureId.TWO_FINGER_SWIPE_UP to R.string.settings_gesture_two_finger_up,
