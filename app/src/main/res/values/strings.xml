@@ -284,4 +284,8 @@
     <string name="widget_resize_shorter">Make shorter</string>
     <string name="widget_resize_no_room">No room to resize here</string>
     <string name="settings_gesture_swipe_up">Swipe up (workspace)</string>
+    <string name="settings_gesture_home_button">Home button</string>
+    <string name="settings_gesture_home_main_page_only">Home button acts only on the main page</string>
+    <string name="drawer_opens_by_swipe">Open the app drawer by swiping up</string>
+    <string name="drawer_opens_by_swipe_detail">The swipe-up gesture opens the app drawer; turning it off frees the gesture for its assignment</string>
 </resources>

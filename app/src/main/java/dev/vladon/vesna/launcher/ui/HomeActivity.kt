@@ -388,7 +388,13 @@ class HomeActivity : ComponentActivity() {
             if (effectiveLayoutLocked()) showLockedWorkspaceSnackbar()
             else showLauncherMenu()
         }
-        workspace.onSwipeUp = { handleGesture(dev.vladon.vesna.launcher.settings.GestureId.SWIPE_UP) }
+        workspace.onSwipeUp = {
+            // CAND-202 (R-GESTURE-100.6): the drawer-open swipe is a separate
+            // setting; when it is off, the swipe-up falls back to its
+            // gesture-assignment binding.
+            if (workspacePreferences.drawerOpensBySwipe) openDrawer()
+            else handleGesture(dev.vladon.vesna.launcher.settings.GestureId.SWIPE_UP)
+        }
         workspace.onSwipePage = ::stepPage
         workspace.onGesture = ::handleGesture
         workspace.onGestureOpenDrawer = ::openDrawer
@@ -814,15 +820,39 @@ class HomeActivity : ComponentActivity() {
         if (dragSource != null || workspace.isDragging || edgePageDrag != null ||
             folderDialog != null || activePopup != null || backCallback.isEnabled
         ) return
-        when (workspacePreferences.gestureBinding(gesture)) {
-            GestureAction.OPEN_DRAWER -> drawer.open()
-            GestureAction.OPEN_SEARCH -> openDrawerWithSearch()
-            GestureAction.OPEN_SETTINGS -> startActivity(Intent(this, dev.vladon.vesna.launcher.settings.SettingsActivity::class.java))
-            GestureAction.EXPAND_NOTIFICATIONS -> expandNotifications()
-            GestureAction.NONE -> {}
+        performGestureAction(workspacePreferences.gestureBinding(gesture))
+    }
+
+    /** The single dispatcher for every bound gesture action (R-GESTURE-112.2). */
+    private fun performGestureAction(action: dev.vladon.vesna.launcher.settings.GestureAction) {
+        when (action) {
+            dev.vladon.vesna.launcher.settings.GestureAction.OPEN_DRAWER -> drawer.open()
+            dev.vladon.vesna.launcher.settings.GestureAction.OPEN_SEARCH -> openDrawerWithSearch()
+            dev.vladon.vesna.launcher.settings.GestureAction.OPEN_SETTINGS ->
+                startActivity(Intent(this, dev.vladon.vesna.launcher.settings.SettingsActivity::class.java))
+            dev.vladon.vesna.launcher.settings.GestureAction.EXPAND_NOTIFICATIONS -> expandNotifications()
+            dev.vladon.vesna.launcher.settings.GestureAction.NONE -> {}
         }
     }
 
+    /**
+     * CAND-202 (R-GESTURE-100.5): the Home-button binding. The first press of
+     * the Home button returns to the main home page (unless the binding is
+     * scoped «only on the main page» and the main page is already active, or
+     * the binding is NONE - plain HOME), and a press on the main page runs
+     * the bound action.
+     */
+    private fun dispatchHomeButton(fromSystemHome: Boolean) {
+        val binding = workspacePreferences.homeButtonBinding
+        if (binding == dev.vladon.vesna.launcher.settings.GestureAction.NONE) return
+        val mainId = controller.mainPageId()
+        val onMainPage = !renderedState.pageIds.contains(mainId) || renderedState.activePageId == mainId
+        if (!onMainPage && workspacePreferences.homeButtonMainPageOnly) {
+            controller.selectWorkspacePage(mainId)
+            return
+        }
+        performGestureAction(binding)
+    }
     /**
      * #183: expands the notification shade from the swipe-down gesture via the
      * status bar service. The accessor is a greylist reflection — wrapped so a
@@ -922,7 +952,12 @@ class HomeActivity : ComponentActivity() {
             dismissFolderAppPicker()
             dismissFolderDialog()
         }
-        if (fromSystemHome) drawer.closeForHome() else drawer.close()
+        if (fromSystemHome) {
+            drawer.closeForHome()
+            dispatchHomeButton(true)
+        } else {
+            drawer.close()
+        }
     }
 
     private fun showPopup(popup: VesnaPopupMenu) {

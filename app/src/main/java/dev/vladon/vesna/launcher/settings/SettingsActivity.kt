@@ -93,6 +93,9 @@ class SettingsActivity : ComponentActivity() {
     private var closeDrawerOnLaunch by mutableStateOf(false)
     private var rememberDrawerPosition by mutableStateOf(false)
     private var showKeyboardOnDrawerOpen by mutableStateOf(false)
+    private var drawerOpensBySwipe by mutableStateOf(true)
+    private var homeButtonBinding by mutableStateOf(dev.vladon.vesna.launcher.settings.GestureAction.NONE)
+    private var homeButtonMainPageOnly by mutableStateOf(true)
     private var drawerSearchActions by mutableStateOf(false)
     private var drawerBackground by mutableStateOf(DrawerBackgroundMode.THEME)
     private var drawerIconPercent by mutableStateOf(IconScale.DEFAULT)
@@ -166,11 +169,17 @@ class SettingsActivity : ComponentActivity() {
                         showAppNames = showAppNames,
                         onShowAppNamesChanged = ::changeAppNameVisibility,
                         layoutLocked = layoutLocked,
+                        drawerOpensBySwipe = drawerOpensBySwipe,
+                        onDrawerOpensBySwipeChanged = { enabled -> drawerOpensBySwipe = enabled },
                         onLayoutLockedChanged = { locked ->
                             workspace.layoutLocked = locked
                             layoutLocked = locked
                         },
                         autoRelock = autoRelock,
+                        homeButtonBinding = homeButtonBinding,
+                        onHomeButtonBindingChanged = { action -> homeButtonBinding = action },
+                        homeButtonMainPageOnly = homeButtonMainPageOnly,
+                        onHomeButtonMainPageOnlyChanged = { enabled -> homeButtonMainPageOnly = enabled },
                         onAutoRelockChanged = { enabled ->
                             workspace.autoRelock = enabled
                             autoRelock = enabled
@@ -369,6 +378,9 @@ class SettingsActivity : ComponentActivity() {
         closeDrawerOnLaunch = drawerPreferences.closeOnLaunch
         rememberDrawerPosition = drawerPreferences.rememberPosition
         showKeyboardOnDrawerOpen = drawerPreferences.keyboardOnOpen
+        drawerOpensBySwipe = workspace.drawerOpensBySwipe
+        homeButtonBinding = workspace.homeButtonBinding
+        homeButtonMainPageOnly = workspace.homeButtonMainPageOnly
         drawerSearchActions = drawerPreferences.externalSearchActions
         drawerBackground = drawerPreferences.background
         homeIconPercent = workspace.iconScalePercent
