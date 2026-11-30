@@ -248,7 +248,7 @@ and an explicit approval before becoming engineering work:
 | ID | Candidate | Notes |
 |---|---|---|
 | CAND-201 | Appearance/theming | Themes, icon customization; research `appearance` spec at the pinned commit |
-| CAND-202 | Essential gestures | Drawer-open settings, gesture assignment; blocked on live binding-value validation (research follow-up `ee15ed5`) |
+| CAND-202 | Essential gestures | **Approved, slice 1 shipped in v0.4.124**: the workspace swipe-up is an assignable gesture (preset: drawer; explicit bindings override), wired through the binding dispatcher; the settings catalog lists it with the full action group, and `vesna://settings/gestures` resolves. Remaining slices: the drawer-open gesture as a separate setting (R-GESTURE-100.6) and the home-button binding (R-GESTURE-100.5). |
 | CAND-203 | Icon packs | Depends on appearance direction |
 | CAND-204 | Extended dock/grid/folder capacity | More slots/rows/folder sizes; interacts with `DOCK-100`/`FOLDER-*` research gaps |
 | CAND-205 | Accessibility | Content descriptions, focus order, TalkTeX-style navigation audit |
