@@ -140,8 +140,14 @@ internal fun SettingsScreen(
     onShowAppNamesChanged: (Boolean) -> Unit,
     layoutLocked: Boolean,
     onLayoutLockedChanged: (Boolean) -> Unit,
+    drawerOpensBySwipe: Boolean,
+    onDrawerOpensBySwipeChanged: (Boolean) -> Unit,
     autoRelock: Boolean,
     onAutoRelockChanged: (Boolean) -> Unit,
+    homeButtonBinding: GestureAction,
+    onHomeButtonBindingChanged: (GestureAction) -> Unit,
+    homeButtonMainPageOnly: Boolean,
+    onHomeButtonMainPageOnlyChanged: (Boolean) -> Unit,
     searchBarPlacement: HomeSearchBarPlacement,
     labelFontScalePercent: Int,
     onLabelFontScaleChanged: (Int) -> Unit,
@@ -417,6 +423,7 @@ internal fun SettingsScreen(
                                 )
                             }
                             SettingsPage.APP_DRAWER -> DrawerAppSettings(
+                                drawerOpensBySwipe, onDrawerOpensBySwipeChanged,
                                 drawerLayoutMode, onDrawerLayoutModeSelected,
                                 drawerBackground, onDrawerBackgroundSelected,
                                 closeDrawerOnLaunch, onCloseDrawerOnLaunchChanged,
@@ -461,7 +468,11 @@ internal fun SettingsScreen(
                                     )
                                 }
                             }
-                            SettingsPage.GESTURES -> GesturesSettings(gestureBindings, onGestureBindingChanged)
+                            SettingsPage.GESTURES -> GesturesSettings(
+                                gestureBindings, onGestureBindingChanged,
+                                homeButtonBinding, onHomeButtonBindingChanged,
+                                homeButtonMainPageOnly, onHomeButtonMainPageOnlyChanged,
+                            )
                             SettingsPage.ABOUT -> AboutContent(versionName)
                         }
                     }
@@ -824,6 +835,10 @@ private fun SettingsSwitch(
 private fun GesturesSettings(
     bindings: Map<GestureId, GestureAction>,
     onBind: (GestureId, GestureAction) -> Unit,
+    homeButtonBinding: GestureAction,
+    onHomeButtonBindingChanged: (GestureAction) -> Unit,
+    homeButtonMainPageOnly: Boolean,
+    onHomeButtonMainPageOnlyChanged: (Boolean) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         val hint = stringResource(R.string.settings_gesture_service_hint)
@@ -869,6 +884,41 @@ private fun GesturesSettings(
                         Text(stringResource(actionLabel), Modifier.padding(start = 8.dp))
                     }
                 }
+            }
+            // CAND-202 (R-GESTURE-100.5): the Home-button binding with the
+            // main-page scope option.
+            Text(
+                text = stringResource(R.string.settings_gesture_home_button),
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.semantics { heading() },
+            )
+            Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                for ((action, actionLabel) in actions) {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .selectable(
+                                selected = homeButtonBinding == action,
+                                role = Role.RadioButton,
+                                onClick = { onHomeButtonBindingChanged(action) },
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = homeButtonBinding == action, onClick = null)
+                        Text(stringResource(actionLabel), Modifier.padding(start = 8.dp))
+                    }
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(stringResource(R.string.settings_gesture_home_main_page_only))
+                Spacer(Modifier.weight(1f))
+                Switch(
+                    checked = homeButtonMainPageOnly,
+                    onCheckedChange = onHomeButtonMainPageOnlyChanged,
+                )
             }
         }
     }
@@ -1306,6 +1356,8 @@ private fun DockCapacitySettings(
 
 @Composable
 private fun DrawerAppSettings(
+    opensBySwipe: Boolean,
+    onOpensBySwipeChanged: (Boolean) -> Unit,
     layoutMode: DrawerLayoutMode,
     onLayoutModeSelected: (DrawerLayoutMode) -> Unit,
     background: DrawerBackgroundMode,
@@ -1384,6 +1436,14 @@ private fun DrawerAppSettings(
                 SettingsSwitch(
                     R.string.settings_drawer_show_keyboard, R.string.settings_drawer_show_keyboard_detail,
                     showKeyboard, onShowKeyboardChanged,
+                )
+            }
+        }
+        item(key = "drawer-opens-by-swipe") {
+            SearchTarget(false) {
+                SettingsSwitch(
+                    R.string.drawer_opens_by_swipe, R.string.drawer_opens_by_swipe_detail,
+                    opensBySwipe, onOpensBySwipeChanged,
                 )
             }
         }

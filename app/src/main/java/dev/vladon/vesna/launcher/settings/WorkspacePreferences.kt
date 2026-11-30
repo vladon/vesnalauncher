@@ -58,18 +58,37 @@ internal class WorkspacePreferences(private val prefs: SharedPreferences) {
      */
     fun gestureBinding(gesture: GestureId): GestureAction {
         val stored = prefs.getString(gesture.preferenceKey, null)
-        // Preset bindings (CAND-202 / R-GESTURE-100.1): the swipe-up opens
-        // the drawer and the swipe-down expands notifications while the
-        // preference is unset; an explicit «Не назначено» persists and wins.
-        if (stored == null && gesture == GestureId.SWIPE_UP) {
-            return GestureAction.OPEN_DRAWER
-        }
+        // Preset binding (CAND-202 / R-GESTURE-100.1): the swipe-down expands
+        // notifications while the preference is unset; an explicit
+        // «Не назначено» persists and wins. The swipe-up is gated by the
+        // drawer-open toggle (R-GESTURE-100.6) before this lookup.
         if (stored == null && gesture == GestureId.SWIPE_DOWN) {
             return GestureAction.EXPAND_NOTIFICATIONS
         }
         return GestureAction.fromPreference(stored)
     }
 
+    /** R-GESTURE-100.6: whether the swipe-up opens the app drawer (independent
+     * of the gesture-assignment catalog). */
+    var drawerOpensBySwipe: Boolean
+        get() = prefs.getBoolean(DRAWER_OPENS_BY_SWIPE, true)
+        set(value) {
+            prefs.edit { putBoolean(DRAWER_OPENS_BY_SWIPE, value) }
+        }
+
+    /** R-GESTURE-100.5: the action bound to the device Home button. */
+    var homeButtonBinding: GestureAction
+        get() = GestureAction.fromPreference(prefs.getString(HOME_BUTTON_ACTION, null))
+        set(value) {
+            prefs.edit { putString(HOME_BUTTON_ACTION, value.preferenceValue) }
+        }
+
+    /** R-GESTURE-100.5: the Home button acts only on the main home page. */
+    var homeButtonMainPageOnly: Boolean
+        get() = prefs.getBoolean(HOME_BUTTON_MAIN_PAGE_ONLY, true)
+        set(value) {
+            prefs.edit { putBoolean(HOME_BUTTON_MAIN_PAGE_ONLY, value) }
+        }
     fun setGestureBinding(gesture: GestureId, action: GestureAction) {
         prefs.edit { putString(gesture.preferenceKey, action.preferenceValue) }
     }
@@ -115,6 +134,9 @@ internal class WorkspacePreferences(private val prefs: SharedPreferences) {
 
     companion object {
         const val LAYOUT_LOCKED = "workspace_layout_locked"
+        private const val DRAWER_OPENS_BY_SWIPE = "drawer_opens_by_swipe"
+        private const val HOME_BUTTON_ACTION = "gesture_home_button"
+        private const val HOME_BUTTON_MAIN_PAGE_ONLY = "gesture_home_button_main_page_only"
         private const val PIN_NEW_APPS = "workspace_pin_new_apps"
         private const val HIDE_HOME_APP_NAMES = "workspace_hide_app_names"
         private const val ICON_SCALE_PERCENT = "workspace_icon_scale_percent"

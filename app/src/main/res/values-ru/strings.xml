@@ -288,4 +288,8 @@
     <string name="widget_resize_shorter">Сделать ниже</string>
     <string name="widget_resize_no_room">Здесь нет места для изменения размера</string>
     <string name="settings_gesture_swipe_up">Свайп вверх (рабочий стол)</string>
+    <string name="settings_gesture_home_button">Кнопка Home</string>
+    <string name="settings_gesture_home_main_page_only">Кнопка Home действует только на главной странице</string>
+    <string name="drawer_opens_by_swipe">Открывать список приложений свайпом вверх</string>
+    <string name="drawer_opens_by_swipe_detail">Свайп вверх открывает список приложений; выключите, чтобы освободить жест для назначения в разделе «Жесты и ввод»</string>
 </resources>
