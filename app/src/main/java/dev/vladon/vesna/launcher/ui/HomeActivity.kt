@@ -499,9 +499,9 @@ class HomeActivity : ComponentActivity() {
                     controller.state.collect { render(it) }
                 }
                 launch {
-                    // The drawer shows the fully decoded catalogue; the workspace
-                    // state keeps the fast one so its tiles never rebind for
-                    // artwork alone.
+                    // The drawer shows the fully decoded catalogue; since #283 the
+                    // workspace state carries decoded artwork too, so workspace
+                    // tiles may rebind when only artwork changes.
                     controller.drawerApps.collect { apps ->
                         val source = dragSource
                         if (source?.fromDrawer == true && apps.none { it.key == source.app.key }) {
