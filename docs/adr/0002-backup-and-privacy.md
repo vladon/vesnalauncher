@@ -77,6 +77,20 @@ backup surface: the export uses SAF paths the user picks, Vesna stores no
 copy of it in its own data, and this ADR leaves `allowBackup` and the
 transfer rules untouched until part 2 is approved.
 
+## Revision 1 (2026-12-02, #295): the saved-layout icon cache joins the backup
+
+Part 1 excluded "cached artwork" when the cache was a pure accelerator. Since
+#293 the saved-layout icon cache (`filesDir/icon_cache`: rendered artwork,
+labels, and key strings for the grid and dock tiles) is the first-frame data
+source on a restore, so it moves from `cacheDir` (never backed up) into the
+backup and device-to-device transfer scope behind an explicit allowlist rule
+(`data_extraction_rules.xml` / `backup_rules.xml`). The payload is the same
+sensitivity class part 1 already carries in the Room database backup: package
+and activity identifiers, display labels, and rendered artwork of the
+saved-layout tiles. Nothing else changes: no drawer entries beyond those
+tiles, no notification state, no new preferences, no analytics or network.
+Approved by the repository owner in #295 (option 1).
+
 ## Decision — part 2: Android device-to-device transfer (draft, unchanged)
 
 Not approved and not implemented; recorded here as the standing draft so the
