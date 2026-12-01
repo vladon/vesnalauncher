@@ -81,6 +81,42 @@ internal class FolderGridView(context: Context, attrs: AttributeSet) : RecyclerV
         layoutManager = grid
     }
 
+    // Horizontal page mode (#133): members flow in viewport-wide pages that snap
+    // per page instead of scrolling vertically.
+    private var pagingEnabled = false
+    val isPaging: Boolean get() = pagingEnabled
+    private var pageManager: FolderPageLayoutManager? = null
+    private val pageSnapListener = object : OnScrollListener() {
+        override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+            if (newState != SCROLL_STATE_IDLE) return
+            pageManager?.pageSnapTarget()?.let(::smoothScrollToPosition)
+        }
+    }
+
+    /** Switches the grid to viewport-wide horizontal pages (a persistent user preference). */
+    fun enableHorizontalPaging() {
+        pagingEnabled = true
+        val manager = FolderPageLayoutManager(density)
+        pageManager = manager
+        layoutManager = manager
+        addOnScrollListener(pageSnapListener)
+    }
+
+    override fun fling(velocityX: Int, velocityY: Int): Boolean {
+        val manager = pageManager
+        if (manager != null && abs(velocityX) > abs(velocityY)) {
+            val rtl = layoutDirection == View.LAYOUT_DIRECTION_RTL
+            val forward = if (rtl) velocityX > 0 else velocityX < 0
+            smoothScrollToPosition(
+                FolderPaging.targetPosition(
+                    manager.currentPageStart(), manager.pageItems, forward, adapter?.itemCount ?: 0,
+                )
+            )
+            return true
+        }
+        return super.fling(velocityX, velocityY)
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         if (MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED) {
             val availableWidth = MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight

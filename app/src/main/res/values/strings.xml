@@ -14,6 +14,8 @@
     <string name="settings_lock_layout_detail">Prevent changes to shortcuts, folders, dock, and pages.</string>
     <string name="settings_auto_relock">Automatically relock</string>
     <string name="settings_auto_relock_detail">Lock the layout again after launching an app or turning the screen off.</string>
+    <string name="settings_folder_paging">Horizontal folder pages</string>
+    <string name="settings_folder_paging_detail">An overflowing folder pages left and right instead of scrolling up and down. Off keeps vertical scrolling.</string>
     <string name="settings_label_font_size">Label size</string>
     <string name="settings_label_font_size_detail">The text size of the app labels on Home and in the dock. Icons and cells are unaffected.</string>
     <string name="settings_label_font">Label font</string>
