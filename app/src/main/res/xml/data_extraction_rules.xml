@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?><!--
+    API 31+ backup (cloud and device-to-device). Only the launcher state the
+    privacy ADR allows: the Room database, its launcher preferences, and the
+    saved-layout icon cache (ADR-BACKUP-1 revision, #295).
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <include domain="database" path="vesna-launcher.db" />
+        <include domain="database" path="vesna-launcher.db-wal" />
+        <include domain="database" path="vesna-launcher.db-shm" />
+        <include domain="sharedpref" path="vesna_launcher.xml" />
+        <include domain="file" path="icon_cache" />
+    </cloud-backup>
+    <device-transfer>
+        <include domain="database" path="vesna-launcher.db" />
+        <include domain="database" path="vesna-launcher.db-wal" />
+        <include domain="database" path="vesna-launcher.db-shm" />
+        <include domain="sharedpref" path="vesna_launcher.xml" />
+        <include domain="file" path="icon_cache" />
+    </device-transfer>
+</data-extraction-rules>

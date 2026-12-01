@@ -53,10 +53,10 @@ internal object IconCacheCodec {
  * before any launcher IPC, so the first cold-start frame already shows icons.
  * Only the saved-layout keys are cached (grid + dock, a few dozen tiles);
  * discovery replaces the catalogue right after, so stale entries self-heal.
- * Everything lives in cacheDir — private to the process, no backup change.
+ * Everything lives in filesDir/icon_cache — included in backup and device-to-device transfer by an explicit allowlist rule (ADR-BACKUP-1 revision, #295), so the first start after a restore already has the artwork.
  */
 class WorkspaceIconCache(context: Context) {
-    private val dir = File(context.cacheDir, "icon_cache")
+    private val dir = File(context.filesDir, "icon_cache")
     private val indexFile = File(dir, "index.json")
     private val resources = context.resources
 

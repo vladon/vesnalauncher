@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?><!--
+    API 26-30 full-backup allowlist. Only the launcher state the privacy ADR
+    allows: the Room database, its launcher preferences, and the saved-layout
+    icon cache (ADR-BACKUP-1 revision, #295).
+-->
+<full-backup-content>
+    <include domain="database" path="vesna-launcher.db" />
+    <include domain="database" path="vesna-launcher.db-wal" />
+    <include domain="database" path="vesna-launcher.db-shm" />
+    <include domain="sharedpref" path="vesna_launcher.xml" />
+    <include domain="file" path="icon_cache" />
+</full-backup-content>
