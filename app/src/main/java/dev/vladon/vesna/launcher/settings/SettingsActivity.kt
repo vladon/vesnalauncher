@@ -36,6 +36,7 @@ import dev.vladon.vesna.launcher.VesnaApplication
 import dev.vladon.vesna.launcher.apps.AppKey
 import dev.vladon.vesna.launcher.apps.LauncherApp
 import dev.vladon.vesna.launcher.data.LayoutSnapshotV1
+import dev.vladon.vesna.launcher.data.NovaBackupReader
 import dev.vladon.vesna.launcher.data.LayoutSnapshotException
 import dev.vladon.vesna.launcher.settings.HomeSearchBarPlacement
 import dev.vladon.vesna.launcher.settings.PageTransition
@@ -257,6 +258,7 @@ class SettingsActivity : ComponentActivity() {
                         },
                         onExportLayout = { uriText -> exportLayout(workspaceRepository, uriText) },
                         onRestoreLayout = { uriText -> openRestore(workspaceRepository, uriText) },
+                        onNovaRestoreLayout = { uriText -> openNovaRestore(workspaceRepository, uriText) },
                         onConfirmRestore = { preview ->
                             workspaceRepository.applyRestore(preview.snapshot) { pkg ->
                                 packageManager.getLaunchIntentForPackage(pkg) != null
@@ -504,6 +506,39 @@ class SettingsActivity : ComponentActivity() {
             stream.readBytes().toString(Charsets.UTF_8)
         } ?: return LayoutRestoreAttempt.Rejected()
         val snapshot = LayoutSnapshotV1.fromJson(text)
+        LayoutRestoreAttempt.Ready(
+            repository.restorePreview(snapshot) { pkg ->
+                packageManager.getLaunchIntentForPackage(pkg) != null
+            }
+        )
+    } catch (e: LayoutSnapshotException) {
+        LayoutRestoreAttempt.Rejected(e.message)
+    } catch (e: Exception) {
+        LayoutRestoreAttempt.Rejected()
+    }
+
+    /**
+     * Nova backups carry the activity class recorded on the source device; a
+     * package whose launch activity changed would bind as unavailable. Re-map
+     * every pin onto the destination's current launch activity when one exists (#284).
+     */
+    private fun LayoutSnapshotV1.withLauncherComponents(): LayoutSnapshotV1 {
+        fun className(pkg: String, className: String): String =
+            packageManager.getLaunchIntentForPackage(pkg)?.component?.className ?: className
+        return copy(
+            dock = dock.map { it.copy(className = className(it.packageName, it.className)) },
+            pins = pins.map { it.copy(className = className(it.packageName, it.className)) },
+        )
+    }
+
+    /**
+     * Reads a Nova Launcher backup and maps it to a Vesna snapshot for the same
+     * previewed restore confirmation (#284). Rejections leave the layout untouched.
+     */
+    private suspend fun openNovaRestore(repository: WorkspaceRepository, uriText: String): LayoutRestoreAttempt = try {
+        val bytes = contentResolver.openInputStream(Uri.parse(uriText))?.use { it.readBytes() }
+            ?: return LayoutRestoreAttempt.Rejected()
+        val snapshot = NovaBackupReader.read(bytes, cacheDir).withLauncherComponents()
         LayoutRestoreAttempt.Ready(
             repository.restorePreview(snapshot) { pkg ->
                 packageManager.getLaunchIntentForPackage(pkg) != null

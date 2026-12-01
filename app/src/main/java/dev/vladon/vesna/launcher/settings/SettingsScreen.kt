@@ -182,6 +182,7 @@ internal fun SettingsScreen(
     onDockIconPercentChanged: (Int) -> Unit,
     onExportLayout: suspend (String) -> Boolean,
     onRestoreLayout: suspend (String) -> LayoutRestoreAttempt,
+    onNovaRestoreLayout: suspend (String) -> LayoutRestoreAttempt,
     onConfirmRestore: suspend (LayoutRestorePreview) -> Boolean,
     drawerLayoutMode: DrawerLayoutMode,
     onDrawerLayoutModeSelected: (DrawerLayoutMode) -> Unit,
@@ -417,9 +418,10 @@ internal fun SettingsScreen(
                                 }
                                 Spacer(Modifier.height(8.dp))
                                 LayoutBackupSettings(
-                                    onExportLayout, onRestoreLayout, onConfirmRestore,
+                                    onExportLayout, onRestoreLayout, onNovaRestoreLayout, onConfirmRestore,
                                     searchTarget == R.string.settings_layout_export,
                                     searchTarget == R.string.settings_layout_restore,
+                                    searchTarget == R.string.settings_layout_nova,
                                 )
                             }
                             SettingsPage.APP_DRAWER -> DrawerAppSettings(
@@ -1088,9 +1090,11 @@ private fun SettingsActionRow(title: String, detail: String, onClick: () -> Unit
 private fun LayoutBackupSettings(
     onExportLayout: suspend (String) -> Boolean,
     onRestoreLayout: suspend (String) -> LayoutRestoreAttempt,
+    onNovaRestoreLayout: suspend (String) -> LayoutRestoreAttempt,
     onConfirmRestore: suspend (LayoutRestorePreview) -> Boolean,
     exportTargeted: Boolean,
     restoreTargeted: Boolean,
+    novaRestoreTargeted: Boolean,
 ) {
     val scope = rememberCoroutineScope()
     var pendingRestore by remember { mutableStateOf<LayoutRestoreAttempt.Ready?>(null) }
@@ -1124,6 +1128,22 @@ private fun LayoutBackupSettings(
         }
     }
 
+    val novaRestoreLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                when (val attempt = onNovaRestoreLayout(uri.toString())) {
+                    is LayoutRestoreAttempt.Ready -> pendingRestore = attempt
+                    is LayoutRestoreAttempt.Rejected -> {
+                        rejectedReason = attempt.reason
+                        showRejected = true
+                    }
+                }
+            }
+        }
+    }
+
     Column {
         SearchTarget(exportTargeted) {
             ListItem(
@@ -1142,6 +1162,16 @@ private fun LayoutBackupSettings(
                 modifier = Modifier
                     .vesnaFocusRing(radius = 12.dp)
                     .clickable { restoreLauncher.launch(arrayOf("application/json")) },
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        SearchTarget(novaRestoreTargeted) {
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.settings_layout_nova)) },
+                supportingContent = { Text(stringResource(R.string.settings_layout_nova_detail)) },
+                modifier = Modifier
+                    .vesnaFocusRing(radius = 12.dp)
+                    .clickable { novaRestoreLauncher.launch(arrayOf("*/*")) },
             )
         }
     }
