@@ -21,6 +21,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import dev.vladon.vesna.launcher.apps.AppKey
 import dev.vladon.vesna.launcher.apps.LauncherApp
+import dev.vladon.vesna.launcher.data.WorkspaceIconCache
 import dev.vladon.vesna.launcher.platform.AppDiscovery
 import dev.vladon.vesna.launcher.platform.AppLauncher
 import dev.vladon.vesna.launcher.platform.PackageEvent
@@ -71,6 +72,7 @@ class LauncherController(
     private val discovery: AppDiscovery,
     private val appLauncher: AppLauncher,
     private val workspaceRepository: WorkspaceRepository,
+    private val iconCache: WorkspaceIconCache,
     private val widgetDao: dev.vladon.vesna.launcher.data.WidgetDao,
     packageEvents: SharedFlow<PackageEvent>,
 ) {
@@ -734,9 +736,16 @@ class LauncherController(
         // warm, and a single complete emission avoids the pending-icon flicker.
         val saved = if (quickPhase) workspaceRepository.savedLayout.first() else null
         val savedKeys = saved?.items?.mapTo(HashSet()) { it.key }
+        if (quickPhase && savedKeys != null) {
+            val cached = iconCache.load(savedKeys)
+            if (cached.isNotEmpty()) appCatalogue.value = AppCatalogue(cached)
+        }
         val catalogue = discoverApps(savedKeys ?: emptySet())
         appCatalogue.value = catalogue
         drawerCatalogue.value = catalogue.apps
+        if (quickPhase && savedKeys != null) {
+            scope.launch { iconCache.save(catalogue.apps, savedKeys) }
+        }
         if (!workspaceRepository.isSeeded() && catalogue.apps.isNotEmpty()) {
             workspaceRepository.seedOrAdopt(catalogue.apps)
         }
