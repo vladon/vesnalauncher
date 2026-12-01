@@ -34,6 +34,8 @@
     <string name="settings_layout_export_detail">Сохранить текущий макет рабочего стола, док и папки в выбранный файл.</string>
     <string name="settings_layout_restore">Восстановить макет</string>
     <string name="settings_layout_restore_detail">Заменить текущий макет рабочего стола из экспортированного файла. Файл предварительно показывается и подтверждается до любых изменений.</string>
+    <string name="settings_layout_nova">Импорт из Nova Launcher</string>
+    <string name="settings_layout_nova_detail">Перенести приложения, папки и порядок дока из файла резервной копии Nova (.novabackup). Перед применением будет показан предпросмотр с подтверждением.</string>
     <string name="layout_restore_title">Восстановить макет</string>
     <string name="layout_restore_summary">В файле: страниц — %1$d, значков на рабочем столе — %2$d, в доке — %3$d, папок — %4$d.</string>
     <string name="layout_restore_folders">Папки: %1$s</string>

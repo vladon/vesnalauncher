@@ -34,6 +34,8 @@
     <string name="settings_layout_export_detail">Save the current Home layout, dock and folders to a file you choose.</string>
     <string name="settings_layout_restore">Restore layout</string>
     <string name="settings_layout_restore_detail">Replace the current Home layout from an exported file. The file is previewed and confirmed before anything changes.</string>
+    <string name="settings_layout_nova">Import from Nova Launcher</string>
+    <string name="settings_layout_nova_detail">Migrate apps, folders and dock order from a Nova backup file (.novabackup). Previewed and confirmed before anything changes.</string>
     <string name="layout_restore_title">Restore layout</string>
     <string name="layout_restore_summary">The file holds %1$d pages, %2$d Home pins, %3$d dock pins and %4$d folders.</string>
     <string name="layout_restore_folders">Folders: %1$s</string>
