@@ -16,7 +16,7 @@ import kotlin.math.min
  * Geometry is pure math over the viewport, so the first layout pass — even one
  * that runs before any members arrive — already sizes every page correctly.
  */
-internal class FolderPageLayoutManager(private val density: Float) : RecyclerView.LayoutManager() {
+internal class FolderPageLayoutManager(private val density: Float, private val isRtlProvider: () -> Boolean = { false }) : RecyclerView.LayoutManager() {
     /** Adapter positions per full page. */
     var pageItems = 1
         private set
@@ -24,6 +24,7 @@ internal class FolderPageLayoutManager(private val density: Float) : RecyclerVie
     private var columns = 1
     private var rows = MAX_PAGE_ROWS
     private var offset = 0
+    private var isRtl = false
     private var pendingPosition = RecyclerView.NO_POSITION
 
     override fun generateDefaultLayoutParams(): RecyclerView.LayoutParams =
@@ -58,6 +59,7 @@ internal class FolderPageLayoutManager(private val density: Float) : RecyclerVie
             detachAndScrapAttachedViews(recycler)
             return
         }
+        isRtl = isRtlProvider()
         computeGeometry()
         val anchor = pendingPosition.takeIf { it != RecyclerView.NO_POSITION }?.let { (it.coerceIn(0, itemCount - 1) / pageItems) * width } ?: offset
         offset = anchor.coerceIn(0, scrollRange())
@@ -85,7 +87,9 @@ internal class FolderPageLayoutManager(private val density: Float) : RecyclerVie
                 val within = position - first
                 val view = attached.remove(position) ?: recycler.getViewForPosition(position).also { addView(it) }
                 measureChild(view, 0, 0)
-                val left = page * width + paddingLeft + (within % columns) * cellWidth - offset
+                val rawLeft = page * width + paddingLeft + (within % columns) * cellWidth - offset
+                // RTL mirrors the whole strip: page 0 and its first column sit at the right.
+                val left = if (isRtl) width - rawLeft - cellWidth else rawLeft
                 val top = paddingTop + (within / columns) * cellHeight
                 layoutDecorated(view, left, top, left + cellWidth, top + cellHeight)
             }
