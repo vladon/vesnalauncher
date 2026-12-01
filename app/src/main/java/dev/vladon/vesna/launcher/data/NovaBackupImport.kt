@@ -80,29 +80,52 @@ internal object NovaBackupImport {
         val folderRows = favorites.filter {
             it.container == DESKTOP_CONTAINER && it.itemType == FOLDER_ITEM_TYPE
         }
-        if (folderRows.isEmpty() && favorites.none {
-                it.container == DESKTOP_CONTAINER && it.itemType != FOLDER_ITEM_TYPE
-            }
-        ) {
-            throw LayoutSnapshotException("Nova backup has no importable workspace items")
-        }
+
+        val desktopApps = favorites.asSequence()
+            .filter { it.container == DESKTOP_CONTAINER && it.itemType != FOLDER_ITEM_TYPE }
+            .filter { it.itemType == 0 }
+            .mapNotNull { row -> component(row.intent)?.let { row to it } }
+            .filterNot { (row, _) -> isWorkProfileIntent(row.intent) }
+            .toList()
 
         // Dense page positions in Nova's screen order (rank table when present, else id order).
-        val pageIds = (folderRows.map { it.screen } + favorites.map { it.screen })
+        val pageIds = (folderRows.map { it.screen } + desktopApps.map { it.first.screen })
             .distinct()
             .sortedWith(compareBy({ screenRanks[it] ?: Int.MAX_VALUE }, { it }))
             .ifEmpty { listOf(0) }
+            .toMutableList()
         val pagePosition = pageIds.withIndex().associate { (index, id) -> id to index }
+        val capacity = columns * rows
+        // page -> occupied cells.
+        val occupied = HashMap<Int, MutableSet<Int>>()
+
+        fun freeCellOnPage(page: Int): Int? {
+            val used = occupied.getOrPut(page) { HashSet() }
+            return (0 until capacity).firstOrNull { it !in used }
+        }
+
+        /** First free cell for an overflowed item: own page, then later pages, then a new page. */
+        fun relocate(page: Int): Pair<Int, Int> {
+            freeCellOnPage(page)?.let { return page to it }
+            for (later in page + 1 until pageIds.size) {
+                freeCellOnPage(later)?.let { return later to it }
+            }
+            // Every page is full: overflow onto a fresh trailing page (#289 keeps pins renderable).
+            pageIds.add(pageIds.size)
+            return pageIds.lastIndex to 0
+        }
 
         val folders = ArrayList<FolderSnapshot>()
         val keptFolderIds = HashSet<Int>()
-        val occupied = HashSet<Pair<Int, Int>>()
         for (folder in folderRows) {
-            val cell = cell(folder, columns)
-            // A half-cell item can round onto an occupied cell; keep the first claim.
-            if (!occupied.add(pagePosition.getValue(folder.screen) to cell)) continue
+            val page = pagePosition.getValue(folder.screen)
+            val wanted = folder.cellY.toInt().coerceIn(0, rows - 1) * columns +
+                folder.cellX.toInt().coerceIn(0, columns - 1)
+            val used = occupied.getOrPut(page) { HashSet() }
+            val (cellPage, cell) = if (wanted !in used) page to wanted else relocate(page)
             keptFolderIds.add(folder.id)
-            folders.add(FolderSnapshot(folder.title, pagePosition.getValue(folder.screen), cell))
+            occupied.getOrPut(cellPage) { HashSet() }.add(cell)
+            folders.add(FolderSnapshot(folder.title, cellPage, cell))
         }
 
         val pins = ArrayList<PinSnapshot>()
@@ -110,34 +133,49 @@ internal object NovaBackupImport {
         val membersByFolder = HashMap<Int, MutableList<Pair<NovaFavoriteRow, Pair<String, String>>>>()
         for (row in favorites) {
             if (row.container !in keptFolderIds) continue
-            if (row.itemType == FOLDER_ITEM_TYPE) continue
-            if (row.itemType != 0) continue
+            if (row.itemType == FOLDER_ITEM_TYPE || row.itemType != 0) continue
             val app = component(row.intent) ?: continue
             if (isWorkProfileIntent(row.intent)) continue
             membersByFolder.getOrPut(row.container) { ArrayList() }.add(row to app)
         }
-        val memberIndexById = HashMap<Pair<Int, Int>, Int>() // folder id, row id -> position
         for ((folderId, members) in membersByFolder) {
             members.sortedBy { (row, _) -> row.cellY * 16 + row.cellX }
                 .take(MAX_FOLDER_MEMBERS)
                 .forEachIndexed { position, (row, app) ->
-                    memberIndexById[folderId to row.id] = position
                     pins.add(PinSnapshot(app.first, app.second, 0, position, keptFolderIds.indexOf(folderId), null, null, null))
                 }
         }
-        for (row in favorites) {
+        for ((row, app) in desktopApps) {
             if (row.container != DESKTOP_CONTAINER) continue
             if (row.itemType == FOLDER_ITEM_TYPE || row.id in keptFolderIds) continue
             if (row.itemType != 0) continue
-            val app = component(row.intent) ?: continue
-            if (isWorkProfileIntent(row.intent)) continue
             val page = pagePosition.getValue(row.screen)
-            val cellX = row.cellX.toInt()
-            val cellY = row.cellY.toInt()
-            if (cellX >= columns || cellY >= rows) continue
-            val cell = cellY * columns + cellX
-            if (!occupied.add(page to cell)) continue
-            pins.add(PinSnapshot(app.first, app.second, page, cell, null, null, null, null))
+            val cellX = row.cellX.toInt().coerceIn(0, columns - 1)
+            val cellY = row.cellY.toInt().coerceIn(0, rows - 1)
+            val wanted = cellY * columns + cellX
+            val used = occupied.getOrPut(page) { HashSet() }
+            // In-canvas free cells keep their Nova position; everything else — an
+            // out-of-canvas coordinate, a half-cell rounding collision — re-places
+            // onto the first free cell so every converted pin renders (#289).
+            val (cellPage, cell) = if (wanted !in used) page to wanted else relocate(page)
+            occupied.getOrPut(cellPage) { HashSet() }.add(cell)
+            pins.add(PinSnapshot(app.first, app.second, cellPage, cell, null, null, null, null))
+        }
+
+        // Pages that received nothing (their rows were widgets or overflow that
+        // landed elsewhere) never reach the layout — no empty trailing pages (#289).
+        val usedPages = (folders.map { it.pagePosition } + pins.mapNotNull { it.folderIndex?.let { _ -> null } ?: it.pagePosition })
+            .toSortedSet()
+        val remap = HashMap<Int, Int>()
+        usedPages.forEachIndexed { index, page -> remap[page] = index }
+        folders.forEachIndexed { index, folder -> folders[index] = folder.copy(pagePosition = remap.getValue(folder.pagePosition)) }
+        pins.forEachIndexed { index, pin ->
+            if (pin.folderIndex == null) pins[index] = pin.copy(pagePosition = remap.getValue(pin.pagePosition))
+        }
+        val densePages = remap.keys.sorted().map { it }
+
+        if (folders.isEmpty() && pins.isEmpty()) {
+            throw LayoutSnapshotException("Nova backup has no importable workspace items")
         }
 
         val dock = favorites.asSequence()
@@ -151,15 +189,12 @@ internal object NovaBackupImport {
 
         return LayoutSnapshotV1(
             columns, rows, seeded = true,
-            pages = pageIds.indices.toList(),
+            pages = densePages.indices.toList(),
             dock = dock,
             folders = folders,
             pins = pins,
         )
     }
-
-    private fun cell(row: NovaFavoriteRow, columns: Int): Int =
-        row.cellY.toInt() * columns + row.cellX.toInt()
 
     private fun gridString(prefs: Map<String, String>, rows: Boolean): Int? =
         prefs["desktop_grid"]?.let {

@@ -58,7 +58,7 @@ class NovaBackupImportTest {
     }
 
     @Test
-    fun `out of canvas items and clamped grid drop rightmost columns`() {
+    fun `out of canvas items clamp into the canvas`() {
         val favorites = listOf(
             app(1, NovaBackupImport.DESKTOP_CONTAINER, cellX = 6, cellY = 0),
             app(2, NovaBackupImport.DESKTOP_CONTAINER, cellX = 4, cellY = 5),
@@ -69,7 +69,8 @@ class NovaBackupImportTest {
             emptyMap(),
         )
         assertEquals(5 to 6, snapshot.columns to snapshot.rows)
-        assertEquals(listOf(2).map { "pkg$it" }, snapshot.pins.map { it.packageName })
+        assertEquals(listOf("pkg1", "pkg2"), snapshot.pins.map { it.packageName })
+        assertEquals(listOf(4, 29), snapshot.pins.map { it.cell })
     }
 
     @Test
@@ -98,8 +99,9 @@ class NovaBackupImportTest {
             3, 0, NovaBackupImport.DESKTOP_CONTAINER, 0, 2f, 0f, "",
             "#Intent;component=pkg/pkg.Main;l.profile=10;end",
         )
-        val snapshot = NovaBackupImport.snapshotFrom(emptyMap(), listOf(widget, shortcut, work), emptyMap())
-        assertEquals(0, snapshot.pins.size)
+        val app = app(4, NovaBackupImport.DESKTOP_CONTAINER, cellX = 3, cellY = 0, pkg = "good", cls = "good.Main")
+        val snapshot = NovaBackupImport.snapshotFrom(emptyMap(), listOf(app, widget, shortcut, work), emptyMap())
+        assertEquals(listOf("good"), snapshot.pins.map { it.packageName })
         assertEquals(0, snapshot.dock.size)
     }
 
@@ -110,7 +112,51 @@ class NovaBackupImportTest {
             app(2, NovaBackupImport.DESKTOP_CONTAINER, cellX = 2, cellY = 2),
         )
         val snapshot = NovaBackupImport.snapshotFrom(emptyMap(), favorites, emptyMap())
-        assertEquals(listOf(1).map { "pkg$it" }, snapshot.pins.map { it.packageName })
+        assertEquals(listOf("pkg1", "pkg2"), snapshot.pins.map { it.packageName })
+        // The colliding item re-places onto the first free cell instead of dropping.
+        assertEquals(listOf(12, 0), snapshot.pins.map { it.cell })
+    }
+
+    @Test
+    fun `pages without renderable items are dropped`() {
+        // Screen 1 holds only a widget row; screen 0 holds the only app.
+        val widget = NovaFavoriteRow(
+            1, 4, NovaBackupImport.DESKTOP_CONTAINER, 1, 0f, 0f, "",
+            "#Intent;component=pkg/pkg.Main;appWidgetProvider=pkg/pkg.Widget;end",
+        )
+        val app = app(2, NovaBackupImport.DESKTOP_CONTAINER, screen = 0, cellX = 0, cellY = 0)
+        val snapshot = NovaBackupImport.snapshotFrom(emptyMap(), listOf(widget, app), emptyMap())
+        assertEquals(listOf(0), snapshot.pages)
+        assertEquals(0, snapshot.pins.single().pagePosition)
+    }
+
+    @Test
+    fun `overflowing items land on a fresh trailing page`() {
+        // Grid 5x4 = 20 cells on one Nova screen; 25 app pins overflow by five.
+        val favorites = (0 until 25).map { index ->
+            app(
+                id = 100 + index,
+                container = NovaBackupImport.DESKTOP_CONTAINER,
+                screen = 0,
+                cellX = index % 5,
+                cellY = index / 5,
+            )
+        }
+        val snapshot = NovaBackupImport.snapshotFrom(mapOf("desktop_grid" to "4x5"), favorites, emptyMap())
+        assertEquals(listOf(0, 1), snapshot.pages)
+        assertEquals(20, snapshot.pins.count { it.pagePosition == 0 })
+        assertEquals(5, snapshot.pins.count { it.pagePosition == 1 })
+    }
+
+    @Test
+    fun `import with only widget rows is rejected`() {
+        val widget = NovaFavoriteRow(
+            1, 4, NovaBackupImport.DESKTOP_CONTAINER, 0, 0f, 0f, "",
+            "#Intent;component=pkg/pkg.Main;appWidgetProvider=pkg/pkg.Widget;end",
+        )
+        assertThrows(LayoutSnapshotException::class.java) {
+            NovaBackupImport.snapshotFrom(emptyMap(), listOf(widget), emptyMap())
+        }
     }
 }
 
