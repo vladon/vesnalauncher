@@ -6,6 +6,7 @@ import android.content.res.Configuration
 import android.os.LocaleList
 import dev.vladon.vesna.launcher.data.FolderDao
 import dev.vladon.vesna.launcher.data.LauncherDatabase
+import dev.vladon.vesna.launcher.data.WorkspaceIconCache
 import dev.vladon.vesna.launcher.notifications.NotificationBadges
 import dev.vladon.vesna.launcher.platform.AppDiscovery
 import dev.vladon.vesna.launcher.platform.AppLauncher
@@ -48,12 +49,15 @@ class LauncherGraph(appContext: Context) {
 
     val homeRoleChecker: HomeRoleChecker = HomeRoleChecker(appContext)
 
+    val iconCache: WorkspaceIconCache = WorkspaceIconCache(appContext)
+
     val controller: LauncherController = LauncherController(
         scope = applicationScope,
         discovery = discovery,
         appLauncher = appLauncher,
         workspaceRepository = workspaceRepository,
         widgetDao = widgetDao,
+        iconCache = iconCache,
         packageEvents = packageChangeMonitor.events,
     )
 }
