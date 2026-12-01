@@ -260,6 +260,12 @@ class HomeActivity : ComponentActivity() {
         if (key == WorkspacePreferences.WALLPAPER_SCROLL) applyWallpaperOffset()
         if (key == WorkspacePreferences.LABEL_FONT_SCALE_PERCENT || key == WorkspacePreferences.LABEL_FONT) applyLabelTypography()
     }
+    // #286: the pack selection happens in Settings while Home is stopped; the
+    // resume-time comparison is a backstop, the listener applies immediately.
+    private val iconPackPreferenceListener =
+        SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == AppearancePreferences.ICON_PACK) controller.refreshAppArtwork()
+        }
     private lateinit var appearance: AppearancePreferences
     private lateinit var themeMode: ThemeMode
     private lateinit var iconShape: IconShapeMode
@@ -479,6 +485,7 @@ class HomeActivity : ComponentActivity() {
         applySystemBarInsets()
 
         workspacePreferences.registerListener(workspacePreferenceListener)
+        appearance.registerIconPackListener(iconPackPreferenceListener)
         applyWorkspaceLock()
         hiddenDrawerApps = drawerPreferences.hiddenApps
         drawer.layoutMode = drawerPreferences.layoutMode
@@ -685,6 +692,7 @@ class HomeActivity : ComponentActivity() {
         clearEdgeDrag()
         unregisterScreenOffRelock()
         workspacePreferences.unregisterListener(workspacePreferenceListener)
+        appearance.unregisterIconPackListener(iconPackPreferenceListener)
         super.onDestroy()
     }
 

@@ -80,7 +80,7 @@ internal class IconPackResolver(context: Context, private val appearance: Appear
         }
         val resources = try {
             packageManager.getResourcesForApplication(pack)
-        } catch (_: PackageManager.NameNotFoundException) {
+        } catch (e: Exception) {
             markUnresolvable(pack)
             return null
         }
@@ -88,7 +88,7 @@ internal class IconPackResolver(context: Context, private val appearance: Appear
             resources.assets.open(APPFILTER_ASSET).bufferedReader().use { reader ->
                 parseAppfilter(reader.lineSequence())
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             markUnresolvable(pack)
             return null
         }

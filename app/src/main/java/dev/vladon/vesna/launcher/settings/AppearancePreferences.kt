@@ -1,6 +1,7 @@
 package dev.vladon.vesna.launcher.settings
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.core.content.edit
 
 internal class AppearancePreferences(context: Context) {
@@ -36,12 +37,21 @@ internal class AppearancePreferences(context: Context) {
         get() = prefs.getBoolean(SHOW_APP_NAMES, true)
         set(value) = prefs.edit { putBoolean(SHOW_APP_NAMES, value) }
 
+    /** The pack change must reach Home even while Settings holds the foreground (#286). */
+    fun registerIconPackListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+    }
+
+    fun unregisterIconPackListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
+        prefs.unregisterOnSharedPreferenceChangeListener(listener)
+    }
+
     internal companion object {
         const val THEME_MODE = "theme_mode"
         const val SHOW_APP_NAMES = "show_app_names"
         const val ICON_SHAPE = "icon_shape"
         const val PALETTE = "palette"
-        private const val ICON_PACK = "icon_pack"
+        internal const val ICON_PACK = "icon_pack"
 
         /** The preference value meaning system artwork, not an installed pack. */
         const val SYSTEM_ICON_PACK = "system"
