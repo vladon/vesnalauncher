@@ -6,6 +6,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.vladon.vesna.launcher.apps.AppKey
 import dev.vladon.vesna.launcher.apps.LauncherApp
+import dev.vladon.vesna.launcher.data.WorkspaceIconCache
 import dev.vladon.vesna.launcher.data.FolderEntity
 import dev.vladon.vesna.launcher.data.LauncherDatabase
 import dev.vladon.vesna.launcher.data.WorkspacePageEntity
@@ -417,6 +418,7 @@ class WorkspaceRepositoryPagesTest {
                 discovery,
                 AppLauncher(context),
                 repository,
+                WorkspaceIconCache(context),
                 db.widgetDao(),
                 MutableSharedFlow<PackageEvent>(),
             )
@@ -513,7 +515,7 @@ class WorkspaceRepositoryPagesTest {
 
             val discovery = CountingDiscovery(listOf(work, personal))
             val events = MutableSharedFlow<PackageEvent>()
-            val controller = LauncherController(scope, discovery, AppLauncher(context), repository, db.widgetDao(), events)
+            val controller = LauncherController(scope, discovery, AppLauncher(context), repository, WorkspaceIconCache(context), db.widgetDao(), events)
             events.subscriptionCount.first { it > 0 }
             controller.selectWorkspacePage(second)
             val both = controller.state.first { it.activePageId == second && it.folderContents[folder]?.size == 2 }
@@ -571,7 +573,7 @@ class WorkspaceRepositoryPagesTest {
             assertFalse(repository.seedOrAdopt(emptyList()))
             val controller = LauncherController(
                 scope, CountingDiscovery(listOf(first, second)), AppLauncher(context),
-                repository, db.widgetDao(), MutableSharedFlow<PackageEvent>(),
+                repository, WorkspaceIconCache(context), db.widgetDao(), MutableSharedFlow<PackageEvent>(),
             )
             val separate = mapOf(0 to CellContent.App(first), 1 to CellContent.App(second))
             controller.state.first { it.workspaceCells == separate }
