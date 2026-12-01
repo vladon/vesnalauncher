@@ -144,6 +144,8 @@ internal fun SettingsScreen(
     onDrawerOpensBySwipeChanged: (Boolean) -> Unit,
     autoRelock: Boolean,
     onAutoRelockChanged: (Boolean) -> Unit,
+    folderHorizontalPaging: Boolean,
+    onFolderHorizontalPagingChanged: (Boolean) -> Unit,
     homeButtonBinding: GestureAction,
     onHomeButtonBindingChanged: (GestureAction) -> Unit,
     homeButtonMainPageOnly: Boolean,
@@ -337,6 +339,13 @@ internal fun SettingsScreen(
                                     )
                                 }
                                 Spacer(Modifier.height(8.dp))
+                                SearchTarget(searchTarget == R.string.settings_folder_paging) {
+                                    SettingsSwitch(
+                                        R.string.settings_folder_paging, R.string.settings_folder_paging_detail,
+                                        folderHorizontalPaging, onFolderHorizontalPagingChanged,
+                                    )
+                                }
+                                Spacer(Modifier.height(4.dp))
                                 SearchTarget(searchTarget == R.string.settings_label_font_size) {
                                     SettingsSlider(
                                         R.string.settings_label_font_size, R.string.settings_label_font_size_detail,

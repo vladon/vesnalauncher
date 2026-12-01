@@ -39,6 +39,7 @@ import dev.vladon.vesna.launcher.data.LayoutSnapshotV1
 import dev.vladon.vesna.launcher.data.NovaBackupReader
 import dev.vladon.vesna.launcher.data.LayoutSnapshotException
 import dev.vladon.vesna.launcher.settings.HomeSearchBarPlacement
+import dev.vladon.vesna.launcher.settings.FolderPreferences
 import dev.vladon.vesna.launcher.settings.PageTransition
 import dev.vladon.vesna.launcher.settings.LabelFont
 import dev.vladon.vesna.launcher.settings.LabelFontScale
@@ -72,6 +73,7 @@ class SettingsActivity : ComponentActivity() {
     private var palette by mutableStateOf(LauncherPalette.VESNA)
     private var layoutLocked by mutableStateOf(false)
     private var autoRelock by mutableStateOf(true)
+    private var folderHorizontalPaging by mutableStateOf(false)
     private var searchBarPlacement by mutableStateOf(HomeSearchBarPlacement.BELOW_DOCK)
     private var pageTransition by mutableStateOf(PageTransition.INSTANT)
     private var pageLoop by mutableStateOf(false)
@@ -177,6 +179,11 @@ class SettingsActivity : ComponentActivity() {
                             layoutLocked = locked
                         },
                         autoRelock = autoRelock,
+                        folderHorizontalPaging = folderHorizontalPaging,
+                        onFolderHorizontalPagingChanged = { enabled ->
+                            FolderPreferences(this@SettingsActivity).horizontalPaging = enabled
+                            folderHorizontalPaging = enabled
+                        },
                         homeButtonBinding = homeButtonBinding,
                         onHomeButtonBindingChanged = { action -> homeButtonBinding = action },
                         homeButtonMainPageOnly = homeButtonMainPageOnly,
@@ -363,6 +370,7 @@ class SettingsActivity : ComponentActivity() {
         showAppNames = appearance.showAppNames
         layoutLocked = workspace.layoutLocked
         autoRelock = workspace.autoRelock
+        folderHorizontalPaging = FolderPreferences(this).horizontalPaging
         searchBarPlacement = workspace.searchBarPlacement
         pageTransition = workspace.pageTransition
         pageLoop = workspace.pageLoop

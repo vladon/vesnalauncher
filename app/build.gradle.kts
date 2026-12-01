@@ -14,8 +14,8 @@ android {
         applicationId = "dev.vladon.vesna.launcher"
         minSdk = 26
         targetSdk = 37
-        versionCode = 132
-        versionName = "0.4.127"
+        versionCode = 133
+        versionName = "0.4.128"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

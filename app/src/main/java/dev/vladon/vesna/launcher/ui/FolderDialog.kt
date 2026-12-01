@@ -51,6 +51,7 @@ import androidx.core.view.doOnLayout
 import androidx.core.view.doOnNextLayout
 import dev.vladon.vesna.launcher.R
 import dev.vladon.vesna.launcher.apps.LauncherApp
+import dev.vladon.vesna.launcher.settings.FolderPreferences
 import dev.vladon.vesna.launcher.settings.LauncherPalette
 import dev.vladon.vesna.launcher.settings.ThemeMode
 import dev.vladon.vesna.launcher.settings.VesnaTheme
@@ -94,6 +95,7 @@ internal class FolderDialog(
     )
     private var currentTitle by mutableStateOf(folder.title)
     private val layoutLockedState = mutableStateOf(false)
+    private val dataRevision = mutableStateOf(0)
 
     /** The Compose dialog's own window, found lazily from the grid's parents. */
     private var memberWindow: Window? = null
@@ -115,6 +117,7 @@ internal class FolderDialog(
         set(value) { appNames.visible = value }
 
     init {
+        if (FolderPreferences(context).horizontalPaging) list.enableHorizontalPaging()
         list.adapter = adapter
         list.isMemberDragAllowed = { !layoutLocked }
         list.isMemberInputLocked = { awaitingMemberDrop }
@@ -155,9 +158,18 @@ internal class FolderDialog(
                     title = { Text(currentTitle, maxLines = 2, overflow = TextOverflow.Ellipsis) },
                     text = {
                         Column {
+                            val revision = dataRevision.value
                             AndroidView(
                                 factory = { list },
-                                modifier = Modifier.fillMaxWidth().weight(1f, fill = false).clipToBounds(),
+                                update = { if (revision > 0) it.requestLayout() },
+                                modifier = if (list.isPaging) {
+                                    // A page must fill the visible viewport exactly, or the row
+                                    // count derives from a wrap constraint taller than the dialog
+                                    // and one page swallows every member (#133).
+                                    Modifier.fillMaxWidth().weight(1f)
+                                } else {
+                                    Modifier.fillMaxWidth().weight(1f, fill = false).clipToBounds()
+                                },
                             )
                             SnackbarHost(snackbar)
                         }
@@ -223,6 +235,7 @@ internal class FolderDialog(
             // A newer submission may skip this callback; keep the target until a list commits.
             adapter.submitList(members) { list.doOnLayout { restoreMemberFocus() } }
         }
+        dataRevision.value++
     }
 
     fun focusedMemberId(): Long? {
