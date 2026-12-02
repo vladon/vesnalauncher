@@ -17,6 +17,7 @@ import kotlin.math.min
  * that runs before any members arrive — already sizes every page correctly.
  */
 internal class FolderPageLayoutManager(private val density: Float, private val isRtlProvider: () -> Boolean = { false }) : RecyclerView.LayoutManager() {
+    internal var folderGridViewLayoutDirection: () -> Int = { -1 }
     /** Adapter positions per full page. */
     var pageItems = 1
         private set

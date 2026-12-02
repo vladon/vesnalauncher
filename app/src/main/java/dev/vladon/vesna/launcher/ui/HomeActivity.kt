@@ -321,8 +321,13 @@ class HomeActivity : ComponentActivity() {
         IconShape.roundedSquare = iconShape == IconShapeMode.ROUNDED_SQUARE
         val night = themeMode.nightOverride
         // Override only the night bits; locale, density and other changes still come from Android.
+        // Copy the base configuration: a fresh Configuration() would reset
+        // locale-driven fields (layoutDirection among them) and pin the whole
+        // launcher to LTR under RTL locales.
         val context = if (night == null) newBase else newBase.createConfigurationContext(
-            Configuration().apply { uiMode = night },
+            Configuration(newBase.resources.configuration).apply {
+                uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or night
+            },
         )
         super.attachBaseContext(context)
     }

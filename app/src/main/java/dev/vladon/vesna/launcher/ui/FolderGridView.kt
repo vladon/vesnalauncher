@@ -96,7 +96,9 @@ internal class FolderGridView(context: Context, attrs: AttributeSet) : RecyclerV
     /** Switches the grid to viewport-wide horizontal pages (a persistent user preference). */
     fun enableHorizontalPaging() {
         pagingEnabled = true
-        val manager = FolderPageLayoutManager(density, { layoutDirection == View.LAYOUT_DIRECTION_RTL })
+        val manager = FolderPageLayoutManager(density, {
+            resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+        })
         pageManager = manager
         layoutManager = manager
         addOnScrollListener(pageSnapListener)
@@ -132,6 +134,8 @@ internal class FolderGridView(context: Context, attrs: AttributeSet) : RecyclerV
             downX = event.x
             downY = event.y
             discardStream = false
+        }
+        if (event.actionMasked == MotionEvent.ACTION_MOVE && !discardStream) {
         }
         if (discardStream || isMemberInputLocked()) {
             if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
