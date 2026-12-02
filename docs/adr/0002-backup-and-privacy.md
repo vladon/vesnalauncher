@@ -91,6 +91,8 @@ saved-layout tiles. Nothing else changes: no drawer entries beyond those
 tiles, no notification state, no new preferences, no analytics or network.
 Approved by the repository owner in #295 (option 1).
 
+Verification: on an isolated Android 15 emulator, a local-transport backup and restore reproduced all saved-layout cache files byte-for-byte; a control file outside the allowlist was not restored. This is not a device-to-device transfer test.
+
 ## Decision — part 2: Android device-to-device transfer (draft, unchanged)
 
 Not approved and not implemented; recorded here as the standing draft so the
