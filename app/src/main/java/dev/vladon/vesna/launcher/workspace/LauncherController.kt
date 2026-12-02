@@ -11,7 +11,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -101,6 +105,7 @@ class LauncherController(
     }
 
     private val appCatalogue = MutableStateFlow(AppCatalogue(emptyList()))
+    private val discoveredCatalogue = MutableStateFlow<AppCatalogue?>(null)
 
     /**
      * The catalogue the drawer shows. It starts on the fast phase-1 list (labels
@@ -204,6 +209,21 @@ class LauncherController(
         }.stateIn(scope, SharingStarted.Eagerly, LauncherUiState())
 
     init {
+        scope.launch {
+            var previousCatalogue: AppCatalogue? = null
+            combine(
+                discoveredCatalogue.filterNotNull(),
+                workspaceRepository.savedLayout
+                    .map { saved -> saved.items.mapNotNullTo(HashSet()) { it.key.takeIf { key -> key.shortcutId == null } } }
+                    .distinctUntilChanged(),
+            ) { catalogue, keys -> catalogue to keys }
+                .conflate()
+                .collect { (catalogue, keys) ->
+                    val refreshArtwork = catalogue !== previousCatalogue
+                    withContext(Dispatchers.IO) { iconCache.save(catalogue.apps, keys, refreshArtwork) }
+                    previousCatalogue = catalogue
+                }
+        }
         scope.launch { refresh() }
         recheckAppActions()
         scope.launch {
@@ -685,9 +705,7 @@ class LauncherController(
     internal fun refreshLocalizedApps() {
         scope.launch {
             refreshMutex.withLock {
-                val catalogue = discoverApps()
-                appCatalogue.value = catalogue
-                drawerCatalogue.value = catalogue.apps
+                publishCatalogue(discoverApps())
             }
         }
     }
@@ -696,11 +714,15 @@ class LauncherController(
     internal fun refreshAppArtwork() {
         scope.launch {
             refreshMutex.withLock {
-                val catalogue = discoverApps()
-                appCatalogue.value = catalogue
-                drawerCatalogue.value = catalogue.apps
+                publishCatalogue(discoverApps())
             }
         }
+    }
+
+    private fun publishCatalogue(catalogue: AppCatalogue) {
+        appCatalogue.value = catalogue
+        drawerCatalogue.value = catalogue.apps
+        discoveredCatalogue.value = catalogue
     }
 
     private suspend fun discoverApps(decodeIconsFor: Set<AppKey>? = null): AppCatalogue =
@@ -714,7 +736,7 @@ class LauncherController(
      * the emission carries complete icons and lands as a single update.
      */
     fun refreshCatalogue() {
-        scope.launch { refreshMutex.withLock { refresh(quickPhase = false) } }
+        scope.launch { refresh(quickPhase = false) }
     }
 
     /**
@@ -734,18 +756,13 @@ class LauncherController(
         // frame shows and fills the drawer in a second pass. A mid-session refresh
         // (lost package events, #203) runs the full pass: the catalogue is already
         // warm, and a single complete emission avoids the pending-icon flicker.
-        val saved = if (quickPhase) workspaceRepository.savedLayout.first() else null
-        val savedKeys = saved?.items?.mapTo(HashSet()) { it.key }
-        if (quickPhase && savedKeys != null) {
-            val cached = iconCache.load(savedKeys)
+        val savedKeys = if (quickPhase) workspaceRepository.savedLayout.first().items.mapTo(HashSet()) { it.key } else null
+        if (savedKeys != null && discoveredCatalogue.value == null) {
+            val cached = withContext(Dispatchers.IO) { iconCache.load(savedKeys) }
             if (cached.isNotEmpty()) appCatalogue.value = AppCatalogue(cached)
         }
-        val catalogue = discoverApps(savedKeys ?: emptySet())
-        appCatalogue.value = catalogue
-        drawerCatalogue.value = catalogue.apps
-        if (quickPhase && savedKeys != null) {
-            scope.launch { iconCache.save(catalogue.apps, savedKeys) }
-        }
+        val catalogue = discoverApps(savedKeys)
+        publishCatalogue(catalogue)
         if (!workspaceRepository.isSeeded() && catalogue.apps.isNotEmpty()) {
             workspaceRepository.seedOrAdopt(catalogue.apps)
         }
@@ -765,9 +782,7 @@ class LauncherController(
             // #283: on first run the layout is seeded with no saved keys, so the fast
             // phase decodes zero icons. Re-emit the fully decoded catalogue so workspace
             // tiles bind with artwork instead of staying label-only until restart.
-            val full = discoverApps(decodeIconsFor = null)
-            appCatalogue.value = full
-            drawerCatalogue.value = full.apps
+            publishCatalogue(discoverApps(decodeIconsFor = null))
         }
     }
 }
