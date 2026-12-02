@@ -35,7 +35,10 @@ internal class FolderPageLayoutManager(private val density: Float, private val i
     override fun canScrollVertically(): Boolean = false
 
     override fun scrollHorizontallyBy(dx: Int, recycler: RecyclerView.Recycler, state: RecyclerView.State): Int {
-        val consumed = dx.coerceIn(-offset, max(0, scrollRange() - offset))
+        // RecyclerView negates horizontal deltas under RTL: un-negate so a
+        // rightward drag keeps advancing pages from the left (#133 RTL).
+        val signed = if (isRtl) -dx else dx
+        val consumed = signed.coerceIn(-offset, max(0, scrollRange() - offset))
         if (consumed == 0) return 0
         offset += consumed
         fill(recycler)
