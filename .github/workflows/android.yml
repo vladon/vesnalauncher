@@ -39,6 +39,20 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
             "platforms;android-37.2" "build-tools;36.0.0" > /dev/null
 
+      # Build release before debug: R8 output depends on the preceding variant build.
+      - name: Independently build unsigned release APK
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+        run: ./gradlew assembleRelease --no-build-cache
+
+      - name: Upload unsigned release APK
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v7
+        with:
+          name: vesna-launcher-unsigned-release-apk
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+
       - name: Build debug APK
         run: ./gradlew assembleDebug
 
@@ -56,19 +70,6 @@ jobs:
         with:
           name: vesna-launcher-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
-
-      - name: Independently build unsigned release APK
-        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
-        run: ./gradlew assembleRelease --no-build-cache
-
-      - name: Upload unsigned release APK
-        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
-        uses: actions/upload-artifact@v7
-        with:
-          name: vesna-launcher-unsigned-release-apk
-          path: app/build/outputs/apk/release/app-release-unsigned.apk
-          if-no-files-found: error
-          retention-days: 1
 
   release:
     name: Verify release APK and publish on tag push
