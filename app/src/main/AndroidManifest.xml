@@ -39,7 +39,6 @@
             android:exported="true"
             android:launchMode="singleTask"
             android:resumeWhilePausing="true"
-            android:stateNotNeeded="true"
             android:windowSoftInputMode="adjustResize">
 
             <intent-filter>

@@ -104,6 +104,11 @@ class WorkspaceRepository(
 ) {
     private val workspacePreferences = WorkspacePreferences(prefs)
     private val gridDao = db.workspaceGridDao()
+    private val widgetDao = db.widgetDao()
+
+    @Volatile internal var widgetSessionUnlocked = false
+
+    private fun widgetLayoutLocked() = workspacePreferences.layoutLocked && !widgetSessionUnlocked
 
     /** Favorite slots per dock page; shared with Settings and Home through [DockPreferences]. */
     private val dockCapacityPerPage: Int
@@ -155,7 +160,24 @@ class WorkspaceRepository(
             for (folder in folderDao.getAll()) {
                 placements.add(GridPlacement(folder.id, true, pageIndex(folder.pageId), folder.cellIndex))
             }
-            val neededPages = reflowWorkspaceGrid(previous, target, pages.size, placements)
+            val widgetCells = mutableMapOf<Long, Int>()
+            val reserved = IntArray(MAX_WORKSPACE_PAGES)
+            for (widget in widgetDao.all()) {
+                val page = pageIndices[widget.pageId] ?: return@withTransaction GridResizeResult.TOO_MANY_ITEMS
+                if (previous.rectangleMask(widget.cellIndex, widget.spanX, widget.spanY) == null) {
+                    return@withTransaction GridResizeResult.TOO_MANY_ITEMS
+                }
+                val row = previous.rowOf(widget.cellIndex)
+                val column = previous.columnOf(widget.cellIndex)
+                if (row >= target.rows || column >= target.columns) return@withTransaction GridResizeResult.TOO_MANY_ITEMS
+                val cell = row * target.columns + column
+                val mask = target.rectangleMask(cell, widget.spanX, widget.spanY)
+                    ?: return@withTransaction GridResizeResult.TOO_MANY_ITEMS
+                if (reserved[page] and mask != 0) return@withTransaction GridResizeResult.TOO_MANY_ITEMS
+                reserved[page] = reserved[page] or mask
+                widgetCells[widget.id] = cell
+            }
+            val neededPages = reflowWorkspaceGrid(previous, target, pages.size, placements, reserved)
                 ?: return@withTransaction GridResizeResult.TOO_MANY_ITEMS
             if (workspacePreferences.layoutLocked) return@withTransaction GridResizeResult.LOCKED
             val pageIds = LongArray(neededPages)
@@ -171,6 +193,7 @@ class WorkspaceRepository(
                 if (placement.folder) folderDao.updateWorkspacePosition(placement.id, placement.cell, pageId)
                 else dao.updateWorkspacePosition(placement.id, placement.cell, pageId)
             }
+            for ((id, cell) in widgetCells) widgetDao.updateCell(id, cell)
             gridDao.set(WorkspaceGridEntity(columnCount = target.columns, rowCount = target.rows))
             GridResizeResult.APPLIED
         }
@@ -193,7 +216,7 @@ class WorkspaceRepository(
      * seeded, false when an existing layout was adopted.
      */
     suspend fun seedOrAdopt(apps: List<LauncherApp>): Boolean = mutationMutex.withLock {
-        if (dao.getAll().isNotEmpty() || folderDao.getAll().isNotEmpty()) {
+        if (dao.getAll().isNotEmpty() || folderDao.getAll().isNotEmpty() || widgetDao.count() != 0) {
             prefs.edit { putBoolean(KEY_SEEDED, true) }
             return@withLock false
         }
@@ -518,6 +541,7 @@ class WorkspaceRepository(
             workspacePreferences.layoutLocked
         ) return@withLock false
         val items = dao.getAll()
+        if (widgetCellOccupied(pageId, cell)) return@withLock false
         // #169: a closed folder dropped onto an occupied cell displaces the
         // single top-level pin sitting there to the nearest free cell (the
         // folder's own source cell counts as free — it vacates). Without a
@@ -534,6 +558,10 @@ class WorkspaceRepository(
             }
             folderDao.getAll().forEach { placedFolder ->
                 if (placedFolder.id != folder.id) placedFolder.pageId?.let { add(it to placedFolder.cellIndex) }
+            }
+            val mask = widgetMask(pageId, grid)
+            for (candidate in 0 until grid.capacity) {
+                if (mask and (1 shl candidate) != 0) add(pageId to candidate)
             }
         }
         val pageCellCount = grid.rows * grid.columns
@@ -827,6 +855,7 @@ class WorkspaceRepository(
         isPackageInstalled: (String) -> Boolean,
     ): LayoutRestorePreview = mutationMutex.withLock {
         requireDockFits(snapshot)
+        db.withTransaction { widgetRestoreCells(snapshot) }
         val unavailable = snapshot.packages().filterNot(isPackageInstalled).sorted()
         LayoutRestorePreview(
             snapshot = snapshot,
@@ -854,6 +883,42 @@ class WorkspaceRepository(
         }
     }
 
+    private suspend fun widgetRestoreCells(snapshot: LayoutSnapshotV1): Map<Long, Int> {
+        val widgets = widgetDao.all()
+        if (widgets.isEmpty()) return emptyMap()
+        val pages = db.workspacePageDao().getAll()
+        val pagePositions = pages.withIndex().associate { (index, page) -> page.id to index }
+        val previous = readGrid()
+        val target = GridCanvas(snapshot.columns, snapshot.rows)
+        val masks = IntArray(snapshot.pages.size)
+        for (folder in snapshot.folders) {
+            masks[folder.pagePosition] = masks[folder.pagePosition] or (1 shl folder.cell)
+        }
+        for (pin in snapshot.pins) {
+            if (pin.folderIndex == null) {
+                masks[pin.pagePosition] = masks[pin.pagePosition] or (1 shl pin.cell)
+            }
+        }
+        fun conflict(): Nothing = throw LayoutSnapshotException(
+            "The restored layout conflicts with existing widgets. Move or remove the widgets before restoring."
+        )
+        val cells = mutableMapOf<Long, Int>()
+        for (widget in widgets) {
+            val page = pagePositions[widget.pageId] ?: conflict()
+            if (page !in masks.indices) conflict()
+            if (previous.rectangleMask(widget.cellIndex, widget.spanX, widget.spanY) == null) conflict()
+            val row = previous.rowOf(widget.cellIndex)
+            val column = previous.columnOf(widget.cellIndex)
+            if (row >= target.rows || column >= target.columns) conflict()
+            val cell = row * target.columns + column
+            val mask = target.rectangleMask(cell, widget.spanX, widget.spanY) ?: conflict()
+            if (masks[page] and mask != 0) conflict()
+            masks[page] = masks[page] or mask
+            cells[widget.id] = cell
+        }
+        return cells
+    }
+
     /**
      * Replaces the whole layout with the snapshot in one transaction: pages in
      * display order, personal pins, dock, folders with membership, grid, and
@@ -874,11 +939,15 @@ class WorkspaceRepository(
             .map { "$it:0" }
             .toSet()
         db.withTransaction {
+            val widgetCells = widgetRestoreCells(snapshot)
+            val oldPageIds = if (widgetCells.isNotEmpty()) db.workspacePageDao().getAll().map { it.id } else emptyList()
             val pageDao = db.workspacePageDao()
             dao.deleteAll()
             folderDao.deleteAll()
             pageDao.deleteAll()
-            val pageIds = snapshot.pages.map { rank -> db.workspacePageDao().insert(WorkspacePageEntity(rank = rank)) }
+            val pageIds = snapshot.pages.mapIndexed { index, rank ->
+                pageDao.insert(WorkspacePageEntity(id = oldPageIds.getOrNull(index) ?: 0, rank = rank))
+            }
             val folderIds = snapshot.folders.map { folder ->
                 folderDao.insert(
                     FolderEntity(title = folder.title, cellIndex = folder.cell, pageId = pageIds[folder.pagePosition])
@@ -915,6 +984,7 @@ class WorkspaceRepository(
                     )
                 )
             }
+            for ((id, cell) in widgetCells) widgetDao.updateCell(id, cell)
             gridDao.set(WorkspaceGridEntity(columnCount = snapshot.columns, rowCount = snapshot.rows))
         }
         prefs.edit {
@@ -954,12 +1024,25 @@ class WorkspaceRepository(
         this.pageId == pageId && folderId == null && container != Container.DOCK.name
 
     private suspend fun cellIsOccupied(items: List<WorkspaceItemEntity>, pageId: Long, cell: Int): Boolean =
-        items.any { it.isOnPage(pageId) && it.cellIndex == cell } || folderAtCell(pageId, cell) != null
+        items.any { it.isOnPage(pageId) && it.cellIndex == cell } ||
+            folderAtCell(pageId, cell) != null || widgetCellOccupied(pageId, cell)
+
+    private suspend fun widgetMask(pageId: Long, grid: GridCanvas, exceptId: Long = 0): Int {
+        var mask = 0
+        for (widget in widgetDao.forPage(pageId)) {
+            if (widget.id == exceptId) continue
+            mask = mask or (grid.rectangleMask(widget.cellIndex, widget.spanX, widget.spanY) ?: -1)
+        }
+        return mask
+    }
+
+    private suspend fun widgetCellOccupied(pageId: Long, cell: Int): Boolean =
+        widgetMask(pageId, readGrid()) and (1 shl cell) != 0
 
     private suspend fun folderAtCell(pageId: Long, cell: Int): FolderEntity? =
         folderDao.getAll().firstOrNull { it.pageId == pageId && it.cellIndex == cell }
 
-    private fun occupiedCells(
+    private suspend fun occupiedCells(
         items: List<WorkspaceItemEntity>,
         folders: List<FolderEntity>,
         pageId: Long,
@@ -969,6 +1052,9 @@ class WorkspaceRepository(
         for (folder in folders) {
             if (folder.pageId == pageId && folder.id != excludedFolderId) add(folder.cellIndex)
         }
+        val grid = readGrid()
+        val mask = widgetMask(pageId, grid)
+        for (cell in 0 until grid.capacity) if (mask and (1 shl cell) != 0) add(cell)
     }
 
     /**
@@ -1402,6 +1488,108 @@ class WorkspaceRepository(
                 dao.updatePlacement(only.id, Container.WORKSPACE.name, folder.cellIndex, pageId)
                 folderDao.deleteById(folderId)
             }
+        }
+    }
+
+    internal suspend fun findWidgetCell(pageId: Long, spanX: Int, spanY: Int, expectedGrid: GridCanvas? = null): Int? = mutationMutex.withLock {
+        if (widgetLayoutLocked() || db.workspacePageDao().getById(pageId) == null) return@withLock null
+        val grid = readGrid()
+        if (expectedGrid != null && grid != expectedGrid) return@withLock null
+        val occupied = occupiedCells(dao.getAll(), folderDao.getAll(), pageId)
+        if (widgetLayoutLocked()) return@withLock null
+        (0 until grid.capacity).firstOrNull { cell ->
+            val mask = grid.rectangleMask(cell, spanX, spanY) ?: return@firstOrNull false
+            occupied.none { mask and (1 shl it) != 0 }
+        }
+    }
+
+    internal suspend fun canReplaceWidget(
+        widget: dev.vladon.vesna.launcher.data.WidgetEntity,
+        expectedGrid: GridCanvas? = null,
+    ): Boolean = mutationMutex.withLock {
+        db.withTransaction {
+            (expectedGrid == null || readGrid() == expectedGrid) &&
+                widgetDao.all().any { it == widget } && widgetFits(widget, widget.id)
+        }
+    }
+
+    private suspend fun widgetFits(
+        widget: dev.vladon.vesna.launcher.data.WidgetEntity,
+        exceptId: Long = 0,
+    ): Boolean {
+        if (widgetLayoutLocked() || db.workspacePageDao().getById(widget.pageId) == null) return false
+        val grid = readGrid()
+        val mask = grid.rectangleMask(widget.cellIndex, widget.spanX, widget.spanY) ?: return false
+        if (mask and widgetMask(widget.pageId, grid, exceptId) != 0) return false
+        if (dao.getAll().any { it.isOnPage(widget.pageId) && grid.isValidCell(it.cellIndex) && mask and (1 shl it.cellIndex) != 0 }) return false
+        val folders = folderDao.getAll()
+        return !widgetLayoutLocked() && folders.none {
+            it.pageId == widget.pageId && grid.isValidCell(it.cellIndex) && mask and (1 shl it.cellIndex) != 0
+        }
+    }
+
+    internal suspend fun commitWidget(
+        widget: dev.vladon.vesna.launcher.data.WidgetEntity,
+        replacement: dev.vladon.vesna.launcher.data.WidgetEntity? = null,
+        expectedGrid: GridCanvas? = null,
+    ): Boolean = mutationMutex.withLock {
+        db.withTransaction {
+            if (expectedGrid != null && readGrid() != expectedGrid) return@withTransaction false
+            val rows = widgetDao.all()
+            if (replacement != null && replacement !in rows) return@withTransaction false
+            if (!widgetFits(widget, replacement?.id ?: 0) ||
+                rows.any { it.id != replacement?.id && it.appWidgetId == widget.appWidgetId }
+            ) return@withTransaction false
+            if (replacement != null) widgetDao.deleteById(replacement.id)
+            widgetDao.insert(widget)
+            true
+        }
+    }
+
+    internal suspend fun moveOrResizeWidget(
+        widget: dev.vladon.vesna.launcher.data.WidgetEntity,
+        cell: Int,
+        spanX: Int,
+        spanY: Int,
+    ): Boolean = mutationMutex.withLock {
+        db.withTransaction {
+            if (widgetDao.all().none { it == widget } ||
+                !widgetFits(widget.copy(cellIndex = cell, spanX = spanX, spanY = spanY), widget.id)
+            ) return@withTransaction false
+            widgetDao.updateCell(widget.id, cell)
+            widgetDao.updateSpan(widget.id, spanX, spanY)
+            true
+        }
+    }
+
+    internal suspend fun removeWidget(widget: dev.vladon.vesna.launcher.data.WidgetEntity): Boolean = mutationMutex.withLock {
+        db.withTransaction {
+            if (widgetLayoutLocked() || widgetDao.all().none { it == widget }) return@withTransaction false
+            if (widgetLayoutLocked()) return@withTransaction false
+            widgetDao.deleteById(widget.id)
+            true
+        }
+    }
+
+    internal suspend fun removeConfirmedWidget(widget: dev.vladon.vesna.launcher.data.WidgetEntity): Boolean = mutationMutex.withLock {
+        db.withTransaction {
+            val matching = widgetDao.all().firstOrNull {
+                it.id == widget.id && it.appWidgetId == widget.appWidgetId &&
+                    it.ownerToken == widget.ownerToken && it.providerPackage == widget.providerPackage &&
+                    it.providerClass == widget.providerClass && it.userSerial == widget.userSerial
+            } ?: return@withTransaction false
+            widgetDao.deleteById(matching.id)
+            true
+        }
+    }
+
+    internal suspend fun restoreWidget(widget: dev.vladon.vesna.launcher.data.WidgetEntity): Boolean = mutationMutex.withLock {
+        db.withTransaction {
+            if (!widgetFits(widget) || widgetDao.all().any { it.id == widget.id || it.appWidgetId == widget.appWidgetId }) {
+                return@withTransaction false
+            }
+            widgetDao.insert(widget)
+            true
         }
     }
 

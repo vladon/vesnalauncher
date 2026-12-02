@@ -13,7 +13,7 @@ import dev.vladon.vesna.launcher.workspace.WorkspaceItem
 
 @Database(
     entities = [WorkspaceItemEntity::class, FolderEntity::class, WorkspacePageEntity::class, WorkspaceGridEntity::class, WidgetEntity::class],
-    version = 8,
+    version = 9,
     exportSchema = true,
 )
 abstract class LauncherDatabase : RoomDatabase() {
@@ -83,6 +83,12 @@ abstract class LauncherDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_widgets_appWidgetId` ON `widgets` (`appWidgetId`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_widgets_pageId` ON `widgets` (`pageId`)")
+            }
+        }
+
+        private val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE widgets ADD COLUMN ownerToken TEXT")
             }
         }
 
@@ -165,14 +171,14 @@ abstract class LauncherDatabase : RoomDatabase() {
         }
 
         /** Every migration in order; exposed for MigrationTestHelper-based tests. */
-        internal val MIGRATIONS_1_TO_8: Array<Migration> = arrayOf(
+        internal val MIGRATIONS_1_TO_9: Array<Migration> = arrayOf(
             MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
-            MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
+            MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
         )
 
         fun build(appContext: Context): LauncherDatabase =
             Room.databaseBuilder(appContext, LauncherDatabase::class.java, "vesna-launcher.db")
-                .addMigrations(*MIGRATIONS_1_TO_8)
+                .addMigrations(*MIGRATIONS_1_TO_9)
                 .addCallback(DEFAULT_PAGE_SEED_CALLBACK)
                 .build()
     }

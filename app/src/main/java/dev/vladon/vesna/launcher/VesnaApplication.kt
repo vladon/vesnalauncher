@@ -14,12 +14,15 @@ import dev.vladon.vesna.launcher.platform.HomeRoleChecker
 import dev.vladon.vesna.launcher.platform.IconPackResolver
 import dev.vladon.vesna.launcher.platform.LauncherAppsAppDiscovery
 import dev.vladon.vesna.launcher.platform.PackageChangeMonitor
+import dev.vladon.vesna.launcher.platform.PackageEvent
 import dev.vladon.vesna.launcher.settings.AppearancePreferences
 import dev.vladon.vesna.launcher.workspace.LauncherController
 import dev.vladon.vesna.launcher.workspace.WorkspaceRepository
+import dev.vladon.vesna.launcher.workspace.WidgetHostManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 /**
  * Manual dependency graph of the launcher. Deliberately tiny: a DI framework would
@@ -39,6 +42,8 @@ class LauncherGraph(appContext: Context) {
             folderDao = database.folderDao(),
             prefs = appContext.getSharedPreferences("vesna_launcher", Context.MODE_PRIVATE),
         )
+
+    val widgetHostManager = WidgetHostManager(appContext, widgetDao, workspaceRepository)
 
     val discovery: AppDiscovery =
         LauncherAppsAppDiscovery(appContext, IconPackResolver(appContext, AppearancePreferences(appContext)))
@@ -60,6 +65,16 @@ class LauncherGraph(appContext: Context) {
         iconCache = iconCache,
         packageEvents = packageChangeMonitor.events,
     )
+
+    init {
+        applicationScope.launch {
+            packageChangeMonitor.events.collect { event ->
+                if (event is PackageEvent.Removed) {
+                    widgetHostManager.providerRemoved(event.packageName, event.userSerial)
+                }
+            }
+        }
+    }
 }
 
 class VesnaApplication : Application() {

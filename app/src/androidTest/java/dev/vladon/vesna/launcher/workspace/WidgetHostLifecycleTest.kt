@@ -1,10 +1,10 @@
 package dev.vladon.vesna.launcher.workspace
 
-import android.appwidget.AppWidgetManager
 import android.content.Context
+import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import dev.vladon.vesna.launcher.VesnaApplication
+import dev.vladon.vesna.launcher.data.LauncherDatabase
 import dev.vladon.vesna.launcher.data.WidgetEntity
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -12,8 +12,10 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.After
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.UUID
 
 /**
  * The ADR-WIDGET-1 contract checks on the real host: the allocate/release
@@ -24,11 +26,25 @@ import org.junit.runner.RunWith
 class WidgetHostLifecycleTest {
 
     private val context: Context = ApplicationProvider.getApplicationContext()
-    private val manager = AppWidgetManager.getInstance(context)
-    private val hostManager = WidgetHostManager(context, dev.vladon.vesna.launcher.VesnaApplication.graph(context).widgetDao)
+    private val db = Room.inMemoryDatabaseBuilder(context, LauncherDatabase::class.java)
+        .addCallback(LauncherDatabase.DEFAULT_PAGE_SEED_CALLBACK)
+        .build()
+    private val stateName = "widget_host_test_${UUID.randomUUID()}"
+    private val hostId = (UUID.randomUUID().hashCode() and 0x3fffffff) + 20_000
+    private val hostManager = WidgetHostManager(context, db.widgetDao(), null, hostId, stateName)
 
     private fun committedRows(): List<WidgetEntity> = runBlocking {
-        dev.vladon.vesna.launcher.VesnaApplication.graph(context).widgetDao.all()
+        db.widgetDao().all()
+    }
+
+    @After
+    fun tearDown() {
+        try {
+            hostManager.host().appWidgetIds.forEach { hostManager.host().deleteAppWidgetId(it) }
+        } finally {
+            db.close()
+            context.deleteSharedPreferences(stateName)
+        }
     }
 
     @Test
@@ -44,7 +60,7 @@ class WidgetHostLifecycleTest {
 
     @Test
     fun reconcileRemovesOrphanedHostIdWithoutRow() = runBlocking {
-        val dao = dev.vladon.vesna.launcher.VesnaApplication.graph(context).widgetDao
+        val dao = db.widgetDao()
         val boundId = hostManager.host().allocateAppWidgetId()
         val rowId = dao.insert(
             WidgetEntity(
@@ -68,7 +84,7 @@ class WidgetHostLifecycleTest {
     @Test
     fun committedRowSurvivesReconcile() = runBlocking {
         val id = hostManager.host().allocateAppWidgetId()
-        val dao = dev.vladon.vesna.launcher.VesnaApplication.graph(context).widgetDao
+        val dao = db.widgetDao()
         val rowId = dao.insert(
             WidgetEntity(
                 appWidgetId = id,
@@ -89,7 +105,7 @@ class WidgetHostLifecycleTest {
     @Test
     fun deletionOrderIsRecordFirstThenBinding() = runBlocking {
         val id = hostManager.host().allocateAppWidgetId()
-        val dao = dev.vladon.vesna.launcher.VesnaApplication.graph(context).widgetDao
+        val dao = db.widgetDao()
         val rowId = dao.insert(
             WidgetEntity(
                 appWidgetId = id,

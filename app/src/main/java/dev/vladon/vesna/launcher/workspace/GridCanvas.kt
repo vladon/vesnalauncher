@@ -16,6 +16,21 @@ data class GridCanvas(val columns: Int, val rows: Int) {
 
     fun columnOf(cellIndex: Int): Int = cellIndex % columns
 
+    internal fun rectangleMask(cell: Int, spanX: Int, spanY: Int): Int? {
+        if (!isValidCell(cell) || spanX <= 0 || spanY <= 0) return null
+        val column = columnOf(cell)
+        val row = rowOf(cell)
+        if (spanX > columns - column || spanY > rows - row) return null
+
+        var mask = 0
+        for (y in 0 until spanY) {
+            for (x in 0 until spanX) {
+                mask = mask or (1 shl (cell + y * columns + x))
+            }
+        }
+        return mask
+    }
+
     /**
      * The first unoccupied cell scanning row by row, or null when the grid is full.
      * Out-of-range indexes in the input are ignored.

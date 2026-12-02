@@ -202,7 +202,8 @@ class LauncherController(
                 pageIds = orderedIds,
                 activePageId = selection,
                 canRemoveActivePage = appendAfter == null && selection != DEFAULT_WORKSPACE_PAGE_ID &&
-                    saved.items.none { it.pageId == selection } && saved.folders.none { it.pageId == selection },
+                    saved.items.none { it.pageId == selection } && saved.folders.none { it.pageId == selection } &&
+                    widgets.none { it.pageId == selection },
                 isDragPagePreview = preview != null,
                 newPagePreviewAfter = appendAfter,
             )

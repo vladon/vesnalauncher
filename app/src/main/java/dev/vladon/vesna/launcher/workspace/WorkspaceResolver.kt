@@ -86,17 +86,10 @@ internal object WorkspaceResolver {
         }
         for (widget in widgets) {
             if (widget.pageId != pageId) continue
+            // Reserve the whole page if the stored rectangle is invalid.
+            reservedCellsMask = reservedCellsMask or
+                (grid.rectangleMask(widget.cellIndex, widget.spanX, widget.spanY) ?: -1)
             if (!grid.isValidCell(widget.cellIndex)) continue
-            // Every covered cell is reserved regardless of the anchor occupancy:
-            // the anchor plus the span neighbours reject drag targets.
-            for (row in 0 until widget.spanY) {
-                for (column in 0 until widget.spanX) {
-                    val covered = widget.cellIndex + row * grid.columns + column
-                    if (grid.isValidCell(covered)) {
-                        reservedCellsMask = reservedCellsMask or (1 shl covered)
-                    }
-                }
-            }
             if (cells.containsKey(widget.cellIndex)) continue
             cells[widget.cellIndex] = CellContent.WidgetCell(widget)
         }

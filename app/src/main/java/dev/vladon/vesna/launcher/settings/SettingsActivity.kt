@@ -267,10 +267,14 @@ class SettingsActivity : ComponentActivity() {
                         onRestoreLayout = { uriText -> openRestore(workspaceRepository, uriText) },
                         onNovaRestoreLayout = { uriText -> openNovaRestore(workspaceRepository, uriText) },
                         onConfirmRestore = { preview ->
-                            workspaceRepository.applyRestore(preview.snapshot) { pkg ->
-                                packageManager.getLaunchIntentForPackage(pkg) != null
+                            try {
+                                workspaceRepository.applyRestore(preview.snapshot) { pkg ->
+                                    packageManager.getLaunchIntentForPackage(pkg) != null
+                                }
+                                true
+                            } catch (_: LayoutSnapshotException) {
+                                false
                             }
-                            true
                         },
                         drawerLayoutMode = drawerLayoutMode,
                         onDrawerLayoutModeSelected = ::changeDrawerLayoutMode,
