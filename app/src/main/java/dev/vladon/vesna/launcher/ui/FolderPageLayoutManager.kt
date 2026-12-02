@@ -87,9 +87,10 @@ internal class FolderPageLayoutManager(private val density: Float, private val i
                 val within = position - first
                 val view = attached.remove(position) ?: recycler.getViewForPosition(position).also { addView(it) }
                 measureChild(view, 0, 0)
-                val rawLeft = page * width + paddingLeft + (within % columns) * cellWidth - offset
-                // RTL mirrors the whole strip: page 0 and its first column sit at the right.
-                val left = if (isRtl) width - rawLeft - cellWidth else rawLeft
+                // RTL fills each row right-to-left (Nova's folder reading order) and
+                // advances pages from the left; LTR is the unchanged layout.
+                val left = FolderPaging.cellLeft(page, within, columns, cellWidth, offset, width, isRtl) +
+                    (paddingLeft.takeIf { !isRtl } ?: 0)
                 val top = paddingTop + (within / columns) * cellHeight
                 layoutDecorated(view, left, top, left + cellWidth, top + cellHeight)
             }

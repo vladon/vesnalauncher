@@ -35,6 +35,25 @@ class FolderPagingTest {
     }
 
     @Test
+    fun `ltr rows read left-to-right`() {
+        // 2 columns, 100 px cells, 400 px viewport.
+        assertEquals(0, FolderPaging.cellLeft(0, 0, 2, 100, 0, 400, rtl = false))
+        assertEquals(100, FolderPaging.cellLeft(0, 1, 2, 100, 0, 400, rtl = false))
+        assertEquals(300, FolderPaging.cellLeft(1, 2, 2, 100, 100, 400, rtl = false))
+    }
+
+    @Test
+    fun `rtl rows read right-to-left and pages advance from the left`() {
+        assertEquals(300, FolderPaging.cellLeft(0, 0, 2, 100, 0, 400, rtl = true))
+        assertEquals(200, FolderPaging.cellLeft(0, 1, 2, 100, 0, 400, rtl = true))
+        // The second row wraps back to the right edge.
+        assertEquals(300, FolderPaging.cellLeft(0, 2, 2, 100, 0, 400, rtl = true))
+        // Page 1 fills the viewport once scrolled into it.
+        assertEquals(100, FolderPaging.cellLeft(1, 0, 2, 100, 200, 400, rtl = true))
+        assertEquals(0, FolderPaging.cellLeft(1, 1, 2, 100, 200, 400, rtl = true))
+    }
+
+    @Test
     fun `degenerate geometry is safe`() {
         assertEquals(0, FolderPaging.targetPosition(5, 0, forward = true, itemCount = 24))
         assertEquals(0, FolderPaging.targetPosition(5, 8, forward = true, itemCount = 0))
