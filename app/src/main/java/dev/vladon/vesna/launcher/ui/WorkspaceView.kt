@@ -59,20 +59,16 @@ class WorkspaceView @JvmOverloads constructor(
     var onSwipeUp: (() -> Unit)? = null
 
     /** Creates the live host view for a committed widget (ENG-102 slice 2). */
-    var widgetViewProvider: ((appWidgetId: Int) -> View?)? = null
+    var widgetViewProvider: ((dev.vladon.vesna.launcher.data.WidgetEntity) -> View?)? = null
+    internal var widgetCanAttach: ((dev.vladon.vesna.launcher.data.WidgetEntity) -> Boolean)? = null
 
     /** The long-press options for a placed widget (ENG-102 slice 2b). */
     var onWidgetOptions: ((dev.vladon.vesna.launcher.data.WidgetEntity, View) -> Unit)? = null
 
-    // The widget drag gesture (ENG-102 slice 2c): a long press on a placed
-    // widget arms the drag; finger movement highlights the target cell;
-    // release on a free cell moves the widget, release on the same cell
-    // opens the options popup.
+    // A hold opens widget options unless the finger moves beyond the touch slop.
     private var widgetDragEntity: dev.vladon.vesna.launcher.data.WidgetEntity? = null
     private var widgetDragArmed = false
     private var widgetDragActive = false
-    private var widgetDragLastX = 0f
-    private var widgetDragLastY = 0f
     private var widgetDragFromCell = -1
 
     /** The pending widget move: set by the options, consumed by the next cell tap. */
@@ -343,27 +339,7 @@ class WorkspaceView @JvmOverloads constructor(
                     fireGesture(dev.vladon.vesna.launcher.settings.GestureId.TWO_FINGER_SWIPE_UP)
                 }
             }
-        // An engaged widget drag owns the whole stream: no page swipes, no
-        // empty-grid gestures while the finger drags the widget.
-        if (widgetDragActive) {
-            when (action) {
-                MotionEvent.ACTION_MOVE -> reportWidgetDragProgress(ev.x, ev.y)
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
-                    finishWidgetDrag(ev.x, ev.y, cancelled = action == MotionEvent.ACTION_CANCEL)
-            }
-            return true
-        }
-        // An engaged widget drag owns the whole stream: no page swipes, no
-        // empty-grid gestures while the finger drags the widget.
-        if (widgetDragActive) {
-            when (action) {
-                MotionEvent.ACTION_MOVE -> reportWidgetDragProgress(ev.x, ev.y)
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
-                    finishWidgetDrag(ev.x, ev.y, cancelled = action == MotionEvent.ACTION_CANCEL)
-            }
-            return true
-        }
-        if (!longPressed && !pageSwipe && !pageSwipeInterrupted) {
+            if (!longPressed && !pageSwipe && !pageSwipeInterrupted && !widgetDragArmed && !widgetDragActive) {
 
                 val dx = abs(ev.x - downX)
                 pageSwipe = dx >= PAGE_SWIPE_DP * density && dx > abs(ev.y - downY) * 1.5f
@@ -425,9 +401,11 @@ class WorkspaceView @JvmOverloads constructor(
             }
             return super.dispatchTouchEvent(ev)
         }
-        if (widgetMoveTarget == null && !longPressed) gestureDetector.onTouchEvent(ev)
-        if (action == MotionEvent.ACTION_UP && !longPressed && !swipeUpSent) longSwipeUp(ev)
-        if (action == MotionEvent.ACTION_UP && !longPressed && !swipeUpSent && !pageSwipeInterrupted) longSwipeDown(ev)
+        if (!longPressed && !widgetDragArmed && !widgetDragActive) {
+            gestureDetector.onTouchEvent(ev)
+            if (action == MotionEvent.ACTION_UP && !swipeUpSent) longSwipeUp(ev)
+            if (action == MotionEvent.ACTION_UP && !swipeUpSent && !pageSwipeInterrupted) longSwipeDown(ev)
+        }
         val alreadyPromoted = dragPromoted
         val handled = super.dispatchTouchEvent(ev)
         if (!alreadyPromoted && dragPromoted) {
@@ -444,25 +422,30 @@ class WorkspaceView @JvmOverloads constructor(
 
     /** Highlights the drop target under the dragging finger. */
     private fun reportWidgetDragProgress(x: Float, y: Float) {
-        widgetDragActive = true
-        val cell = cellAtLocal(x, y)
         val entity = widgetDragEntity ?: return
+        if (max(abs(x - downX), abs(y - downY)) > dragSlop) widgetDragActive = true
+        if (!widgetDragActive) return
+        val cell = cellAtLocal(x, y)
         showDropHighlight(if (cell != null && cell != entity.cellIndex) cell else null)
     }
 
-    /** Drops the dragged widget: a free cell commits the move, the original cell opens the options. */
+    /** Opens options for a hold, or moves a dragged widget to a different cell. */
     private fun finishWidgetDrag(x: Float, y: Float, cancelled: Boolean) {
         val entity = widgetDragEntity
         val fromCell = widgetDragFromCell
+        val moved = widgetDragActive || max(abs(x - downX), abs(y - downY)) > dragSlop
         widgetDragEntity = null
         widgetDragArmed = false
+        widgetDragActive = false
         showDropHighlight(null)
         if (cancelled || entity == null) return
-        val cell = cellAtLocal(x, y)
-        if (cell != null && cell != fromCell) {
-            onWidgetMoveCellPicked?.invoke(entity, cell)
-        } else {
+        if (!moved) {
             findChildForCell(fromCell)?.let { onWidgetOptions?.invoke(entity, it) }
+        } else {
+            val cell = cellAtLocal(x, y)
+            if (cell != null && cell != fromCell) {
+                onWidgetMoveCellPicked?.invoke(entity, cell)
+            }
         }
     }
 
@@ -598,6 +581,12 @@ class WorkspaceView @JvmOverloads constructor(
         cellAtLocal(x, y)?.takeUnless { it in boundContent || isCellReserved(it) }
 
     internal fun cancelDrag() {
+        if (widgetDragArmed || widgetDragActive) {
+            widgetDragEntity = null
+            widgetDragArmed = false
+            widgetDragActive = false
+            showDropHighlight(null)
+        }
         val anchor = dragAnchor ?: return
         endDrag(0f, 0f, cancelled = true, anchor)
     }
@@ -705,15 +694,23 @@ class WorkspaceView @JvmOverloads constructor(
                 }
             }
             if (view is WidgetCellView && content is CellContent.WidgetCell) {
+                if (view.spanX != content.widget.spanX || view.spanY != content.widget.spanY) {
+                    view.requestLayout()
+                }
                 view.spanX = content.widget.spanX
                 view.spanY = content.widget.spanY
-                // A rebind keeps the live host view; only a fresh cell installs one.
-                if (view.childCount == 0) {
-                    widgetViewProvider?.invoke(content.widget.appWidgetId)?.let { view.installHost(it) }
+                val widget = content.widget
+                val identity = Triple(widget.appWidgetId, widget.ownerToken, widget.providerPackage + "/" + widget.providerClass)
+                if (identity != view.widgetIdentity) {
+                    view.removeAllViews()
+                    view.widgetIdentity = identity
                 }
+                refreshWidgetHost(view, widget)
                 view.contentDescription = context.getString(R.string.widget_cell_description)
                 // The long press arrives through the cell's own gesture
                 // detector: the host view consumes ordinary taps.
+                val cellView = view
+                view.onWidgetAccessibilityOptions = { onWidgetOptions?.invoke(content.widget, cellView) }
                 view.onWidgetDragProgress = { x, y -> reportWidgetDragProgress(x, y) }
                 view.onWidgetDragEnd = { x, y, cancelled -> finishWidgetDrag(x, y, cancelled) }
                 view.onWidgetLongPress = {
@@ -757,6 +754,24 @@ class WorkspaceView @JvmOverloads constructor(
                     )
                 }
             }
+        }
+    }
+
+    internal fun refreshWidgetHosts() {
+        for (i in 0 until childCount) {
+            val view = getChildAt(i) as? WidgetCellView ?: continue
+            val cell = view.tag as? Int ?: continue
+            val widget = (boundContent[cell] as? CellContent.WidgetCell)?.widget ?: continue
+            refreshWidgetHost(view, widget)
+        }
+    }
+
+    private fun refreshWidgetHost(view: WidgetCellView, widget: dev.vladon.vesna.launcher.data.WidgetEntity) {
+        if (view.getChildAt(0) is android.appwidget.AppWidgetHostView && widgetCanAttach?.invoke(widget) == false) {
+            view.removeAllViews()
+        }
+        if (view.getChildAt(0) !is android.appwidget.AppWidgetHostView) {
+            view.installHost(widgetViewProvider?.invoke(widget))
         }
     }
 
@@ -839,7 +854,8 @@ class WorkspaceView @JvmOverloads constructor(
             val spans = child as? WidgetCellView
             val xPad = if (spans == null) cellHPadPx else 0
             val yPad = if (spans == null) cellVPadPx else 0
-            val x = cellLeft(cell, cellW) + xPad
+            val x = cellLeft(cell, cellW) + xPad -
+                if (spans != null && layoutDirection == LAYOUT_DIRECTION_RTL) (spans.spanX - 1) * cellW else 0
             val y = paddingTop + gutterPx + grid.rowOf(cell) * cellH + yPad
             child.layout(x, y, x + child.measuredWidth, y + child.measuredHeight)
         }

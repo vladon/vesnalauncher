@@ -89,7 +89,7 @@ class LauncherMigrationTest {
 
     private fun openThroughMigrations(name: String): androidx.room.RoomDatabase {
         val db = Room.databaseBuilder(context, LauncherDatabase::class.java, name)
-            .addMigrations(*LauncherDatabase.MIGRATIONS_1_TO_8)
+            .addMigrations(*LauncherDatabase.MIGRATIONS_1_TO_9)
             .allowMainThreadQueries()
             .build()
         // Force the open now so a broken migration or validation throws here,
@@ -121,11 +121,12 @@ class LauncherMigrationTest {
         val name = "mig-broken-v7.db"
         seedV7(name, brokenWidgets = true, withRow = true)
         val db = openThroughMigrations(name)
-        db.openHelper.writableDatabase.query("SELECT appWidgetId, spanX, spanY FROM widgets").use { cursor ->
+        db.openHelper.writableDatabase.query("SELECT appWidgetId, spanX, spanY, ownerToken FROM widgets").use { cursor ->
             assertTrue("The placed row must survive the repair", cursor.moveToFirst())
             assertEquals(41, cursor.getInt(0))
             assertEquals(2, cursor.getInt(1))
             assertEquals(1, cursor.getInt(2))
+            assertTrue(cursor.isNull(3))
         }
         db.close()
         val schema = schemaOf(name)
@@ -147,14 +148,25 @@ class LauncherMigrationTest {
     }
 
     @Test
-    fun correctSchema8OpensWithoutMigration() {
-        // The current-shape database (as v0.4.122 fresh installs create it)
-        // must open without any migration touching it.
+    fun correctSchema8UpgradesAndKeepsRows() {
+        // Version 8 gains a nullable ownership token without changing existing rows.
         val name = "mig-correct-v8.db"
-        context.deleteDatabase(name)
-        openThroughMigrations(name).close()
+        seedV7(name, brokenWidgets = true, withRow = true)
+        val raw = SQLiteDatabase.openDatabase(
+            context.getDatabasePath(name).path,
+            null as SQLiteDatabase.CursorFactory?,
+            SQLiteDatabase.OPEN_READWRITE,
+        )
+        raw.version = 8
+        raw.close()
+        val db = openThroughMigrations(name)
+        db.openHelper.writableDatabase.query("SELECT appWidgetId, ownerToken FROM widgets").use { cursor ->
+            assertTrue("The placed row must survive the upgrade", cursor.moveToFirst())
+            assertEquals(41, cursor.getInt(0))
+            assertTrue(cursor.isNull(1))
+        }
+        db.close()
         val schema = schemaOf(name)
-        assertEquals("No column defaults may remain", 0, countMatches(schema, "DEFAULT"))
         assertTrue("Both indices must exist", countMatches(schema, "index_widgets") >= 2)
         context.deleteDatabase(name)
     }

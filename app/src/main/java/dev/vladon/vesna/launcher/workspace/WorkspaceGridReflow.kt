@@ -17,13 +17,13 @@ internal fun reflowWorkspaceGrid(
     to: GridCanvas,
     pageCount: Int,
     placements: MutableList<GridPlacement>,
+    occupied: IntArray = IntArray(MAX_WORKSPACE_PAGES),
 ): Int? {
-    if (placements.size > MAX_WORKSPACE_PAGES * to.capacity) return null
+    if (placements.size + occupied.sumOf { it.countOneBits() } > MAX_WORKSPACE_PAGES * to.capacity) return null
     // Reserve valid old coordinates first, then fill holes on the original page before spilling.
     placements.sortWith(compareBy<GridPlacement> { it.oldPage }.thenBy { it.oldCell }.thenBy { it.folder }.thenBy { it.id })
     // Max grid is 30 cells, so a mask keeps each page's occupancy and first-free lookup compact.
     val fullMask = (1 shl to.capacity) - 1
-    val occupied = IntArray(MAX_WORKSPACE_PAGES)
     fun reserve(placement: GridPlacement, page: Int, cell: Int) {
         occupied[page] = occupied[page] or (1 shl cell)
         placement.page = page
@@ -47,7 +47,8 @@ internal fun reflowWorkspaceGrid(
     var usedPages = pageCount
     for (placement in placements) {
         if (placement.page >= 0) continue
-        while (occupied[firstAvailable] == fullMask) firstAvailable++
+        while (firstAvailable < MAX_WORKSPACE_PAGES && occupied[firstAvailable] == fullMask) firstAvailable++
+        if (firstAvailable == MAX_WORKSPACE_PAGES) return null
         reserve(placement, firstAvailable, (fullMask xor occupied[firstAvailable]).countTrailingZeroBits())
         usedPages = maxOf(usedPages, firstAvailable + 1)
     }

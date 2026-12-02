@@ -21,7 +21,8 @@ interface WorkspacePageDao {
     @Query(
         "DELETE FROM workspace_pages WHERE id = :pageId " +
             "AND NOT EXISTS (SELECT 1 FROM workspace_items WHERE pageId = :pageId) " +
-            "AND NOT EXISTS (SELECT 1 FROM folders WHERE pageId = :pageId)"
+            "AND NOT EXISTS (SELECT 1 FROM folders WHERE pageId = :pageId) " +
+            "AND NOT EXISTS (SELECT 1 FROM widgets WHERE pageId = :pageId)"
     )
     suspend fun deleteIfEmpty(pageId: Long): Int
 

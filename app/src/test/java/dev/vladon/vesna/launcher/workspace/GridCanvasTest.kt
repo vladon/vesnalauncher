@@ -50,6 +50,18 @@ class GridCanvasTest {
     }
 
     @Test
+    fun `rectangleMask validates bounds and spans`() {
+        assertEquals((1 shl 1) or (1 shl 2) or (1 shl 5) or (1 shl 6), grid.rectangleMask(1, 2, 2))
+        assertNull(grid.rectangleMask(grid.columns - 1, 2, 2))
+        assertNull(grid.rectangleMask(grid.capacity - grid.columns, 2, 2))
+        assertNull(grid.rectangleMask(-1, 1, 1))
+        assertNull(grid.rectangleMask(0, 0, 1))
+        assertNull(grid.rectangleMask(0, 1, 0))
+        assertNull(grid.rectangleMask(0, -1, 1))
+        assertNull(grid.rectangleMask(0, 1, -1))
+    }
+
+    @Test
     fun `cellAtPoint maps coordinates onto cells`() {
         val cellW = 100f
         val cellH = 120f

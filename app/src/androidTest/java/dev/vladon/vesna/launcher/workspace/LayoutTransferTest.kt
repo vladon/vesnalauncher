@@ -12,6 +12,7 @@ import dev.vladon.vesna.launcher.data.LayoutSnapshotException
 import dev.vladon.vesna.launcher.data.LayoutSnapshotV1
 import dev.vladon.vesna.launcher.data.LauncherDatabase
 import dev.vladon.vesna.launcher.data.PinSnapshot
+import dev.vladon.vesna.launcher.data.WidgetEntity
 import dev.vladon.vesna.launcher.workspace.LayoutRestoreAttempt
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -130,6 +131,60 @@ class LayoutTransferTest {
         assertEquals(incoming, exported)
         assertTrue("The previous pins are gone", exported.pins.none { it.packageName.startsWith("qa.old") })
         assertTrue("The previous dock pins are gone", exported.dock.none { it.packageName.startsWith("qa.old") })
+    }
+
+    @Test
+    fun restoreRejectsWidgetCollisionWithoutChangingAnything() = runBlocking {
+        val widget = WidgetEntity(appWidgetId = 41, providerPackage = "qa.provider", providerClass = "qa.Widget",
+            pageId = DEFAULT_WORKSPACE_PAGE_ID, cellIndex = 0, spanX = 2, spanY = 2)
+        val id = db.widgetDao().insert(widget)
+        assertTrue(repo.insertWorkspaceAt(app("qa.existing"), 3))
+        val before = repo.exportLayout()
+        val incoming = snapshot(pins = listOf(PinSnapshot("qa.new", "qa.new.Main", 0, 5, null, null, null, null)))
+        try {
+            repo.restorePreview(incoming) { true }
+            throw AssertionError("Preview must reject a widget collision")
+        } catch (_: LayoutSnapshotException) {
+        }
+        try {
+            repo.applyRestore(incoming) { true }
+            throw AssertionError("Apply must reject a widget collision")
+        } catch (_: LayoutSnapshotException) {
+        }
+        assertEquals(before, repo.exportLayout())
+        assertEquals(widget.copy(id = id), db.widgetDao().all().single())
+    }
+
+    @Test
+    fun restorePreservesWidgetsWhenTheIncomingLayoutFits() = runBlocking {
+        val widget = WidgetEntity(appWidgetId = 42, providerPackage = "qa.provider", providerClass = "qa.Widget",
+            pageId = DEFAULT_WORKSPACE_PAGE_ID, cellIndex = 0, spanX = 2, spanY = 2)
+        val id = db.widgetDao().insert(widget)
+        val incoming = snapshot(pins = listOf(PinSnapshot("qa.new", "qa.new.Main", 0, 2, null, null, null, null)))
+        repo.restorePreview(incoming) { true }
+        repo.applyRestore(incoming) { true }
+        assertEquals(widget.copy(id = id), db.widgetDao().all().single())
+        assertEquals(DEFAULT_WORKSPACE_PAGE_ID, db.workspacePageDao().getAll().single().id)
+        assertEquals(incoming.pins, repo.exportLayout().pins)
+    }
+
+    @Test
+    fun restoreRechecksWidgetCollisionAfterPreview() = runBlocking {
+        assertTrue(repo.insertWorkspaceAt(app("qa.existing"), 3))
+        val before = repo.exportLayout()
+        val incoming = snapshot(pins = listOf(PinSnapshot("qa.new", "qa.new.Main", 0, 5, null, null, null, null)))
+        repo.restorePreview(incoming) { true }
+
+        val widget = WidgetEntity(appWidgetId = 43, providerPackage = "qa.provider", providerClass = "qa.Widget",
+            pageId = DEFAULT_WORKSPACE_PAGE_ID, cellIndex = 0, spanX = 2, spanY = 2)
+        val id = db.widgetDao().insert(widget)
+        try {
+            repo.applyRestore(incoming) { true }
+            throw AssertionError("Apply must reject a widget collision introduced after preview")
+        } catch (_: LayoutSnapshotException) {
+        }
+        assertEquals(before, repo.exportLayout())
+        assertEquals(widget.copy(id = id), db.widgetDao().all().single())
     }
 
     @Test

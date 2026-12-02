@@ -1,6 +1,6 @@
 # ADR-WIDGET-1 — Widget host ownership and cleanup
 
-**Status:** Accepted for the mechanism phase (slice 1: host manager, Room table, reconcile — shipped in v0.4.110). The placement UI (slice 2: picker, add flow) is still pending; no user-facing widget placement ships until slice 2.
+**Status:** Accepted. The host mechanism and placement UI have shipped; the legacy identity and lifecycle follow-up is described below.
 
 **Gates:** [ENG-102](../engineering/BACKLOG.md#eng-102-widget-host--lifecycle-only).
 
@@ -38,6 +38,12 @@ Run on API 26 and a current Android release with a fixture provider that has a d
 
 Resize handles, undo, overlap controls and widget-specific appearance are separate decisions. In particular, preserving provider configuration for Undo requires retaining an ID until removal becomes final; do not implement Undo by allocating a replacement ID.
 
+## Legacy widget identity decision
+
+The owner approved quarantine for widget rows without a verified install-local identity. Preserve their records and occupied cells, never attach an unverified host ID, and offer explicit re-add or removal. Existing widgets without identity may remain unavailable until re-added. File restore rejects conflicting widget placements instead of discarding them.
+
+Targeted instrumentation on API 26 and 35 covered binding/configuration and migration. Actual device-to-device transfer remains unverified.
+
 ## Android platform probe
 
 On dedicated Android 8 (API 26) and Android 15 (API 35) emulators, a
@@ -52,4 +58,4 @@ configuration cancellation, or restore.
 A [separate host and provider check](../engineering/verification/VESNA-QA-WIDGET-PLATFORM.md)
 verified that explicitly deleting the pending ID after Android binding denial
 and reconciling orphan IDs after force-stop both worked on API 26 and 35.
-Provider configuration cancellation and restore are still unverified.
+That earlier probe did not verify provider configuration cancellation or restore; see the follow-up verification above.

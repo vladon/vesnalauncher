@@ -25,4 +25,6 @@ data class WidgetEntity(
     val spanX: Int = 2,
     val spanY: Int = 2,
     val userSerial: Long = 0,
+    // Null or mismatched tokens are quarantined.
+    val ownerToken: String? = null,
 )

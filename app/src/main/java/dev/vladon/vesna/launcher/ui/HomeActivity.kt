@@ -31,6 +31,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.ActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -117,6 +118,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val DRAWER_OPEN_STATE = "drawer_open"
+private const val WIDGET_OPERATION_STATE = "widget_operation"
+private const val WIDGET_PHASE_STATE = "widget_phase"
 private const val DRAG_PAGE_EDGE_DP = 32
 private const val DRAG_PAGE_DWELL_MS = 650L
 
@@ -147,9 +150,8 @@ class HomeActivity : ComponentActivity() {
     private lateinit var nextPage: View
     private lateinit var pageIndicator: WorkspacePageIndicator
     private val wallpaperManager by lazy { getSystemService(WallpaperManager::class.java) }
-    private val widgetHostManager by lazy {
-        dev.vladon.vesna.launcher.workspace.WidgetHostManager(this, VesnaApplication.graph(this).widgetDao)
-    }
+    private val widgetHostManager get() = VesnaApplication.graph(this).widgetHostManager
+    private val widgetProvidersChanged: () -> Unit = { workspace.refreshWidgetHosts() }
 
     /** The icon currently being dragged across workspace and dock. */
     private data class DragSource(
@@ -292,24 +294,48 @@ class HomeActivity : ComponentActivity() {
     private val defaultHomeRequest =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {}
 
-    /** Holds the host ID while the system bind-grant dialog is open. */
-    private var pendingWidgetBind: Int = 0
+    private var widgetResultLauncher: androidx.activity.result.ActivityResultLauncher<Intent>? = null
 
-    private val widgetBindRequest =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            val id = pendingWidgetBind
-            pendingWidgetBind = 0
-            if (result.resultCode != RESULT_OK || id == 0) {
-                if (id != 0) widgetHostManager.deleteId(id)
-                return@registerForActivityResult
-            }
-            val info = AppWidgetManager.getInstance(this).getAppWidgetInfo(id)
-            if (info == null) {
-                widgetHostManager.deleteId(id)
+    private fun registerWidgetResult(pending: dev.vladon.vesna.launcher.workspace.PendingWidgetPlacement) {
+        widgetResultLauncher?.unregister()
+        widgetResultLauncher = activityResultRegistry.register(
+            "widget-${pending.token}-${pending.phase.name}",
+            ActivityResultContracts.StartActivityForResult(),
+        ) { result ->
+            lifecycleScope.launch { handleWidgetResult(pending, result) }
+        }
+    }
+
+    internal suspend fun handleWidgetResult(
+        pending: dev.vladon.vesna.launcher.workspace.PendingWidgetPlacement,
+        result: ActivityResult,
+    ) {
+        val current = widgetHostManager.pending() ?: return
+        if (current.token != pending.token || current.phase != pending.phase) return
+        val data = result.data
+        val resultId = data?.takeIf { it.hasExtra(AppWidgetManager.EXTRA_APPWIDGET_ID) }?.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
+        if (result.resultCode != RESULT_OK) {
+            widgetHostManager.cancel(pending.token)
+        } else if (resultId != null && resultId != pending.appWidgetId) {
+            widgetHostManager.cancel(pending.token)
+            showSnackbar(R.string.widget_setup_failed, null)
+        } else if (pending.phase == dev.vladon.vesna.launcher.workspace.WidgetPlacementPhase.BIND) {
+            continueWidgetAfterBinding(pending)
+        } else if (pending.phase == dev.vladon.vesna.launcher.workspace.WidgetPlacementPhase.CONFIGURE) {
+            if (widgetHostManager.providerInfo(pending) == null) {
+                widgetHostManager.cancel(pending.token)
+                showSnackbar(R.string.widget_setup_failed, null)
             } else {
-                commitWidget(id, info)
+                val ready = widgetHostManager.advance(pending.token, pending.phase, dev.vladon.vesna.launcher.workspace.WidgetPlacementPhase.READY)
+                if (ready == null) {
+                    widgetHostManager.cancel(pending.token)
+                    showSnackbar(R.string.widget_setup_failed, null)
+                } else {
+                    finishWidgetPlacement(ready)
+                }
             }
         }
+    }
 
     override fun attachBaseContext(newBase: Context) {
         appearance = AppearancePreferences(newBase)
@@ -410,10 +436,35 @@ class HomeActivity : ComponentActivity() {
         workspace.onGesture = ::handleGesture
         workspace.onGestureOpenDrawer = ::openDrawer
         workspace.onGestureHomeOptions = ::showLauncherMenu
-        workspace.widgetViewProvider = { id -> widgetHostManager.createHostView(id) }
+        workspace.widgetViewProvider = { widget -> widgetHostManager.createHostView(widget) }
+        workspace.widgetCanAttach = widgetHostManager::canAttach
         workspace.onWidgetOptions = ::showWidgetOptions
         workspace.onWidgetMoveCellPicked = ::commitWidgetMove
-        lifecycleScope.launch { widgetHostManager.reconcile() }
+        val pendingWidget = widgetHostManager.pending()
+        if (pendingWidget == null) {
+            lifecycleScope.launch { widgetHostManager.reconcile() }
+        } else {
+            when (pendingWidget.phase) {
+                dev.vladon.vesna.launcher.workspace.WidgetPlacementPhase.BIND,
+                dev.vladon.vesna.launcher.workspace.WidgetPlacementPhase.CONFIGURE -> {
+                    if (savedInstanceState?.getString(WIDGET_OPERATION_STATE) == pendingWidget.token &&
+                        savedInstanceState?.getString(WIDGET_PHASE_STATE) == pendingWidget.phase.name
+                    ) {
+                        registerWidgetResult(pendingWidget)
+                        lifecycleScope.launch { widgetHostManager.reconcile() }
+                    } else {
+                        lifecycleScope.launch {
+                            widgetHostManager.cancel(pendingWidget.token)
+                            widgetHostManager.reconcile()
+                        }
+                    }
+                }
+                dev.vladon.vesna.launcher.workspace.WidgetPlacementPhase.READY -> lifecycleScope.launch {
+                    finishWidgetPlacement(pendingWidget)
+                    widgetHostManager.reconcile()
+                }
+            }
+        }
         workspace.onPageDrag = ::onPageDragProgress
         workspace.onPageDragEnd = ::onPageDragEnded
         workspace.onDragStarted = { cell, app, _ ->
@@ -545,6 +596,9 @@ class HomeActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putBoolean(DRAWER_OPEN_STATE, drawer.isOpen)
+        val pending = widgetHostManager.pending()
+        outState.putString(WIDGET_OPERATION_STATE, pending?.token)
+        outState.putString(WIDGET_PHASE_STATE, pending?.phase?.name)
         drawer.saveResultViewport(outState)
         homeUiState.drawerAppFocus = drawer.focusedAppKey()
         homeUiState.shortcutFocus = focusedHomeShortcut()
@@ -698,6 +752,9 @@ class HomeActivity : ComponentActivity() {
         unregisterScreenOffRelock()
         workspacePreferences.unregisterListener(workspacePreferenceListener)
         appearance.unregisterIconPackListener(iconPackPreferenceListener)
+        widgetHostManager.removeProvidersChangedListener(widgetProvidersChanged)
+        VesnaApplication.graph(this).workspaceRepository.widgetSessionUnlocked = false
+        widgetResultLauncher?.unregister()
         super.onDestroy()
     }
 
@@ -819,7 +876,7 @@ class HomeActivity : ComponentActivity() {
         if (prefs.getBoolean("gesture_hint_shown", false)) return
         gestureHintShown = true
         prefs.edit().putBoolean("gesture_hint_shown", true).apply()
-        lifecycleScope.launch {
+        snackbarJob = lifecycleScope.launch {
             homeSnackbar.showSnackbar(
                 getString(R.string.gesture_hint_message),
                 duration = SnackbarDuration.Long,
@@ -921,11 +978,14 @@ class HomeActivity : ComponentActivity() {
 
     private fun applyWorkspaceLock() {
         val locked = effectiveLayoutLocked()
+        VesnaApplication.graph(this).workspaceRepository.widgetSessionUnlocked = sessionUnlocked
         if (layoutLocked == locked) return
         layoutLocked = locked
         activePopup?.dismiss()
         pendingPageMenu?.cancel()
         if (locked) {
+            workspace.widgetMoveTarget = null
+            workspace.isLongClickable = true
             workspace.cancelDrag()
             dock.cancelDrag()
             cancelDrawerGesture()
@@ -938,12 +998,15 @@ class HomeActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        widgetHostManager.addProvidersChangedListener(widgetProvidersChanged)
         widgetHostManager.startListening()
+        workspace.refreshWidgetHosts()
     }
 
     override fun onStop() {
         workspace.widgetMoveTarget = null
         workspace.isLongClickable = true
+        widgetHostManager.removeProvidersChangedListener(widgetProvidersChanged)
         widgetHostManager.stopListening()
         workspace.cancelDrag()
         folderDialog?.cancelMemberDrag()
@@ -2341,8 +2404,15 @@ class HomeActivity : ComponentActivity() {
 
     /** The placed-widget options (ENG-102 slice 2b): remove with undo. */
     private fun showWidgetOptions(widget: dev.vladon.vesna.launcher.data.WidgetEntity, anchor: View) {
+        if (effectiveLayoutLocked()) {
+            showLockedWorkspaceSnackbar()
+            return
+        }
         val popup = VesnaPopupMenu(anchor)
         val grid = renderedState.grid
+        if (widgetHostManager.isQuarantined(widget)) {
+            popup.add(R.string.widget_readd) { readdWidget(widget) }
+        }
         if (widget.spanX < grid.columns) {
             popup.add(R.string.widget_resize_wider) { resizeWidget(widget, spanDeltaX = 1, spanDeltaY = 0) }
         }
@@ -2373,30 +2443,11 @@ class HomeActivity : ComponentActivity() {
         val grid = renderedState.grid
         val newSpanX = (widget.spanX + spanDeltaX).coerceIn(1, grid.columns)
         val newSpanY = (widget.spanY + spanDeltaY).coerceIn(1, grid.rows)
-        if (newSpanX == widget.spanX && newSpanY == widget.spanY) return
-        val columns = grid.columns
-        val oldCovered = HashSet<Int>().also { set ->
-            for (row in 0 until widget.spanY) {
-                for (column in 0 until widget.spanX) {
-                    set.add(widget.cellIndex + row * columns + column)
-                }
-            }
-        }
-        for (row in 0 until newSpanY) {
-            for (column in 0 until newSpanX) {
-                val covered = widget.cellIndex + row * columns + column
-                if (covered in oldCovered) continue
-                if (!grid.isValidCell(covered) ||
-                    renderedState.reservedWorkspaceCellsMask and (1 shl covered) != 0 ||
-                    renderedState.workspaceCells.containsKey(covered)
-                ) {
-                    showSnackbar(R.string.widget_resize_no_room, null)
-                    return
-                }
-            }
-        }
         lifecycleScope.launch {
-            VesnaApplication.graph(this@HomeActivity).widgetDao.updateSpan(widget.id, newSpanX, newSpanY)
+            val repository = VesnaApplication.graph(this@HomeActivity).workspaceRepository
+            if (!repository.moveOrResizeWidget(widget, widget.cellIndex, newSpanX, newSpanY)) {
+                showSnackbar(R.string.widget_resize_no_room, null)
+            }
         }
     }
 
@@ -2416,31 +2467,16 @@ class HomeActivity : ComponentActivity() {
     /** Slice 2c move step 2: validate the picked anchor and commit the move. */
     private fun commitWidgetMove(widget: dev.vladon.vesna.launcher.data.WidgetEntity, cell: Int) {
         workspace.widgetMoveTarget = null
-        val grid = renderedState.grid
-        val state = renderedState
-        val columns = grid.columns
         workspace.isLongClickable = true
-        if (grid.rowOf(cell) + widget.spanY > grid.rows || grid.columnOf(cell) + widget.spanX > columns) {
-            showSnackbar(R.string.widget_move_no_room, null)
+        if (effectiveLayoutLocked()) {
+            showLockedWorkspaceSnackbar()
             return
         }
-        // Every cell the widget would cover must be free of visible content,
-        // except its own current anchor (covered cells stay reserved).
-        val occupiedBySelf = widget.cellIndex
-        for (row in 0 until widget.spanY) {
-            for (column in 0 until widget.spanX) {
-                val covered = cell + row * columns + column
-                if (covered == occupiedBySelf) continue
-                if (state.reservedWorkspaceCellsMask and (1 shl covered) != 0 ||
-                    state.workspaceCells.containsKey(covered)
-                ) {
-                    showSnackbar(R.string.widget_move_no_room, null)
-                    return
-                }
-            }
-        }
         lifecycleScope.launch {
-            VesnaApplication.graph(this@HomeActivity).widgetDao.updateCell(widget.id, cell)
+            val repository = VesnaApplication.graph(this@HomeActivity).workspaceRepository
+            if (!repository.moveOrResizeWidget(widget, cell, widget.spanX, widget.spanY)) {
+                showSnackbar(R.string.widget_move_no_room, null)
+            }
         }
     }
 
@@ -2453,10 +2489,11 @@ class HomeActivity : ComponentActivity() {
     private fun removeWidgetWithUndo(widget: dev.vladon.vesna.launcher.data.WidgetEntity) {
         snackbarJob?.cancel()
         snackbarJob = lifecycleScope.launch {
-            val dao = VesnaApplication.graph(this@HomeActivity).widgetDao
-            withContext(NonCancellable) { dao.deleteById(widget.id) }
+            var removed = false
             var undo = false
             try {
+                withContext(NonCancellable) { removed = widgetHostManager.remove(widget) }
+                if (!removed) return@launch
                 if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                     undo = homeSnackbar.showSnackbar(
                         FolderUndoVisuals(
@@ -2467,10 +2504,9 @@ class HomeActivity : ComponentActivity() {
                     ) == SnackbarResult.ActionPerformed
                 }
             } finally {
-                if (undo) {
-                    withContext(NonCancellable) { dao.insert(widget) }
-                } else {
-                    widgetHostManager.deleteId(widget.appWidgetId)
+                if (removed) {
+                    val restored = withContext(NonCancellable) { widgetHostManager.finishRemoval(widget, undo) }
+                    if (undo && !restored) showSnackbar(R.string.widget_undo_failed, null)
                 }
             }
         }
@@ -2565,74 +2601,128 @@ class HomeActivity : ComponentActivity() {
     }
 
 
-    /** Allocates a host ID, binds the provider, then commits the placement. */
-    private fun placeWidget(info: android.appwidget.AppWidgetProviderInfo) {
-        if (!menuAnchor.isShown) return
-        val id = widgetHostManager.allocateId()
-        val manager = AppWidgetManager.getInstance(this)
-        val bound = manager.bindAppWidgetIdIfAllowed(id, info.provider)
-        if (!bound) {
-            pendingWidgetBind = id
-            val grant = Intent(AppWidgetManager.ACTION_APPWIDGET_BIND)
-                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
-                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, info.provider)
-            widgetBindRequest.launch(grant)
-            return
+    private fun showWidgetRecovery() {
+        schedulePageMenu {
+            val widgets = VesnaApplication.graph(this@HomeActivity).database.widgetDao().all()
+                .filter { widgetHostManager.isQuarantined(it) }
+            if (widgets.isEmpty()) {
+                showSnackbar(R.string.widget_recovery_empty, null)
+                return@schedulePageMenu
+            }
+            val popup = VesnaPopupMenu(menuAnchor)
+            for (widget in widgets) {
+                popup.add(getString(R.string.widget_recovery_entry, widget.providerPackage, widget.id)) {
+                    val actions = VesnaPopupMenu(menuAnchor)
+                    actions.add(R.string.widget_readd) { readdWidget(widget) }
+                    actions.add(R.string.widget_remove) { removeWidgetWithUndo(widget) }
+                    showPopup(actions)
+                }
+            }
+            showPopup(popup)
         }
-        commitWidget(id, info)
     }
 
-    /** ADR-WIDGET-1 order: bind first, then the Room row; cancellation releases the ID. */
-    private fun commitWidget(id: Int, info: android.appwidget.AppWidgetProviderInfo) {
+    private fun readdWidget(widget: dev.vladon.vesna.launcher.data.WidgetEntity) {
+        val provider = android.content.ComponentName(widget.providerPackage, widget.providerClass)
+        val info = AppWidgetManager.getInstance(this).getInstalledProvidersForProfile(processUserHandle())
+            .firstOrNull { it.provider == provider }
+        if (info == null) showSnackbar(R.string.widget_readd_unavailable, null)
+        else placeWidget(info, widget)
+    }
+
+    private fun placeWidget(
+        info: AppWidgetProviderInfo,
+        replacement: dev.vladon.vesna.launcher.data.WidgetEntity? = null,
+    ) {
+        if (!menuAnchor.isShown) return
+        val state = renderedState
+        val grid = state.grid
+        val spanX = replacement?.spanX?.coerceIn(1, grid.columns) ?: (if (android.os.Build.VERSION.SDK_INT >= 31) info.targetCellWidth else 0)
+            .takeIf { it > 0 }?.coerceAtMost(grid.columns) ?: minOf(2, grid.columns)
+        val spanY = replacement?.spanY?.coerceIn(1, grid.rows) ?: (if (android.os.Build.VERSION.SDK_INT >= 31) info.targetCellHeight else 0)
+            .takeIf { it > 0 }?.coerceAtMost(grid.rows) ?: minOf(2, grid.rows)
         lifecycleScope.launch {
-            val state = renderedState
-            val grid = state.grid
-            // API 31+ reports the provider default spans; earlier devices fall back to 2x2.
-            val defaultSpanX = if (android.os.Build.VERSION.SDK_INT >= 31) info.targetCellWidth else 0
-            val defaultSpanY = if (android.os.Build.VERSION.SDK_INT >= 31) info.targetCellHeight else 0
-            val spanX = defaultSpanX.takeIf { it > 0 }?.coerceIn(1, grid.columns) ?: 2
-            val spanY = defaultSpanY.takeIf { it > 0 }?.coerceIn(1, grid.rows) ?: 2
-            val anchor = firstFreeCellForWidget(state, spanX, spanY)
-            if (anchor == null) {
-                widgetHostManager.deleteId(id)
+            if (widgetHostManager.pending() != null) {
+                showSnackbar(R.string.widget_pending_active, null)
+                return@launch
+            }
+            val repository = VesnaApplication.graph(this@HomeActivity).workspaceRepository
+            val keepPosition = replacement != null && repository.canReplaceWidget(replacement, grid)
+            val pageId = if (keepPosition) replacement!!.pageId else state.activePageId
+            val cell = if (keepPosition) replacement!!.cellIndex
+                else repository.findWidgetCell(pageId, spanX, spanY, grid)
+            if (cell == null) {
                 showSnackbar(R.string.widget_picker_no_room, null)
                 return@launch
             }
-            VesnaApplication.graph(this@HomeActivity).widgetDao.insert(
-                dev.vladon.vesna.launcher.data.WidgetEntity(
-                    appWidgetId = id,
-                    providerPackage = info.provider.packageName,
-                    providerClass = info.provider.className,
-                    pageId = state.activePageId,
-                    cellIndex = anchor,
-                    spanX = spanX,
-                    spanY = spanY,
-                ),
-            )
+            val serial = getSystemService(android.os.UserManager::class.java).getSerialNumberForUser(processUserHandle())
+            val pending = widgetHostManager.begin(info.provider, pageId, cell, spanX, spanY, serial, replacement, grid)
+            if (pending == null) {
+                showSnackbar(R.string.widget_pending_active, null)
+                return@launch
+            }
+            try {
+                if (AppWidgetManager.getInstance(this@HomeActivity).bindAppWidgetIdIfAllowed(pending.appWidgetId, pending.provider)) {
+                    continueWidgetAfterBinding(pending)
+                } else {
+                    val intent = Intent(AppWidgetManager.ACTION_APPWIDGET_BIND)
+                        .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, pending.appWidgetId)
+                        .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, pending.provider)
+                    launchWidgetActivity(pending, intent)
+                }
+            } catch (_: SecurityException) {
+                widgetHostManager.cancel(pending.token)
+                showSnackbar(R.string.widget_setup_failed, null)
+            }
         }
     }
 
-    /** First row-major 2x2-fitting anchor clear of visible cells and reservations. */
-    private fun firstFreeCellForWidget(state: dev.vladon.vesna.launcher.workspace.LauncherUiState, spanX: Int, spanY: Int): Int? {
-        val grid = state.grid
-        val columns = grid.columns
-        val reserved = state.reservedWorkspaceCellsMask
-        for (cell in 0 until columns * grid.rows) {
-            if (grid.rowOf(cell) + spanY > grid.rows) continue
-            if (grid.columnOf(cell) + spanX > columns) continue
-            var fits = true
-            loop@ for (row in 0 until spanY) {
-                for (column in 0 until spanX) {
-                    val covered = cell + row * columns + column
-                    if (reserved and (1 shl covered) != 0 || state.workspaceCells.containsKey(covered)) {
-                        fits = false
-                        break@loop
-                    }
-                }
-            }
-            if (fits) return cell
+    private suspend fun continueWidgetAfterBinding(pending: dev.vladon.vesna.launcher.workspace.PendingWidgetPlacement) {
+        val info = widgetHostManager.providerInfo(pending)
+        if (info == null) {
+            widgetHostManager.cancel(pending.token)
+            showSnackbar(R.string.widget_setup_failed, null)
+            return
         }
-        return null
+        val configure = info.configure
+        val next = if (configure == null) dev.vladon.vesna.launcher.workspace.WidgetPlacementPhase.READY
+            else dev.vladon.vesna.launcher.workspace.WidgetPlacementPhase.CONFIGURE
+        val updated = widgetHostManager.advance(pending.token, pending.phase, next) ?: run {
+            widgetHostManager.cancel(pending.token)
+            showSnackbar(R.string.widget_setup_failed, null)
+            return
+        }
+        if (configure == null) finishWidgetPlacement(updated)
+        else launchWidgetActivity(
+            updated,
+            Intent(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE).setComponent(configure)
+                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, updated.appWidgetId),
+        )
+    }
+
+    private suspend fun launchWidgetActivity(
+        pending: dev.vladon.vesna.launcher.workspace.PendingWidgetPlacement,
+        intent: Intent,
+    ) {
+        try {
+            registerWidgetResult(pending)
+            widgetResultLauncher?.launch(intent)
+        } catch (_: ActivityNotFoundException) {
+            widgetHostManager.cancel(pending.token)
+            showSnackbar(R.string.widget_setup_failed, null)
+        } catch (_: SecurityException) {
+            widgetHostManager.cancel(pending.token)
+            showSnackbar(R.string.widget_setup_failed, null)
+        }
+    }
+
+    private suspend fun finishWidgetPlacement(pending: dev.vladon.vesna.launcher.workspace.PendingWidgetPlacement) {
+        if (widgetHostManager.providerInfo(pending) == null) {
+            widgetHostManager.cancel(pending.token)
+            showSnackbar(R.string.widget_setup_failed, null)
+        } else if (!widgetHostManager.complete(pending.token)) {
+            showSnackbar(R.string.widget_picker_no_room, null)
+        }
     }
     private fun showLauncherMenu() {
         if (renderedState.isDragPagePreview) return
@@ -2660,8 +2750,14 @@ class HomeActivity : ComponentActivity() {
                 showSnackbar(R.string.menu_make_main_page_done, null)
             }
         }
+        widgetHostManager.pending()?.let { pending ->
+            popup.add(R.string.widget_pending_cancel) {
+                lifecycleScope.launch { widgetHostManager.cancel(pending.token) }
+            }
+        }
         if (!layoutLocked) {
             popup.add(R.string.menu_add_widget) { showWidgetPicker(menuAnchor) }
+            popup.add(R.string.widget_recovery) { showWidgetRecovery() }
             if (page.pageIds.size in 1 until MAX_WORKSPACE_PAGES) {
                 popup.add(R.string.menu_add_workspace_page) { controller.createWorkspacePage() }
             }

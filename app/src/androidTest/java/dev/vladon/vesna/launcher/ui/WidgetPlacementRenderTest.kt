@@ -6,13 +6,16 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.vladon.vesna.launcher.R
 import dev.vladon.vesna.launcher.VesnaApplication
-import dev.vladon.vesna.launcher.data.WidgetEntity
 import dev.vladon.vesna.launcher.data.WorkspacePageEntity
+import dev.vladon.vesna.launcher.data.WidgetEntity
 import dev.vladon.vesna.launcher.workspace.CellContent
+import dev.vladon.vesna.launcher.workspace.GridCanvas
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -26,70 +29,111 @@ import org.junit.runner.RunWith
 class WidgetPlacementRenderTest {
 
     @Test
+    fun replacingWidgetAtSameCellReplacesItsHostView() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.runOnMainSync {
+            val workspace = WorkspaceView(instrumentation.targetContext)
+            workspace.widgetViewProvider = { android.appwidget.AppWidgetHostView(instrumentation.targetContext) }
+            workspace.widgetCanAttach = { true }
+            val first = WidgetEntity(appWidgetId = 1, providerPackage = "qa", providerClass = "qa.Widget",
+                pageId = 1, cellIndex = 0, spanX = 1, spanY = 1, ownerToken = "first")
+            workspace.bind(GridCanvas.DEFAULT, mapOf(0 to CellContent.WidgetCell(first)))
+            val container = workspace.findChildForCell(0) as WidgetCellView
+            val original = container.getChildAt(0)
+            workspace.bind(GridCanvas.DEFAULT, mapOf(0 to CellContent.WidgetCell(first)))
+            assertSame(original, container.getChildAt(0))
+            val replacement = first.copy(appWidgetId = 2, ownerToken = "second")
+            workspace.bind(GridCanvas.DEFAULT, mapOf(0 to CellContent.WidgetCell(replacement)))
+            assertNotSame(original, container.getChildAt(0))
+        }
+    }
+
+    @Test
     fun committedWidgetRendersAsWorkspaceChild() = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val graph = VesnaApplication.graph(instrumentation.targetContext)
         val db = graph.database
         val pages = db.workspacePageDao()
         val widgetDao = db.widgetDao()
-        val hostManager = dev.vladon.vesna.launcher.workspace.WidgetHostManager(
-            instrumentation.targetContext, widgetDao,
-        )
-        hostManager.startListening()
-
+        val hostManager = graph.widgetHostManager
+        val previousPageId = graph.controller.state.first().activePageId
         val pageId = db.withTransaction {
             pages.insert(WorkspacePageEntity(rank = pages.getAll().last().rank + 1))
         }
-        val id = hostManager.allocateId()
-        val manager = android.appwidget.AppWidgetManager.getInstance(instrumentation.targetContext)
-        val provider = android.content.ComponentName(
-            instrumentation.targetContext,
-            dev.vladon.vesna.launcher.workspace.WidgetFixtureProvider::class.java,
-        )
-        // The bind needs BIND_APPWIDGET (the platform signature permission the
-        // default launchers are granted) or the per-widget user dialog. When the
-        // device has not granted the launcher, the render check is skipped here
-        // and verified in the manual QA walkthrough instead (VESNA-QA-WIDGET-PLACEMENT).
-        val granted = manager.bindAppWidgetIdIfAllowed(id, provider)
-        org.junit.Assume.assumeTrue(
-            "The device has not granted the launcher the widget-bind privilege", granted,
-        )
-        assertTrue("The widget must be bound after the grant flow", manager.getAppWidgetInfo(id) != null)
-        widgetDao.insert(
-            WidgetEntity(
-                appWidgetId = id,
-                providerPackage = provider.packageName,
-                providerClass = provider.className,
-                pageId = pageId,
-                cellIndex = 0,
-                spanX = 2,
-                spanY = 2,
-            ),
-        )
+        var pending: dev.vladon.vesna.launcher.workspace.PendingWidgetPlacement? = null
+        try {
+            val operation = requireNotNull(hostManager.begin(
+                android.content.ComponentName(
+                    instrumentation.targetContext,
+                    dev.vladon.vesna.launcher.workspace.WidgetFixtureProvider::class.java,
+                ), pageId, 0, 2, 2,
+                instrumentation.targetContext.getSystemService(android.os.UserManager::class.java)
+                    .getSerialNumberForUser(android.os.Process.myUserHandle()),
+            ))
+            pending = operation
+            val id = operation.appWidgetId
+            val manager = android.appwidget.AppWidgetManager.getInstance(instrumentation.targetContext)
+            val provider = android.content.ComponentName(
+                instrumentation.targetContext,
+                dev.vladon.vesna.launcher.workspace.WidgetFixtureProvider::class.java,
+            )
+            val granted = manager.bindAppWidgetIdIfAllowed(id, provider)
+            org.junit.Assume.assumeTrue(
+                "The device has not granted the launcher the widget-bind privilege", granted,
+            )
+            assertTrue("The widget must be bound after the grant flow", manager.getAppWidgetInfo(id) != null)
+            hostManager.advance(operation.token, dev.vladon.vesna.launcher.workspace.WidgetPlacementPhase.BIND, dev.vladon.vesna.launcher.workspace.WidgetPlacementPhase.READY)
+            assertTrue("The pending widget must complete", hostManager.complete(operation.token))
 
-        // The controller must project the widget onto the private page.
-        val state = withTimeout(10_000) {
-            graph.controller.state.first {
-                it.activePageId == pageId || it.workspaceCells.values.any { cell -> cell is CellContent.WidgetCell }
+            graph.controller.selectWorkspacePage(pageId)
+            val state = withTimeout(10_000) {
+                graph.controller.state.first {
+                    it.activePageId == pageId && it.workspaceCells.values.any { cell -> cell is CellContent.WidgetCell }
+                }
             }
-        }
-        assertTrue("The widget row must project as a WidgetCell", state.workspaceCells.values.any { it is CellContent.WidgetCell })
+            assertTrue("The widget row must project as a WidgetCell", state.workspaceCells.values.any { it is CellContent.WidgetCell })
 
-        ActivityScenario.launch(dev.vladon.vesna.launcher.ui.HomeActivity::class.java).use { scenario ->
-            scenario.onActivity { activity ->
-                val workspace = activity.findViewById<android.view.ViewGroup>(R.id.workspace)
-                val widgetViews = (0 until workspace.childCount).map { workspace.getChildAt(it) }
-                    .filterIsInstance<WidgetCellView>()
-                assertTrue("The workspace must render a WidgetCellView", widgetViews.isNotEmpty())
-                assertEquals("The host view must be installed", 1, widgetViews[0].childCount)
-                assertTrue("The host view must be a platform host", widgetViews[0].getChildAt(0) is android.appwidget.AppWidgetHostView)
+            ActivityScenario.launch(dev.vladon.vesna.launcher.ui.HomeActivity::class.java).use { scenario ->
+                withTimeout(10_000) {
+                    graph.controller.state.first { it.activePageId == graph.controller.mainPageId() }
+                }
+                graph.controller.selectWorkspacePage(pageId)
+                withTimeout(10_000) {
+                    graph.controller.state.first {
+                        it.activePageId == pageId && it.workspaceCells.values.any { cell -> cell is CellContent.WidgetCell }
+                    }
+                }
+                val deadline = android.os.SystemClock.uptimeMillis() + 10_000
+                var widgetAppeared = false
+                while (!widgetAppeared && android.os.SystemClock.uptimeMillis() < deadline) {
+                    scenario.onActivity { activity ->
+                        val workspace = activity.findViewById<android.view.ViewGroup>(R.id.workspace)
+                        widgetAppeared = (0 until workspace.childCount).any { workspace.getChildAt(it) is WidgetCellView }
+                    }
+                    if (!widgetAppeared) android.os.SystemClock.sleep(50)
+                }
+                scenario.onActivity { activity ->
+                    val workspace = activity.findViewById<android.view.ViewGroup>(R.id.workspace)
+                    val widgetViews = (0 until workspace.childCount).map { workspace.getChildAt(it) }
+                        .filterIsInstance<WidgetCellView>()
+                    assertTrue("The workspace must render a WidgetCellView", widgetViews.isNotEmpty())
+                    assertEquals("The host view must be installed", 1, widgetViews[0].childCount)
+                    assertTrue("The host view must be a platform host", widgetViews[0].getChildAt(0) is android.appwidget.AppWidgetHostView)
+                }
             }
+        } finally {
+            val operation = pending
+            val row = operation?.let { op -> widgetDao.all().singleOrNull { it.appWidgetId == op.appWidgetId } }
+            if (row != null) {
+                widgetDao.deleteById(row.id)
+                hostManager.release(row)
+            } else if (operation != null) {
+                hostManager.cancel(operation.token)
+            }
+            graph.workspaceRepository.selectPage(previousPageId)
+            graph.controller.selectWorkspacePage(previousPageId)
+            pages.deleteIfEmpty(pageId)
         }
-
-        // Cleanup: record first, then the binding (ADR order).
-        widgetDao.all().filter { it.appWidgetId == id }.forEach { widgetDao.deleteById(it.id) }
-        hostManager.deleteId(id)
-        hostManager.stopListening()
         Unit
     }
 }
