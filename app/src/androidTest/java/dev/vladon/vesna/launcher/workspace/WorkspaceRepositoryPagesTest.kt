@@ -9,6 +9,7 @@ import dev.vladon.vesna.launcher.apps.LauncherApp
 import dev.vladon.vesna.launcher.data.WorkspaceIconCache
 import dev.vladon.vesna.launcher.data.FolderEntity
 import dev.vladon.vesna.launcher.data.LauncherDatabase
+import dev.vladon.vesna.launcher.data.WidgetEntity
 import dev.vladon.vesna.launcher.data.WorkspacePageEntity
 import dev.vladon.vesna.launcher.data.toDomain
 import dev.vladon.vesna.launcher.platform.AppDiscovery
@@ -830,7 +831,7 @@ class WorkspaceRepositoryPagesTest {
     }
 
     @Test
-    fun folderDragChangesOnlyTheFolderCellAndRejectsOccupiedOrStaleDrops() = runBlocking {
+    fun folderDragChangesOnlyTheFolderCellAndRejectsInvalidOrStaleDrops() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.inMemoryDatabaseBuilder(context, LauncherDatabase::class.java)
             .addCallback(LauncherDatabase.DEFAULT_PAGE_SEED_CALLBACK).build()
@@ -856,7 +857,7 @@ class WorkspaceRepositoryPagesTest {
             val beforeItems = items.getAll().sortedBy { it.id }
             val beforeFolders = folders.getAll().sortedBy { it.id }
 
-            for (invalid in listOf(-1, 0, 4, 5, GridCanvas.DEFAULT.capacity)) {
+            for (invalid in listOf(-1, 0, 5, GridCanvas.DEFAULT.capacity)) {
                 assertFalse(repository.moveFolderToCell(folder, page, invalid, GridCanvas.DEFAULT))
             }
             assertEquals(beforeFolders, folders.getAll().sortedBy { it.id })
@@ -877,11 +878,13 @@ class WorkspaceRepositoryPagesTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.inMemoryDatabaseBuilder(context, LauncherDatabase::class.java)
             .addCallback(LauncherDatabase.DEFAULT_PAGE_SEED_CALLBACK).build()
+        val prefsName = "qa_folder_edge_exact"
+        context.deleteSharedPreferences(prefsName)
         try {
             val items = db.workspaceItemDao()
             val folders = db.folderDao()
             val pages = db.workspacePageDao()
-            val prefs = context.getSharedPreferences("qa_folder_edge_exact", Context.MODE_PRIVATE)
+            val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
             val repository = WorkspaceRepository(items, db, folders, prefs)
             val source = DEFAULT_WORKSPACE_PAGE_ID
             val destination = requireNotNull(repository.createPage())
@@ -902,7 +905,6 @@ class WorkspaceRepositoryPagesTest {
             val originalFolders = folders.getAll().sortedBy { it.id }
             val originalPages = pages.getAll()
 
-            assertFalse(repository.moveFolderToCell(folder, destination, 4, grid))
             assertFalse(repository.moveFolderToCell(folder, destination, 5, grid))
             assertFalse(repository.moveFolderToCell(folder, destination, 19, grid.copy(columns = 5)))
             assertFalse(repository.moveFolderToCell(folder.copy(cellIndex = 1), destination, 19, grid))
@@ -924,6 +926,80 @@ class WorkspaceRepositoryPagesTest {
             assertEquals(originalPages, pages.getAll())
         } finally {
             db.close()
+            context.deleteSharedPreferences(prefsName)
+        }
+    }
+
+    @Test
+    fun occupiedCrossPageFolderDropDisplacesTheExactPinAndPreservesOtherRows() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, LauncherDatabase::class.java)
+            .addCallback(LauncherDatabase.DEFAULT_PAGE_SEED_CALLBACK).build()
+        val prefsName = "qa_folder_edge_occupied"
+        context.deleteSharedPreferences(prefsName)
+        try {
+            val items = db.workspaceItemDao()
+            val folders = db.folderDao()
+            val pages = db.workspacePageDao()
+            val widgets = db.widgetDao()
+            val repository = WorkspaceRepository(items, db, folders, context.getSharedPreferences(prefsName, Context.MODE_PRIVATE))
+            val source = DEFAULT_WORKSPACE_PAGE_ID
+            val destination = requireNotNull(repository.createPage())
+            val grid = GridCanvas.DEFAULT
+            val first = LauncherApp(AppKey("qa.folder.first", "Main"), "First")
+            val second = LauncherApp(AppKey("qa.folder.second", "Main"), "Second")
+            assertTrue(repository.insertWorkspaceAt(first, 0, source))
+            assertTrue(repository.insertWorkspaceAt(second, 1, source))
+            assertTrue(repository.createFolderFromDrop(
+                second, 0, "Pinned tools", WorkspaceRepository.FolderDropSource.Workspace(1), source,
+            ))
+            val row = folders.getAll().single()
+            val folder = Folder(row.id, row.title, row.cellIndex, source)
+            assertTrue(repository.insertWorkspaceAt(first, 7, source))
+            assertTrue(repository.insertWorkspaceAt(first, 4, destination))
+            folders.insert(FolderEntity(title = "Other folder", cellIndex = 5, pageId = destination))
+            assertTrue(repository.insertIntoDock(second, 0))
+            widgets.insert(WidgetEntity(
+                appWidgetId = 42, providerPackage = "qa", providerClass = "qa.Widget",
+                pageId = destination, cellIndex = 9, spanX = 1, spanY = 1,
+            ))
+            val originalItems = items.getAll().sortedBy { it.id }
+            val originalFolders = folders.getAll().sortedBy { it.id }
+            val originalPages = pages.getAll()
+            val originalWidgets = widgets.all()
+            val originalGrid = db.workspaceGridDao().get()
+            val displaced = originalItems.single {
+                it.pageId == destination && it.cellIndex == 4 && it.folderId == null
+            }
+            assertEquals("qa.folder.first", displaced.packageName)
+            assertEquals(2, originalItems.count { it.folderId == folder.id })
+            assertTrue(originalItems.any { it.pageId == source && it.cellIndex == 7 && it.folderId == null })
+            assertTrue(originalItems.any { it.container == Container.DOCK.name && it.folderId == null })
+
+            assertFalse(repository.moveFolderToCell(folder.copy(cellIndex = 1), destination, 4, grid))
+            assertFalse(repository.moveFolderToCell(folder.copy(pageId = destination), destination, 4, grid))
+            assertFalse(repository.moveFolderToCell(folder.copy(id = folder.id + 500), destination, 4, grid))
+            assertEquals(originalItems, items.getAll().sortedBy { it.id })
+            assertEquals(originalFolders, folders.getAll().sortedBy { it.id })
+            assertEquals(originalPages, pages.getAll())
+            assertEquals(originalWidgets, widgets.all())
+            assertEquals(originalGrid, db.workspaceGridDao().get())
+
+            assertTrue(repository.moveFolderToCell(folder, destination, 4, grid))
+            assertEquals(
+                originalItems.map { if (it.id == displaced.id) it.copy(cellIndex = 6) else it },
+                items.getAll().sortedBy { it.id },
+            )
+            assertEquals(
+                originalFolders.map { if (it.id == folder.id) it.copy(pageId = destination, cellIndex = 4) else it },
+                folders.getAll().sortedBy { it.id },
+            )
+            assertEquals(originalPages, pages.getAll())
+            assertEquals(originalWidgets, widgets.all())
+            assertEquals(originalGrid, db.workspaceGridDao().get())
+        } finally {
+            db.close()
+            context.deleteSharedPreferences(prefsName)
         }
     }
 

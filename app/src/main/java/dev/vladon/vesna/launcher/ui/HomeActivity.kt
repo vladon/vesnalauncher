@@ -1560,12 +1560,12 @@ class HomeActivity : ComponentActivity() {
         // The bound page is still the preview, so its occupant tells which change to save.
         val occupant = workspace.contentAt(cell)
         val grid = renderedState.grid
-        val folderSource = source.folderDropSource()
+        val folderSource = FolderDropSource.Workspace(source.fromCell, source.pageId, pinId)
         val defaultTitle = getString(R.string.folder_default_title)
         submitEdgeDrop(drag, destination, move = {
             when (occupant) {
-                is CellContent.App -> controller.groupWithCell(source.app, cell, defaultTitle, folderSource, destination)
-                is CellContent.FolderCell -> controller.joinFolder(source.app, occupant.folder.id, folderSource)
+                is CellContent.App -> controller.groupWithCell(source.app, cell, defaultTitle, folderSource, destination, occupant.app.key)
+                is CellContent.FolderCell -> controller.joinFolder(source.app, occupant.folder.id, folderSource, destination, cell)
                 // A blank page only has empty cells, so a new page is always a plain move.
                 null -> if (destination == NEW_WORKSPACE_PAGE_PREVIEW_ID) {
                     controller.finishNewWorkspacePagePreview(pinId, source.pageId, source.fromCell, cell, grid)

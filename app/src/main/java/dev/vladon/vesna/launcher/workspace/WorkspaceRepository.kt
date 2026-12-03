@@ -108,7 +108,7 @@ class WorkspaceRepository(
 
     @Volatile internal var widgetSessionUnlocked = false
 
-    private fun widgetLayoutLocked() = workspacePreferences.layoutLocked && !widgetSessionUnlocked
+    private fun layoutEditingLocked() = workspacePreferences.layoutLocked && !widgetSessionUnlocked
 
     /** Favorite slots per dock page; shared with Settings and Home through [DockPreferences]. */
     private val dockCapacityPerPage: Int
@@ -117,6 +117,11 @@ class WorkspaceRepository(
     // Serializes read-modify-write operations so two quick actions (for example two
     // "add to dock" taps) cannot both compute placements from the same snapshot.
     private val mutationMutex = Mutex()
+
+    // Undo removes Room rows temporarily; keep their pages until the undo decision completes.
+    private val pendingFolderUndoPages = mutableMapOf<Long, Long>()
+    private val pendingWidgetUndoPages = mutableMapOf<Long, Long>()
+    private val deferredPageCleanup = mutableSetOf<Long>()
 
     /** Geometry, ordered page IDs and content describe the same transaction. */
     internal val savedLayout: Flow<SavedLayout> = db.invalidationTracker
@@ -246,26 +251,90 @@ class WorkspaceRepository(
 
     /** Removes an empty extra page without changing any other page or placement. */
     internal suspend fun removeEmptyPage(pageId: Long): Boolean = mutationMutex.withLock {
-        if (!deleteEmptyExtraPage(pageId)) return@withLock false
-        clearRemovedPageSelection(pageId)
-        true
+        val removed = db.withTransaction { deleteEmptyExtraPage(pageId) }
+        if (removed) withContext(NonCancellable) { repairPageSelectionsLocked() }
+        removed
     }
 
-    /**
-     * #176: after an item moves away from [pageId], drops the page when the
-     * move emptied it. The default page and non-empty pages are kept.
-     */
-    internal suspend fun autoRemoveIfEmptied(pageId: Long) = mutationMutex.withLock {
-        deleteEmptyExtraPage(pageId)
+    private fun hasPendingPageUndo(pageId: Long): Boolean =
+        pageId in pendingFolderUndoPages.values || pageId in pendingWidgetUndoPages.values
+
+    private suspend fun deleteEmptyExtraPage(pageId: Long): Boolean {
+        val pages = db.workspacePageDao().getAll()
+        if (pages.size <= 1 || pageId == DEFAULT_WORKSPACE_PAGE_ID || pages.first().id == pageId ||
+            hasPendingPageUndo(pageId)
+        ) return false
+        return db.workspacePageDao().deleteIfEmpty(pageId) != 0
     }
 
-    private suspend fun deleteEmptyExtraPage(pageId: Long): Boolean =
-        pageId != DEFAULT_WORKSPACE_PAGE_ID && db.workspacePageDao().deleteIfEmpty(pageId) != 0
-
-    private fun clearRemovedPageSelection(pageId: Long) {
-        if (savedActivePageId() == pageId) {
-            prefs.edit { remove(KEY_ACTIVE_PAGE) }
+    /** Called under mutationMutex after an undo token is released. */
+    private suspend fun finishDeferredPageCleanup(pageId: Long) {
+        if (hasPendingPageUndo(pageId) || !deferredPageCleanup.remove(pageId)) return
+        val removed = try {
+            db.withTransaction { deleteEmptyExtraPage(pageId) }
+        } catch (error: Throwable) {
+            deferredPageCleanup.add(pageId)
+            throw error
         }
+        if (removed) withContext(NonCancellable) { repairPageSelectionsLocked() }
+    }
+
+    internal suspend fun finishFolderUndo(removed: RemovedFolder) = mutationMutex.withLock {
+        val pageId = removed.folder.pageId ?: return@withLock
+        if (pendingFolderUndoPages[removed.folder.id] == pageId) pendingFolderUndoPages.remove(removed.folder.id)
+        finishDeferredPageCleanup(pageId)
+    }
+
+    internal suspend fun finishWidgetUndo(widget: dev.vladon.vesna.launcher.data.WidgetEntity) = mutationMutex.withLock {
+        if (pendingWidgetUndoPages[widget.id] == widget.pageId) pendingWidgetUndoPages.remove(widget.id)
+        finishDeferredPageCleanup(widget.pageId)
+    }
+
+    /** Called under mutationMutex; the move and page deletion share one Room commit. */
+    private suspend fun <T> moveWithPageCleanup(
+        sourcePageId: Long?,
+        succeeded: (T) -> Boolean,
+        move: suspend () -> T,
+    ): T {
+        var removed = false
+        var deferred = false
+        val result = db.withTransaction {
+            move().also {
+                if (sourcePageId != null && succeeded(it)) {
+                    if (hasPendingPageUndo(sourcePageId)) deferred = true
+                    else removed = deleteEmptyExtraPage(sourcePageId)
+                }
+            }
+        }
+        if (sourcePageId != null) {
+            if (deferred) deferredPageCleanup.add(sourcePageId)
+            if (removed) deferredPageCleanup.remove(sourcePageId)
+        }
+        if (removed) withContext(NonCancellable) { repairPageSelectionsLocked() }
+        return result
+    }
+
+    /** Room and preferences cannot commit together, so repair stale IDs on recovery. */
+    private suspend fun repairPageSelectionsLocked(): Long {
+        val pages = db.workspacePageDao().getAll()
+        val fallback = pages.firstOrNull()?.id ?: return DEFAULT_WORKSPACE_PAGE_ID
+        val active = savedActivePageId()
+        val main = mainPageId()
+        val activeValid = pages.any { it.id == active }
+        val mainValid = pages.any { it.id == main }
+        if (!activeValid || !mainValid) {
+            prefs.edit {
+                if (!activeValid) putLong(KEY_ACTIVE_PAGE, fallback)
+                if (!mainValid) putLong(KEY_MAIN_PAGE, fallback)
+            }
+        }
+        return if (mainValid) main else fallback
+    }
+
+    internal suspend fun repairPageSelections(): Long = mutationMutex.withLock { repairPageSelectionsLocked() }
+
+    internal suspend fun pageExists(pageId: Long): Boolean = mutationMutex.withLock {
+        db.workspacePageDao().getById(pageId) != null
     }
 
     /** Moves a page to its new display index, shifting the pages in between. */
@@ -334,6 +403,7 @@ class WorkspaceRepository(
     /** Auto-pins only to the selected page, without moving or duplicating existing items. */
     internal suspend fun pinNewlyInstalledApp(app: LauncherApp): Unit = mutationMutex.withLock {
         if (!allowsAutomaticPlacement()) return@withLock
+        repairPageSelectionsLocked()
         val pageId = savedActivePageId()
         if (db.workspacePageDao().getById(pageId) == null) return@withLock
         val items = dao.getAll()
@@ -394,16 +464,19 @@ class WorkspaceRepository(
     /** Moves the same pin into the first free cell, without changing the selected page. */
     internal suspend fun movePinToPage(pinId: Long, cell: Int, pageId: Long, destinationId: Long): PageMoveResult =
         mutationMutex.withLock {
-            if (pageId == destinationId || db.workspacePageDao().getById(destinationId) == null) {
-                return@withLock PageMoveResult.UNAVAILABLE
+            moveWithPageCleanup(pageId.takeIf { it != destinationId }, { it == PageMoveResult.MOVED }) move@{
+                if (layoutEditingLocked() || pageId == destinationId ||
+                    db.workspacePageDao().getById(destinationId) == null
+                ) return@move PageMoveResult.UNAVAILABLE
+                val items = dao.getAll()
+                val source = items.firstOrNull { it.id == pinId && it.isOnPage(pageId) && it.cellIndex == cell }
+                    ?: return@move PageMoveResult.UNAVAILABLE
+                val destinationCell = readGrid().firstFreeCell(occupiedCells(items, folderDao.getAll(), destinationId))
+                    ?: return@move PageMoveResult.FULL
+                if (layoutEditingLocked()) return@move PageMoveResult.UNAVAILABLE
+                dao.updatePlacement(source.id, Container.WORKSPACE.name, destinationCell, destinationId)
+                PageMoveResult.MOVED
             }
-            val items = dao.getAll()
-            val source = items.firstOrNull { it.id == pinId && it.isOnPage(pageId) && it.cellIndex == cell }
-                ?: return@withLock PageMoveResult.UNAVAILABLE
-            val destinationCell = readGrid().firstFreeCell(occupiedCells(items, folderDao.getAll(), destinationId))
-                ?: return@withLock PageMoveResult.FULL
-            dao.updatePlacement(source.id, Container.WORKSPACE.name, destinationCell, destinationId)
-            PageMoveResult.MOVED
         }
 
     /**
@@ -418,22 +491,21 @@ class WorkspaceRepository(
         destinationPageId: Long,
         destinationCell: Int,
     ): Boolean = mutationMutex.withLock {
-        if (workspacePreferences.layoutLocked) return@withLock false
-        val items = dao.getAll()
-        val source = items.firstOrNull { it.id == pinId && it.isOnPage(sourcePageId) && it.cellIndex == sourceCell }
-            ?: return@withLock false
-        if (destinationPageId != sourcePageId && db.workspacePageDao().getById(destinationPageId) == null) {
-            return@withLock false
+        moveWithPageCleanup(sourcePageId.takeIf { it != destinationPageId }, { it }) move@{
+            if (layoutEditingLocked()) return@move false
+            val items = dao.getAll()
+            val source = items.firstOrNull { it.id == pinId && it.isOnPage(sourcePageId) && it.cellIndex == sourceCell }
+                ?: return@move false
+            if (destinationPageId != sourcePageId && db.workspacePageDao().getById(destinationPageId) == null) {
+                return@move false
+            }
+            if (!readGrid().isValidCell(destinationCell) || cellIsOccupied(items, destinationPageId, destinationCell)) {
+                return@move false
+            }
+            if (layoutEditingLocked()) return@move false
+            dao.updatePlacement(source.id, Container.WORKSPACE.name, destinationCell, destinationPageId)
+            true
         }
-        if (!readGrid().isValidCell(destinationCell) ||
-            cellIsOccupied(items, destinationPageId, destinationCell)
-        ) {
-            return@withLock false
-        }
-        // Settings can change while the reads above are suspended.
-        if (workspacePreferences.layoutLocked) return@withLock false
-        dao.updatePlacement(source.id, Container.WORKSPACE.name, destinationCell, destinationPageId)
-        true
     }
 
     /** Materializes a trailing drag preview and moves the exact regular pin in one commit. */
@@ -445,11 +517,11 @@ class WorkspaceRepository(
         destinationCell: Int,
         grid: GridCanvas,
     ): Long? = mutationMutex.withLock {
-        db.withTransaction {
-            if (workspacePreferences.layoutLocked || !grid.isValidCell(destinationCell) ||
+        moveWithPageCleanup(sourcePageId, { it != null }) move@{
+            if (layoutEditingLocked() || !grid.isValidCell(destinationCell) ||
                 !dao.hasRegularWorkspacePin(pinId, sourcePageId, sourceCell)
-            ) return@withTransaction null
-            val destinationPageId = insertPageForPreview(afterPageId, grid) ?: return@withTransaction null
+            ) return@move null
+            val destinationPageId = insertPageForPreview(afterPageId, grid) ?: return@move null
             dao.updateWorkspacePosition(pinId, destinationCell, destinationPageId)
             destinationPageId
         }
@@ -464,11 +536,11 @@ class WorkspaceRepository(
         destinationCell: Int,
         grid: GridCanvas,
     ): Long? = mutationMutex.withLock {
-        db.withTransaction {
-            if (workspacePreferences.layoutLocked || !grid.isValidCell(destinationCell) ||
+        moveWithPageCleanup(sourcePageId, { it != null }) move@{
+            if (layoutEditingLocked() || !grid.isValidCell(destinationCell) ||
                 !dao.hasFolderMember(pinId, folderId) || folderDao.getById(folderId)?.pageId != sourcePageId
-            ) return@withTransaction null
-            val destinationPageId = insertPageForPreview(afterPageId, grid) ?: return@withTransaction null
+            ) return@move null
+            val destinationPageId = insertPageForPreview(afterPageId, grid) ?: return@move null
             promoteMemberToWorkspace(pinId, destinationCell, destinationPageId, folderId)
             destinationPageId
         }
@@ -483,12 +555,12 @@ class WorkspaceRepository(
         destinationCell: Int,
         grid: GridCanvas,
     ): Long? = mutationMutex.withLock {
-        db.withTransaction {
+        moveWithPageCleanup(sourcePageId, { it != null }) move@{
             val source = folderDao.getById(folderId)
-            if (workspacePreferences.layoutLocked || !grid.isValidCell(destinationCell) || source == null ||
+            if (layoutEditingLocked() || !grid.isValidCell(destinationCell) || source == null ||
                 source.pageId != sourcePageId || source.cellIndex != sourceCell
-            ) return@withTransaction null
-            val destinationPageId = insertPageForPreview(afterPageId, grid) ?: return@withTransaction null
+            ) return@move null
+            val destinationPageId = insertPageForPreview(afterPageId, grid) ?: return@move null
             folderDao.updateWorkspacePosition(folderId, destinationCell, destinationPageId)
             destinationPageId
         }
@@ -499,7 +571,7 @@ class WorkspaceRepository(
         val pages = db.workspacePageDao().getAll()
         val last = pages.lastOrNull() ?: return null
         if (pages.size >= MAX_WORKSPACE_PAGES || last.id != afterPageId || readGrid() != grid ||
-            workspacePreferences.layoutLocked
+            layoutEditingLocked()
         ) return null
         return insertPageAfter(last)
     }
@@ -514,15 +586,18 @@ class WorkspaceRepository(
     /** Changes only the folder's placement; its members still belong to the same folder ID. */
     internal suspend fun moveFolderToPage(folder: Folder, destinationId: Long): PageMoveResult =
         mutationMutex.withLock {
-            if (folder.pageId == destinationId || db.workspacePageDao().getById(destinationId) == null) {
-                return@withLock PageMoveResult.UNAVAILABLE
+            moveWithPageCleanup(folder.pageId.takeIf { it != destinationId }, { it == PageMoveResult.MOVED }) move@{
+                if (layoutEditingLocked() || folder.pageId == destinationId ||
+                    db.workspacePageDao().getById(destinationId) == null
+                ) return@move PageMoveResult.UNAVAILABLE
+                val folders = folderDao.getAll()
+                val source = folders.atPlacement(folder) ?: return@move PageMoveResult.UNAVAILABLE
+                val destinationCell = readGrid().firstFreeCell(occupiedCells(dao.getAll(), folders, destinationId))
+                    ?: return@move PageMoveResult.FULL
+                if (layoutEditingLocked()) return@move PageMoveResult.UNAVAILABLE
+                folderDao.update(source.copy(pageId = destinationId, cellIndex = destinationCell))
+                PageMoveResult.MOVED
             }
-            val folders = folderDao.getAll()
-            val source = folders.atPlacement(folder) ?: return@withLock PageMoveResult.UNAVAILABLE
-            val destinationCell = readGrid().firstFreeCell(occupiedCells(dao.getAll(), folders, destinationId))
-                ?: return@withLock PageMoveResult.FULL
-            folderDao.update(source.copy(pageId = destinationId, cellIndex = destinationCell))
-            PageMoveResult.MOVED
         }
 
     /** Changes only the dragged folder's placement on an existing page. */
@@ -532,56 +607,54 @@ class WorkspaceRepository(
         cell: Int,
         grid: GridCanvas,
     ): Boolean = mutationMutex.withLock {
-        // The caller's placement is matched literally: a stale drag source
-        // (the UI always refreshes between drags) must not teleport the
-        // folder — the move rejects instead (the stale-drop safety the
-        // PagesTest suite asserts).
-        if (workspacePreferences.layoutLocked || !grid.isValidCell(cell) ||
-            (pageId == folder.pageId && cell == folder.cellIndex) || readGrid() != grid ||
-            workspacePreferences.layoutLocked
-        ) return@withLock false
-        val items = dao.getAll()
-        if (widgetCellOccupied(pageId, cell)) return@withLock false
-        // #169: a closed folder dropped onto an occupied cell displaces the
-        // single top-level pin sitting there to the nearest free cell (the
-        // folder's own source cell counts as free — it vacates). Without a
-        // free cell the drop is rejected whole.
-        val occupant = items.firstOrNull {
-            it.container == Container.WORKSPACE.name && it.folderId == null &&
-                it.pageId == pageId && it.cellIndex == cell
-        } ?: return@withLock folderDao.moveToEmptyCell(folder.id, folder.pageId, folder.cellIndex, pageId, cell) == 1
-        val occupied = buildSet {
-            items.forEach { item ->
-                if (item.id != occupant.id && item.container == Container.WORKSPACE.name && item.folderId == null) {
-                    item.pageId?.let { add(it to item.cellIndex) }
+        moveWithPageCleanup(folder.pageId.takeIf { it != pageId }, { it }) move@{
+            if (layoutEditingLocked() || !grid.isValidCell(cell) ||
+                (pageId == folder.pageId && cell == folder.cellIndex) || readGrid() != grid
+            ) return@move false
+            val items = dao.getAll()
+            if (widgetCellOccupied(pageId, cell)) return@move false
+            // An occupied app is displaced to the nearest free destination cell (#169).
+            val occupant = items.firstOrNull {
+                it.container != Container.DOCK.name && it.folderId == null &&
+                    it.pageId == pageId && it.cellIndex == cell
+            }
+            if (occupant == null) {
+                if (layoutEditingLocked()) return@move false
+                return@move folderDao.moveToEmptyCell(folder.id, folder.pageId, folder.cellIndex, pageId, cell) == 1
+            }
+            val occupied = buildSet {
+                items.forEach { item ->
+                    if (item.id != occupant.id && item.container != Container.DOCK.name && item.folderId == null) {
+                        item.pageId?.let { add(it to item.cellIndex) }
+                    }
+                }
+                folderDao.getAll().forEach { placedFolder ->
+                    if (placedFolder.id != folder.id) placedFolder.pageId?.let { add(it to placedFolder.cellIndex) }
+                }
+                val mask = widgetMask(pageId, grid)
+                for (candidate in 0 until grid.capacity) {
+                    if (mask and (1 shl candidate) != 0) add(pageId to candidate)
                 }
             }
-            folderDao.getAll().forEach { placedFolder ->
-                if (placedFolder.id != folder.id) placedFolder.pageId?.let { add(it to placedFolder.cellIndex) }
+            val pageCellCount = grid.rows * grid.columns
+            var freeCell = -1
+            for (step in 1 until pageCellCount) {
+                val candidate = (cell + step) % pageCellCount
+                if ((pageId to candidate) !in occupied) {
+                    freeCell = candidate
+                    break
+                }
             }
-            val mask = widgetMask(pageId, grid)
-            for (candidate in 0 until grid.capacity) {
-                if (mask and (1 shl candidate) != 0) add(pageId to candidate)
-            }
-        }
-        val pageCellCount = grid.rows * grid.columns
-        var freeCell = -1
-        for (step in 1 until pageCellCount) {
-            val candidate = (cell + step) % pageCellCount
-            if ((pageId to candidate) !in occupied) {
-                freeCell = candidate
-                break
-            }
-        }
-        if (freeCell < 0) return@withLock false
-        db.withTransaction {
+            if (freeCell < 0 || layoutEditingLocked()) return@move false
+            val source = folderDao.getById(folder.id) ?: return@move false
+            if (source.pageId != folder.pageId || source.cellIndex != folder.cellIndex) return@move false
             dao.updateCellIndex(occupant.id, freeCell)
             if (folderDao.moveToEmptyCell(folder.id, folder.pageId, folder.cellIndex, pageId, cell) != 1) {
-                // Rolled back with the transaction; the drop is rejected.
+                // An unexpected guarded-update failure must roll back the displaced pin.
                 throw IllegalStateException("Folder placement lost its target cell")
             }
+            true
         }
-        true
     }
 
     private fun List<FolderEntity>.atPlacement(folder: Folder): FolderEntity? =
@@ -619,12 +692,19 @@ class WorkspaceRepository(
     internal suspend fun removeFromWorkspace(app: LauncherApp, cell: Int, pageId: Long = DEFAULT_WORKSPACE_PAGE_ID): Boolean =
         mutationMutex.withLock {
             val key = app.key
+            var deferred = false
             val pageRemoved = db.withTransaction {
-                if (workspacePreferences.layoutLocked) return@withTransaction false
+                if (layoutEditingLocked()) return@withTransaction false
                 val deleted = dao.deleteWorkspacePin(key.packageName, key.className, key.userSerial, key.shortcutId, pageId, cell)
-                deleted != 0 && key.shortcutId == null && deleteEmptyExtraPage(pageId)
+                if (deleted == 0 || key.shortcutId != null) return@withTransaction false
+                if (hasPendingPageUndo(pageId)) {
+                    deferred = true
+                    false
+                } else deleteEmptyExtraPage(pageId)
             }
-            if (pageRemoved) clearRemovedPageSelection(pageId)
+            if (deferred) deferredPageCleanup.add(pageId)
+            if (pageRemoved) deferredPageCleanup.remove(pageId)
+            if (pageRemoved) withContext(NonCancellable) { repairPageSelectionsLocked() }
             pageRemoved
         }
 
@@ -991,6 +1071,7 @@ class WorkspaceRepository(
             putBoolean(KEY_SEEDED, snapshot.seeded)
             putStringSet(KEY_RESTORED_PENDING, restoredPending)
         }
+        withContext(NonCancellable) { repairPageSelectionsLocked() }
     }
 
     /**
@@ -1156,7 +1237,7 @@ class WorkspaceRepository(
 
     internal sealed interface FolderDropSource {
         /** The moved pin's own placement, which may be on another page than the drop target. */
-        data class Workspace(val cell: Int, val pageId: Long = DEFAULT_WORKSPACE_PAGE_ID) : FolderDropSource
+        data class Workspace(val cell: Int, val pageId: Long = DEFAULT_WORKSPACE_PAGE_ID, val pinId: Long? = null) : FolderDropSource
         data class Dock(val pinId: Long) : FolderDropSource
         data object Drawer : FolderDropSource
     }
@@ -1171,51 +1252,69 @@ class WorkspaceRepository(
         defaultTitle: String,
         source: FolderDropSource,
         pageId: Long = DEFAULT_WORKSPACE_PAGE_ID,
+        expectedTarget: AppKey? = null,
     ): Boolean = mutationMutex.withLock {
-        if (!readGrid().isValidCell(targetCell)) return@withLock false
-        val items = dao.getAll()
-        val target = items.firstOrNull {
-            it.isOnPage(pageId) && it.cellIndex == targetCell
-        } ?: return@withLock false
-        val copying = source == FolderDropSource.Drawer
-        val key = dragged.key
-        val draggedItem = if (copying) {
-            if (target.hasKey(key)) return@withLock false
-            null
-        } else {
-            folderDropPin(items, key, source) ?: return@withLock false
-        }
-        if (draggedItem?.id == target.id || folderAtCell(pageId, targetCell) != null) return@withLock false
-        // Roll back the folder row if either membership update fails.
-        db.withTransaction {
+        val sourcePage = (source as? FolderDropSource.Workspace)?.pageId?.takeIf { it != pageId }
+        moveWithPageCleanup(sourcePage, { it }) move@{
+            if (layoutEditingLocked() || !readGrid().isValidCell(targetCell)) return@move false
+            val items = dao.getAll()
+            val target = items.firstOrNull { it.isOnPage(pageId) && it.cellIndex == targetCell } ?: return@move false
+            if (expectedTarget != null && !target.hasKey(expectedTarget)) return@move false
+            val copying = source == FolderDropSource.Drawer
+            val key = dragged.key
+            val draggedItem = if (copying) {
+                if (target.hasKey(key)) return@move false
+                null
+            } else {
+                folderDropPin(items, key, source) ?: return@move false
+            }
+            if (draggedItem?.id == target.id || folderAtCell(pageId, targetCell) != null ||
+                widgetCellOccupied(pageId, targetCell) || layoutEditingLocked()
+            ) return@move false
             val folderId = folderDao.insert(FolderEntity(title = defaultTitle, cellIndex = targetCell, pageId = pageId))
             dao.updateFolder(target.id, folderId)
             if (draggedItem == null) insertFolderMember(key, folderId, targetCell + 1, actionPinLabel(dragged))
             else dao.updateFolder(draggedItem.id, folderId)
+            true
         }
-        true
     }
 
     /** Adds a drawer copy or moves an existing top-level pin into a folder. */
-    internal suspend fun addToFolder(app: LauncherApp, folderId: Long, source: FolderDropSource): Boolean =
-        mutationMutex.withLock {
-            val pageId = folderDao.getById(folderId)?.pageId ?: return@withLock false
+    internal suspend fun addToFolder(
+        app: LauncherApp,
+        folderId: Long,
+        source: FolderDropSource,
+        expectedPageId: Long? = null,
+        expectedCell: Int? = null,
+    ): Boolean = mutationMutex.withLock {
+        val folder = folderDao.getById(folderId) ?: return@withLock false
+        val pageId = folder.pageId ?: return@withLock false
+        val sourcePage = (source as? FolderDropSource.Workspace)?.pageId?.takeIf { it != pageId }
+        moveWithPageCleanup(sourcePage, { it }) move@{
+            val current = folderDao.getById(folderId) ?: return@move false
+            if (layoutEditingLocked() || current.pageId != pageId ||
+                (expectedPageId != null && current.pageId != expectedPageId) ||
+                (expectedCell != null && current.cellIndex != expectedCell)
+            ) return@move false
             val items = dao.getAll()
             val key = app.key
             if (source == FolderDropSource.Drawer) {
                 var lastPosition = -1
                 for (item in items) {
                     if (item.folderId != folderId) continue
-                    if (item.hasKey(key)) return@withLock false
+                    if (item.hasKey(key)) return@move false
                     lastPosition = maxOf(lastPosition, item.cellIndex)
                 }
+                if (layoutEditingLocked()) return@move false
                 insertFolderMember(key, folderId, lastPosition + 1, actionPinLabel(app))
             } else {
-                val entry = folderDropPin(items, key, source) ?: return@withLock false
+                val entry = folderDropPin(items, key, source) ?: return@move false
+                if (layoutEditingLocked()) return@move false
                 dao.updateFolder(entry.id, folderId)
             }
             true
         }
+    }
 
     /**
      * Appends a resolved batch of ordinary apps as new copies at the end of
@@ -1270,7 +1369,7 @@ class WorkspaceRepository(
         key: AppKey,
         source: FolderDropSource,
     ): WorkspaceItemEntity? = when (source) {
-        is FolderDropSource.Workspace -> workspacePinAt(items, key, source.pageId, source.cell)
+        is FolderDropSource.Workspace -> workspacePinAt(items, key, source.pageId, source.cell)?.takeIf { source.pinId == null || it.id == source.pinId }
         is FolderDropSource.Dock -> items.firstOrNull { it.isDockPin(source.pinId) && it.hasKey(key) }
         FolderDropSource.Drawer -> null
     }
@@ -1374,21 +1473,20 @@ class WorkspaceRepository(
         cell: Int,
         destinationPageId: Long = pageId,
     ): Boolean = mutationMutex.withLock {
-        if (workspacePreferences.layoutLocked) return@withLock false
-        val items = dao.getAll()
-        if (items.none { it.id == pinId && it.folderId == folderId }) return@withLock false
-        val folder = folderDao.getById(folderId) ?: return@withLock false
-        if (folder.pageId != pageId) return@withLock false
-        if (destinationPageId != pageId && db.workspacePageDao().getById(destinationPageId) == null) {
-            return@withLock false
+        moveWithPageCleanup(pageId.takeIf { it != destinationPageId }, { it }) move@{
+            if (layoutEditingLocked()) return@move false
+            val items = dao.getAll()
+            if (items.none { it.id == pinId && it.folderId == folderId }) return@move false
+            val folder = folderDao.getById(folderId) ?: return@move false
+            if (folder.pageId != pageId) return@move false
+            if (destinationPageId != pageId && db.workspacePageDao().getById(destinationPageId) == null) {
+                return@move false
+            }
+            if (!readGrid().isValidCell(cell) || cellIsOccupied(items, destinationPageId, cell)) return@move false
+            if (layoutEditingLocked()) return@move false
+            promoteMemberToWorkspace(pinId, cell, destinationPageId, folderId)
+            true
         }
-        if (!readGrid().isValidCell(cell) || cellIsOccupied(items, destinationPageId, cell)) {
-            return@withLock false
-        }
-        // Settings can change while the reads above are suspended.
-        if (workspacePreferences.layoutLocked) return@withLock false
-        db.withTransaction { promoteMemberToWorkspace(pinId, cell, destinationPageId, folderId) }
-        true
     }
 
     /**
@@ -1435,23 +1533,27 @@ class WorkspaceRepository(
 
     /** Unpins the captured folder and its members; keeps an exact snapshot for Undo. */
     internal suspend fun unpinFolder(folder: Folder): RemovedFolder? = mutationMutex.withLock {
-        db.withTransaction {
-            if (workspacePreferences.layoutLocked) return@withTransaction null
-            val saved = folderDao.getById(folder.id)?.takeIf {
-                it.pageId == folder.pageId && it.cellIndex == folder.cellIndex
-            } ?: return@withTransaction null
-            val members = dao.folderMembersInOrder(saved.id)
-            if (workspacePreferences.layoutLocked) return@withTransaction null
-            dao.deleteFolderMembers(saved.id)
-            folderDao.deleteById(saved.id)
-            RemovedFolder(saved, members)
+        withContext(NonCancellable) {
+            val removed = db.withTransaction {
+                if (layoutEditingLocked()) return@withTransaction null
+                val saved = folderDao.getById(folder.id)?.takeIf {
+                    it.pageId == folder.pageId && it.cellIndex == folder.cellIndex
+                } ?: return@withTransaction null
+                val members = dao.folderMembersInOrder(saved.id)
+                if (layoutEditingLocked()) return@withTransaction null
+                dao.deleteFolderMembers(saved.id)
+                folderDao.deleteById(saved.id)
+                RemovedFolder(saved, members)
+            }
+            if (removed != null) pendingFolderUndoPages[removed.folder.id] = folder.pageId
+            removed
         }
     }
 
     /** Restores only the original placement and rows; never displaces a new pin. */
     internal suspend fun restoreFolder(removed: RemovedFolder): FolderRestoreResult = mutationMutex.withLock {
-        db.withTransaction {
-            if (workspacePreferences.layoutLocked) return@withTransaction FolderRestoreResult.LOCKED
+        val result = db.withTransaction {
+            if (layoutEditingLocked()) return@withTransaction FolderRestoreResult.LOCKED
             val folder = removed.folder
             val pageId = folder.pageId ?: return@withTransaction FolderRestoreResult.UNAVAILABLE
             if (db.workspacePageDao().getById(pageId) == null) return@withTransaction FolderRestoreResult.UNAVAILABLE
@@ -1466,11 +1568,18 @@ class WorkspaceRepository(
                 }
             }
             if (actionAlreadyPinned) return@withTransaction FolderRestoreResult.UNAVAILABLE
-            if (workspacePreferences.layoutLocked) return@withTransaction FolderRestoreResult.LOCKED
+            if (layoutEditingLocked()) return@withTransaction FolderRestoreResult.LOCKED
             folderDao.insert(folder)
             dao.insertAll(removed.members)
             FolderRestoreResult.RESTORED
         }
+        if (result == FolderRestoreResult.RESTORED) {
+            pendingFolderUndoPages.remove(removed.folder.id)
+            removed.folder.pageId?.let { pageId ->
+                if (!hasPendingPageUndo(pageId)) deferredPageCleanup.remove(pageId)
+            }
+        }
+        result
     }
 
     /**
@@ -1492,11 +1601,11 @@ class WorkspaceRepository(
     }
 
     internal suspend fun findWidgetCell(pageId: Long, spanX: Int, spanY: Int, expectedGrid: GridCanvas? = null): Int? = mutationMutex.withLock {
-        if (widgetLayoutLocked() || db.workspacePageDao().getById(pageId) == null) return@withLock null
+        if (layoutEditingLocked() || db.workspacePageDao().getById(pageId) == null) return@withLock null
         val grid = readGrid()
         if (expectedGrid != null && grid != expectedGrid) return@withLock null
         val occupied = occupiedCells(dao.getAll(), folderDao.getAll(), pageId)
-        if (widgetLayoutLocked()) return@withLock null
+        if (layoutEditingLocked()) return@withLock null
         (0 until grid.capacity).firstOrNull { cell ->
             val mask = grid.rectangleMask(cell, spanX, spanY) ?: return@firstOrNull false
             occupied.none { mask and (1 shl it) != 0 }
@@ -1517,13 +1626,13 @@ class WorkspaceRepository(
         widget: dev.vladon.vesna.launcher.data.WidgetEntity,
         exceptId: Long = 0,
     ): Boolean {
-        if (widgetLayoutLocked() || db.workspacePageDao().getById(widget.pageId) == null) return false
+        if (layoutEditingLocked() || db.workspacePageDao().getById(widget.pageId) == null) return false
         val grid = readGrid()
         val mask = grid.rectangleMask(widget.cellIndex, widget.spanX, widget.spanY) ?: return false
         if (mask and widgetMask(widget.pageId, grid, exceptId) != 0) return false
         if (dao.getAll().any { it.isOnPage(widget.pageId) && grid.isValidCell(it.cellIndex) && mask and (1 shl it.cellIndex) != 0 }) return false
         val folders = folderDao.getAll()
-        return !widgetLayoutLocked() && folders.none {
+        return !layoutEditingLocked() && folders.none {
             it.pageId == widget.pageId && grid.isValidCell(it.cellIndex) && mask and (1 shl it.cellIndex) != 0
         }
     }
@@ -1563,11 +1672,15 @@ class WorkspaceRepository(
     }
 
     internal suspend fun removeWidget(widget: dev.vladon.vesna.launcher.data.WidgetEntity): Boolean = mutationMutex.withLock {
-        db.withTransaction {
-            if (widgetLayoutLocked() || widgetDao.all().none { it == widget }) return@withTransaction false
-            if (widgetLayoutLocked()) return@withTransaction false
-            widgetDao.deleteById(widget.id)
-            true
+        withContext(NonCancellable) {
+            val removed = db.withTransaction {
+                if (layoutEditingLocked() || widgetDao.all().none { it == widget }) return@withTransaction false
+                if (layoutEditingLocked()) return@withTransaction false
+                widgetDao.deleteById(widget.id)
+                true
+            }
+            if (removed) pendingWidgetUndoPages[widget.id] = widget.pageId
+            removed
         }
     }
 
@@ -1584,13 +1697,18 @@ class WorkspaceRepository(
     }
 
     internal suspend fun restoreWidget(widget: dev.vladon.vesna.launcher.data.WidgetEntity): Boolean = mutationMutex.withLock {
-        db.withTransaction {
+        val restored = db.withTransaction {
             if (!widgetFits(widget) || widgetDao.all().any { it.id == widget.id || it.appWidgetId == widget.appWidgetId }) {
                 return@withTransaction false
             }
             widgetDao.insert(widget)
             true
         }
+        if (restored) {
+            pendingWidgetUndoPages.remove(widget.id)
+            if (!hasPendingPageUndo(widget.pageId)) deferredPageCleanup.remove(widget.pageId)
+        }
+        restored
     }
 
     private companion object {

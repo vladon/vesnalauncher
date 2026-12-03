@@ -11,6 +11,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import dev.vladon.vesna.launcher.R
 import dev.vladon.vesna.launcher.apps.AppKey
 import dev.vladon.vesna.launcher.apps.LauncherApp
+import dev.vladon.vesna.launcher.data.WidgetEntity
 import dev.vladon.vesna.launcher.workspace.CellContent
 import dev.vladon.vesna.launcher.workspace.Folder
 import dev.vladon.vesna.launcher.workspace.GridCanvas
@@ -176,6 +177,106 @@ class WorkspaceDropTargetTest {
             assertNotEquals(before.second, after.second)
         }
         assertEquals(listOf(2), drops)
+    }
+
+    @Test
+    fun folderDragAcceptsVisibleAppsButKeepsOtherTargetsReserved() = withWorkspace { grid, rtl ->
+        val folder = Folder(1L, "Dragged folder", 0)
+        val otherFolder = Folder(2L, "Other folder", 2)
+        val app = CellContent.App(LauncherApp(AppKey("qa.visible", "Main"), "Visible"))
+        val widget = WidgetEntity(
+            appWidgetId = 42, providerPackage = "qa", providerClass = "qa.Widget",
+            pageId = 1, cellIndex = 4, spanX = 2, spanY = 1,
+        )
+        grid.bind(GridCanvas.DEFAULT, mapOf(
+            0 to CellContent.FolderCell(folder, memberCount = 2),
+            1 to app,
+            2 to CellContent.FolderCell(otherFolder, memberCount = 2),
+            4 to CellContent.WidgetCell(widget),
+        ))
+        val reserved = (1 shl 3) or (1 shl 4) or (1 shl 5)
+        grid.reservedCellsMask = reserved
+        layOut(grid)
+
+        val tile = requireNotNull(grid.findChildForCell(0))
+        val appTile = requireNotNull(grid.findChildForCell(1))
+        val x = (tile.left + tile.right) / 2
+        val y = (tile.top + tile.bottom) / 2
+        val density = grid.resources.displayMetrics.density
+        val cellWidth = (grid.width - grid.paddingLeft - grid.paddingRight - 2 * (8 * density).toInt()) /
+            GridCanvas.DEFAULT.columns
+        val cellHeight = (grid.height - grid.paddingTop - grid.paddingBottom - 2 * (8 * density).toInt()) /
+            GridCanvas.DEFAULT.rows
+        val step = if (rtl) -cellWidth else cellWidth
+        fun point(cell: Int): Pair<Int, Int> =
+            (x + step * (cell % GridCanvas.DEFAULT.columns)) to (y + cellHeight * (cell / GridCanvas.DEFAULT.columns))
+        val sampleX = appTile.left + (3 * density).toInt().coerceAtLeast(1)
+        val before = grid.pixel(sampleX, y)
+        val drops = mutableListOf<Pair<Folder, Int?>>()
+        grid.onFolderDragReleased = { dropped, cell -> drops += dropped to cell }
+
+        // Folder-member drags still require an empty cell.
+        val (appX, appY) = point(1)
+        val (emptyX, emptyY) = point(6)
+        assertNull(grid.folderDropTarget(appX.toFloat(), appY.toFloat()))
+        assertEquals(6, grid.folderDropTarget(emptyX.toFloat(), emptyY.toFloat()))
+
+        fun drag(cell: Int, preview: () -> Unit = {}) {
+            val (targetX, targetY) = point(cell)
+            assertEquals(cell, grid.cellAtLocal(targetX.toFloat(), targetY.toFloat()))
+            val down = SystemClock.uptimeMillis()
+            fun send(action: Int, atX: Int, atY: Int) {
+                val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, atX.toFloat(), atY.toFloat(), 0)
+                try {
+                    grid.dispatchTouchEvent(event)
+                } finally {
+                    event.recycle()
+                }
+            }
+            send(MotionEvent.ACTION_DOWN, x, y)
+            try {
+                assertTrue(tile.performLongClick())
+                send(MotionEvent.ACTION_MOVE, targetX, targetY)
+                preview()
+                send(MotionEvent.ACTION_UP, targetX, targetY)
+            } finally {
+                if (grid.isDragging) send(MotionEvent.ACTION_CANCEL, targetX, targetY)
+            }
+        }
+
+        drag(1) { assertNotEquals(before, grid.pixel(sampleX, y)) }
+        for (cell in listOf(2, 3, 4, 5)) drag(cell)
+        grid.reservedCellsMask = reserved or (1 shl 1)
+        drag(1) { assertEquals(before, grid.pixel(sampleX, y)) }
+        assertEquals(listOf<Int?>(1, null, null, null, null, null), drops.map { it.second })
+        assertTrue(drops.all { it.first == folder })
+
+        // A page-preview rebind may remove the source tile while the drag stays active.
+        grid.reservedCellsMask = 0
+        val down = SystemClock.uptimeMillis()
+        fun send(action: Int, atX: Int, atY: Int) {
+            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, atX.toFloat(), atY.toFloat(), 0)
+            try {
+                grid.dispatchTouchEvent(event)
+            } finally {
+                event.recycle()
+            }
+        }
+        send(MotionEvent.ACTION_DOWN, x, y)
+        try {
+            assertTrue(tile.performLongClick())
+            send(MotionEvent.ACTION_MOVE, emptyX, emptyY)
+            grid.bind(GridCanvas.DEFAULT, mapOf(1 to app), isDragPagePreview = true)
+            layOut(grid)
+            assertTrue(grid.isDragging)
+            val previewBefore = grid.pixel(sampleX, y)
+            send(MotionEvent.ACTION_MOVE, appX, appY)
+            assertNotEquals(previewBefore, grid.pixel(sampleX, y))
+            send(MotionEvent.ACTION_UP, appX, appY)
+            assertEquals(folder to 1, drops.last())
+        } finally {
+            if (grid.isDragging) send(MotionEvent.ACTION_CANCEL, appX, appY)
+        }
     }
 
     @Test
