@@ -1,7 +1,6 @@
-# Vesna Launcher keeps its release build minified with R8.
-#
-# No custom keep rules are required today: Room, Compose, and AndroidX ship their own
-# consumer rules, and the launcher reaches installed apps exclusively through public
-# framework APIs (PackageManager / Intents) that R8 cannot touch.
-#
-# When adding reflection or serialization, document the required rules here.
+# R8 9.5.29 produces nondeterministic parameter types when optimizing this coroutine
+# flow method. Preserve only this method for reproducible signed releases; remove
+# this rule after verifying the issue is fixed in the shipped R8/coroutines versions.
+-keep,allowobfuscation class kotlinx.coroutines.flow.FlowKt__LimitKt {
+    private static java.lang.Object emitAbort$FlowKt__LimitKt(kotlinx.coroutines.flow.FlowCollector, java.lang.Object, java.lang.Object, kotlin.coroutines.Continuation);
+}
