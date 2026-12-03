@@ -2,6 +2,7 @@ package dev.vladon.vesna.launcher.workspace
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -117,7 +118,7 @@ class LauncherController(
 
     private sealed interface DragPagePreview {
         data class Existing(val pageId: Long) : DragPagePreview
-        data class Append(val afterPageId: Long) : DragPagePreview
+        data class Append(val afterPageId: Long, val committing: Boolean = false) : DragPagePreview
     }
 
     private data class PageSelection(val saved: Long, val dragPreview: DragPagePreview? = null)
@@ -182,7 +183,9 @@ class LauncherController(
             // The stored ID can outlive a deleted page if the process stopped
             // between the Room write and the preference update.
             val drag = pages.dragPreview
-            val appendAfter = (drag as? DragPagePreview.Append)?.afterPageId?.takeIf { it in orderedIds }
+            val appendAfter = (drag as? DragPagePreview.Append)?.let {
+                it.afterPageId.takeIf { id -> id in orderedIds || it.committing }
+            }
             val preview = if (appendAfter != null) NEW_WORKSPACE_PAGE_PREVIEW_ID
             else (drag as? DragPagePreview.Existing)?.pageId?.takeIf { it in orderedIds }
             val selection = preview ?: pages.saved.takeIf { it in orderedIds }
@@ -202,6 +205,7 @@ class LauncherController(
                 pageIds = orderedIds,
                 activePageId = selection,
                 canRemoveActivePage = appendAfter == null && selection != DEFAULT_WORKSPACE_PAGE_ID &&
+                    selection != orderedIds.firstOrNull() &&
                     saved.items.none { it.pageId == selection } && saved.folders.none { it.pageId == selection } &&
                     widgets.none { it.pageId == selection },
                 isDragPagePreview = preview != null,
@@ -210,6 +214,19 @@ class LauncherController(
         }.stateIn(scope, SharingStarted.Eagerly, LauncherUiState())
 
     init {
+        scope.launch { pageActionMutex.withLock { workspaceRepository.repairPageSelections() } }
+        scope.launch {
+            state.map { it.pageIds }.distinctUntilChanged().collect { pageIds ->
+                pageActionMutex.withLock {
+                    val selected = pageSelection.value.saved
+                    if (selected !in pageIds && !workspaceRepository.pageExists(selected)) {
+                        workspaceRepository.repairPageSelections()
+                        val active = workspaceRepository.savedActivePageId()
+                        pageSelection.update { if (it.saved == selected) it.copy(saved = active) else it }
+                    }
+                }
+            }
+        }
         scope.launch {
             var previousCatalogue: AppCatalogue? = null
             combine(
@@ -341,10 +358,56 @@ class LauncherController(
     private suspend inline fun commitNewWorkspacePagePreview(append: (Long) -> Long?): Boolean =
         pageActionMutex.withLock {
             val preview = pageSelection.value.dragPreview as? DragPagePreview.Append ?: return@withLock false
-            val pageId = append(preview.afterPageId) ?: return@withLock false
-            if (workspaceRepository.selectPage(pageId)) pageSelection.value = PageSelection(pageId)
+            val committing = preview.copy(committing = true)
+            pageSelection.update { it.copy(dragPreview = committing) }
+            val pageId = try {
+                append(preview.afterPageId)
+            } catch (error: Throwable) {
+                pageSelection.update { if (it.dragPreview == committing) it.copy(dragPreview = preview) else it }
+                throw error
+            }
+            if (pageId == null) {
+                pageSelection.update { if (it.dragPreview == committing) it.copy(dragPreview = preview) else it }
+                return@withLock false
+            }
+            withContext(NonCancellable) {
+                if (workspaceRepository.selectPage(pageId)) {
+                    pageSelection.update { it.copy(saved = pageId) }
+                }
+            }
+            try {
+                // Keep the append preview until the committed destination is available to render.
+                state.first { pageId in it.pageIds }
+            } catch (error: Throwable) {
+                pageSelection.update { if (it.dragPreview == committing) it.copy(dragPreview = null) else it }
+                throw error
+            }
             true
         }
+
+    private suspend fun commitExistingWorkspacePageDrop(
+        pageId: Long,
+        requirePreview: Boolean,
+        move: suspend () -> Boolean,
+    ): Boolean = pageActionMutex.withLock {
+        val preview = pageSelection.value.dragPreview
+        if ((requirePreview || preview != null) && (preview as? DragPagePreview.Existing)?.pageId != pageId) {
+            return@withLock false
+        }
+        if (!move()) return@withLock false
+        if (preview is DragPagePreview.Existing) {
+            withContext(NonCancellable) {
+                if (workspaceRepository.selectPage(pageId)) pageSelection.update { it.copy(saved = pageId) }
+            }
+        }
+        true
+    }
+
+    private suspend fun reconcileRemovedPage(pageId: Long) {
+        if (pageSelection.value.saved == pageId && !workspaceRepository.pageExists(pageId)) {
+            pageSelection.update { it.copy(saved = workspaceRepository.savedActivePageId()) }
+        }
+    }
 
     /** Removes the captured page only if it is still active and has no saved content. */
     fun removeEmptyWorkspacePage(pageId: Long) {
@@ -352,7 +415,7 @@ class LauncherController(
             pageActionMutex.withLock {
                 if (pageId == DEFAULT_WORKSPACE_PAGE_ID || pageSelection.value.saved != pageId) return@withLock
                 if (workspaceRepository.removeEmptyPage(pageId)) {
-                    pageSelection.value = PageSelection(DEFAULT_WORKSPACE_PAGE_ID)
+                    pageSelection.value = PageSelection(workspaceRepository.savedActivePageId())
                 } else {
                     _messages.tryEmit(LauncherMessage.WORKSPACE_PAGE_NOT_EMPTY)
                 }
@@ -396,13 +459,7 @@ class LauncherController(
 
     /** Adds a dragged app into an existing folder. */
     internal fun addToFolder(app: LauncherApp, folderId: Long, source: WorkspaceRepository.FolderDropSource) {
-        scope.launch {
-            if (workspaceRepository.addToFolder(app, folderId, source) &&
-                source is WorkspaceRepository.FolderDropSource.Workspace
-            ) {
-                autoRemoveEmptiedPage(source.pageId)
-            }
-        }
+        scope.launch { workspaceRepository.addToFolder(app, folderId, source) }
     }
 
     /** Awaits an edge-preview drop so Home keeps the preview until the folder change is saved. */
@@ -412,13 +469,20 @@ class LauncherController(
         defaultTitle: String,
         source: WorkspaceRepository.FolderDropSource,
         pageId: Long,
-    ): Boolean = workspaceRepository.createFolderFromDrop(dragged, targetCell, defaultTitle, source, pageId)
+        target: AppKey,
+    ): Boolean = commitExistingWorkspacePageDrop(pageId, requirePreview = true) {
+        workspaceRepository.createFolderFromDrop(dragged, targetCell, defaultTitle, source, pageId, expectedTarget = target)
+    }
 
     internal suspend fun joinFolder(
         app: LauncherApp,
         folderId: Long,
         source: WorkspaceRepository.FolderDropSource,
-    ): Boolean = workspaceRepository.addToFolder(app, folderId, source)
+        pageId: Long,
+        cell: Int,
+    ): Boolean = commitExistingWorkspacePageDrop(pageId, requirePreview = true) {
+        workspaceRepository.addToFolder(app, folderId, source, expectedPageId = pageId, expectedCell = cell)
+    }
 
     internal fun addAppsToFolder(folder: Folder, keys: List<AppKey>) {
         scope.launch {
@@ -450,7 +514,10 @@ class LauncherController(
         pageId: Long,
         cell: Int,
         destinationPageId: Long = pageId,
-    ): Boolean = workspaceRepository.moveFolderMemberToCell(pinId, folderId, pageId, cell, destinationPageId)
+    ): Boolean =
+        commitExistingWorkspacePageDrop(destinationPageId, requirePreview = destinationPageId != pageId) {
+            workspaceRepository.moveFolderMemberToCell(pinId, folderId, pageId, cell, destinationPageId)
+        }
 
     internal suspend fun moveWorkspacePinToCell(
         pinId: Long,
@@ -459,7 +526,9 @@ class LauncherController(
         destinationPageId: Long,
         destinationCell: Int,
     ): Boolean =
-        workspaceRepository.moveWorkspacePinToCell(pinId, sourcePageId, sourceCell, destinationPageId, destinationCell)
+        commitExistingWorkspacePageDrop(destinationPageId, requirePreview = true) {
+            workspaceRepository.moveWorkspacePinToCell(pinId, sourcePageId, sourceCell, destinationPageId, destinationCell)
+        }
 
     /** Returns a member of [folderId] to the first free grid cell (dissolves sparse folders). */
     internal suspend fun removeFromFolder(pinId: Long, folderId: Long): FolderRemovalResult =
@@ -493,12 +562,16 @@ class LauncherController(
                         else -> FolderRestoreResult.UNAVAILABLE
                     }
                 } finally {
-                    val publishers = buildSet {
-                        for (member in removed.members) {
-                            if (member.shortcutId != null) add(ShortcutPublisher(member.packageName, member.userSerial))
+                    try {
+                        workspaceRepository.finishFolderUndo(removed)
+                    } finally {
+                        val publishers = buildSet {
+                            for (member in removed.members) {
+                                if (member.shortcutId != null) add(ShortcutPublisher(member.packageName, member.userSerial))
+                            }
                         }
+                        for (publisher in publishers) syncAndroidPins(publisher)
                     }
-                    for (publisher in publishers) syncAndroidPins(publisher)
                 }
             }
         }
@@ -527,9 +600,11 @@ class LauncherController(
 
     internal fun movePinToPage(pinId: Long, cell: Int, pageId: Long, destinationId: Long) {
         scope.launch {
-            val result = workspaceRepository.movePinToPage(pinId, cell, pageId, destinationId)
-            reportPageMove(result, LauncherMessage.SHORTCUT_MOVED)
-            if (result == PageMoveResult.MOVED) autoRemoveEmptiedPage(pageId)
+            pageActionMutex.withLock {
+                val result = workspaceRepository.movePinToPage(pinId, cell, pageId, destinationId)
+                if (result == PageMoveResult.MOVED) reconcileRemovedPage(pageId)
+                reportPageMove(result, LauncherMessage.SHORTCUT_MOVED)
+            }
         }
     }
 
@@ -538,19 +613,19 @@ class LauncherController(
 
     internal fun moveFolderToPage(folder: Folder, destinationId: Long) {
         scope.launch {
-            val result = workspaceRepository.moveFolderToPage(folder, destinationId)
-            reportPageMove(result, LauncherMessage.FOLDER_MOVED)
-            if (result == PageMoveResult.MOVED) autoRemoveEmptiedPage(folder.pageId)
+            pageActionMutex.withLock {
+                val result = workspaceRepository.moveFolderToPage(folder, destinationId)
+                if (result == PageMoveResult.MOVED) reconcileRemovedPage(folder.pageId)
+                reportPageMove(result, LauncherMessage.FOLDER_MOVED)
+            }
         }
     }
 
-    internal suspend fun moveFolderToCell(folder: Folder, pageId: Long, cell: Int, grid: GridCanvas): Boolean {
-        val moved = workspaceRepository.moveFolderToCell(folder, pageId, cell, grid)
-        if (moved) autoRemoveEmptiedPage(folder.pageId)
-        return moved
-    }
+    internal suspend fun moveFolderToCell(folder: Folder, pageId: Long, cell: Int, grid: GridCanvas): Boolean =
+        commitExistingWorkspacePageDrop(pageId, requirePreview = pageId != folder.pageId) {
+            workspaceRepository.moveFolderToCell(folder, pageId, cell, grid)
+        }
 
-    /** #176: after an item leaves a page, drop the page when the move emptied it. */
     /** #184: makes the given page the main one (Home press/start/restart open it). */
     fun makePageMain(pageId: Long) {
         scope.launch { workspaceRepository.setMainPage(pageId) }
@@ -560,19 +635,11 @@ class LauncherController(
     fun mainPageId(): Long = workspaceRepository.mainPageId()
 
     /** #184: opens the main page (the Home press, a launcher start, a restart). */
-    suspend fun selectMainPage(): Boolean {
-        val main = workspaceRepository.mainPageId()
-        if (workspaceRepository.selectPage(main)) {
-            pageSelection.value = PageSelection(main)
-            return true
-        }
-        return false
-    }
-
-    private suspend fun autoRemoveEmptiedPage(sourcePage: Long) {
-        if (workspaceRepository.autoRemoveIfEmptied(sourcePage) && pageSelection.value.saved == sourcePage) {
-            pageSelection.value = PageSelection(DEFAULT_WORKSPACE_PAGE_ID)
-        }
+    suspend fun selectMainPage(): Boolean = pageActionMutex.withLock {
+        val main = workspaceRepository.repairPageSelections()
+        if (!workspaceRepository.selectPage(main)) return@withLock false
+        pageSelection.value = PageSelection(main)
+        true
     }
 
     private fun reportPageMove(result: PageMoveResult, success: LauncherMessage) {
@@ -663,14 +730,7 @@ class LauncherController(
             if (app.key.shortcutId == null) {
                 pageActionMutex.withLock {
                     if (workspaceRepository.removeFromWorkspace(app, cell, pageId)) {
-                        if (pageSelection.value.saved == pageId) {
-                            pageSelection.value = PageSelection(DEFAULT_WORKSPACE_PAGE_ID)
-                        }
-                        if (mainPageId() == pageId) {
-                            // The removed page was the main one: fall back to the default.
-                            workspaceRepository.setMainPage(DEFAULT_WORKSPACE_PAGE_ID)
-                        }
-                        autoRemoveEmptiedPage(pageId)
+                        reconcileRemovedPage(pageId)
                     }
                 }
             } else {

@@ -89,14 +89,56 @@ class FolderDisplacementTest {
         val folderId = folderAt(0, page)
         // Everything forward of the target is occupied; the folder's own
         // source cell (0) is the only free slot for the displaced app.
-        for (cell in 1..23) {
+        val grid = GridCanvas(4, 5)
+        for (cell in 1 until grid.capacity) {
             if (cell != 3) pin("qa.filler$cell", cell, page)
         }
         pin("qa.displaced", 3, page)
-        val grid = GridCanvas(4, 5)
         assertTrue(repo.moveFolderToCell(folderDomain(folderId), page, 3, grid))
         assertEquals("qa.displaced", pinsOnPage(page)[0])
         assertEquals(page to 3, folderCell(folderId))
+    }
+
+    @Test
+    fun displacementSkipsLegacyNonDockPins() = runBlocking {
+        val destination = db.workspacePageDao().getAll().first().id
+        val source = requireNotNull(repo.createPage())
+        val folder = folderAt(0, source)
+        pin("qa.displaced", 1, destination)
+        val legacyId = db.workspaceItemDao().insert(
+            WorkspaceItemEntity(
+                packageName = "qa.legacy", className = "Main", container = "WIDGET",
+                cellIndex = 2, pageId = destination,
+            ),
+        )
+        val before = db.workspaceItemDao().getAll().associateBy { it.id }
+        assertTrue(repo.moveFolderToCell(folderDomain(folder), destination, 1, GridCanvas.DEFAULT))
+        val after = db.workspaceItemDao().getAll().associateBy { it.id }
+        assertEquals(before.getValue(legacyId), after.getValue(legacyId))
+        val displaced = before.values.single { it.packageName == "qa.displaced" }
+        assertEquals(displaced.copy(cellIndex = 3), after.getValue(displaced.id))
+        assertEquals(destination to 1, folderCell(folder))
+        assertFalse(source in db.workspacePageDao().getAll().map { it.id })
+    }
+
+    @Test
+    fun legacyTargetIsDisplacedWithoutChangingItsContainer() = runBlocking {
+        val destination = db.workspacePageDao().getAll().first().id
+        val source = requireNotNull(repo.createPage())
+        val folder = folderAt(0, source)
+        val legacyId = db.workspaceItemDao().insert(
+            WorkspaceItemEntity(
+                packageName = "qa.legacy.target", className = "Main", container = "WIDGET",
+                cellIndex = 1, pageId = destination,
+            ),
+        )
+        pin("qa.blocker", 2, destination)
+        val before = db.workspaceItemDao().getAll().associateBy { it.id }
+        assertTrue(repo.moveFolderToCell(folderDomain(folder), destination, 1, GridCanvas.DEFAULT))
+        val after = db.workspaceItemDao().getAll().associateBy { it.id }
+        assertEquals(before.getValue(legacyId).copy(cellIndex = 3), after.getValue(legacyId))
+        assertEquals(before.values.single { it.packageName == "qa.blocker" }, after.values.single { it.packageName == "qa.blocker" })
+        assertEquals(destination to 1, folderCell(folder))
     }
 
     @Test
@@ -105,15 +147,21 @@ class FolderDisplacementTest {
         val pageA = pages[0].id
         val pageB = repo.createPage()!!
         // Page A: every cell occupied except the target (3); the folder sits on page B.
-        for (cell in 0..19) {
+        val grid = GridCanvas(4, 5)
+        for (cell in 0 until grid.capacity) {
             if (cell != 3) pin("qa.fill$cell", cell, pageA)
         }
         pin("qa.displaced", 3, pageA)
         val folderId = folderAt(0, pageB)
-        val grid = GridCanvas(4, 5)
+        val itemsBefore = db.workspaceItemDao().getAll().sortedBy { it.id }
+        val foldersBefore = db.folderDao().getAll().sortedBy { it.id }
+        val pagesBefore = db.workspacePageDao().getAll()
         assertFalse(repo.moveFolderToCell(folderDomain(folderId), pageA, 3, grid))
         // Nothing moved: the displaced pin is still on its cell, the folder on page B.
         assertEquals("qa.displaced", pinsOnPage(pageA)[3])
         assertEquals(pageB to 0, folderCell(folderId))
+        assertEquals(itemsBefore, db.workspaceItemDao().getAll().sortedBy { it.id })
+        assertEquals(foldersBefore, db.folderDao().getAll().sortedBy { it.id })
+        assertEquals(pagesBefore, db.workspacePageDao().getAll())
     }
 }

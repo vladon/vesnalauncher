@@ -9,6 +9,7 @@ import dev.vladon.vesna.launcher.apps.LauncherApp
 import dev.vladon.vesna.launcher.data.FolderEntity
 import dev.vladon.vesna.launcher.data.LauncherDatabase
 import dev.vladon.vesna.launcher.data.WorkspaceItemEntity
+import dev.vladon.vesna.launcher.data.WorkspacePageEntity
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -69,7 +70,6 @@ class PageAutoRemovalTest {
         insertPinAt("qa.solo", 2, source)
         val pinId = db.workspaceItemDao().getAll().single { it.packageName == "qa.solo" }.id
         assertEquals(PageMoveResult.MOVED, repo.movePinToPage(pinId, 2, source, destination))
-        repo.autoRemoveIfEmptied(source)
         assertFalse("The emptied source page is dropped", pageIds().contains(source))
         assertTrue("The destination keeps the pin", pageIds().contains(destination))
     }
@@ -82,7 +82,6 @@ class PageAutoRemovalTest {
         insertPinAt("qa.keep2", 5, source)
         val movedRow = db.workspaceItemDao().getAll().first { it.packageName == "qa.keep1" }
         assertEquals(PageMoveResult.MOVED, repo.movePinToPage(movedRow.id, 2, source, destination))
-        repo.autoRemoveIfEmptied(source)
         assertTrue("The non-empty page survives", pageIds().contains(source))
     }
 
@@ -92,7 +91,7 @@ class PageAutoRemovalTest {
         insertPinAt("qa.solo", 2, source)
         val pinId = db.workspaceItemDao().getAll().single { it.packageName == "qa.solo" }.id
         db.workspaceItemDao().deleteById(pinId)
-        repo.autoRemoveIfEmptied(source)
+        assertFalse(repo.removeEmptyPage(source))
         assertTrue("The default page survives an emptying", pageIds().contains(source))
     }
 
@@ -102,8 +101,19 @@ class PageAutoRemovalTest {
         insertPinAt("qa.only", 6, source)
         val pinId = db.workspaceItemDao().getAll().single { it.packageName == "qa.only" }.id
         db.workspaceItemDao().deleteById(pinId)
+        assertFalse(repo.removeEmptyPage(source))
         // The single remaining page survives even though it emptied.
         assertEquals(listOf(source), pageIds())
+    }
+
+    @Test
+    fun firstAndDefaultPagesAreBothProtectedIfTheirOrderDiffers() = runBlocking {
+        val default = pageIds().single()
+        val first = db.workspacePageDao().insert(WorkspacePageEntity(rank = -1))
+        assertEquals(listOf(first, default), pageIds())
+        assertFalse(repo.removeEmptyPage(first))
+        assertFalse(repo.removeEmptyPage(default))
+        assertEquals(listOf(first, default), pageIds())
     }
 
     @Test
@@ -111,14 +121,19 @@ class PageAutoRemovalTest {
         val source = repo.createPage()!!
         val destination = repo.createPage()!!
         val folderId = insertFolderAt(1, source)
-        insertPinAt("qa.member", 0, folderId)
+        db.workspaceItemDao().insert(
+            WorkspaceItemEntity(
+                packageName = "qa.member", className = "qa.member.Main",
+                container = "WORKSPACE", cellIndex = 0, userSerial = 0L, folderId = folderId,
+            ),
+        )
         val folderRow = db.folderDao().getById(folderId)!!
         val folder = Folder(folderRow.id, folderRow.title, folderRow.cellIndex, folderRow.pageId!!)
         assertTrue(repo.moveFolderToCell(folder, destination, 12, GridCanvas(4, 5)))
-        repo.autoRemoveIfEmptied(source)
         assertFalse("The emptied source page is dropped", pageIds().contains(source))
         val movedFolder = db.folderDao().getById(folderId)!!
         assertEquals(destination, movedFolder.pageId)
         assertEquals("qa.folder", movedFolder.title)
+        assertEquals(folderId, db.workspaceItemDao().getAll().single().folderId)
     }
 }

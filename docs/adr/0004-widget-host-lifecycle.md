@@ -42,7 +42,7 @@ Resize handles, undo, overlap controls and widget-specific appearance are separa
 
 The owner approved quarantine for widget rows without a verified install-local identity. Preserve their records and occupied cells, never attach an unverified host ID, and offer explicit re-add or removal. Existing widgets without identity may remain unavailable until re-added. File restore rejects conflicting widget placements instead of discarding them.
 
-Targeted instrumentation on API 26 and 35 covered binding/configuration and migration. Actual device-to-device transfer remains unverified.
+Targeted instrumentation on API 26 and 35 covered binding/configuration and migration. Actual device-to-device transfer remains unverified. On a disposable API 36.1 emulator, Android's GMS D2D test mode restored the layout, widget row and icon cache after uninstall and reinstall; the install-local identity was excluded, and the restored widget appeared unavailable for re-add or removal. This single-device simulation is not a paired-device transfer; no unrelated widget-ID collision was tested.
 
 ## Android platform probe
 

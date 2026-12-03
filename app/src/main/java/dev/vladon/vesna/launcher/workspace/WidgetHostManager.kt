@@ -333,8 +333,12 @@ class WidgetHostManager(
     }
 
     internal suspend fun finishRemoval(widget: WidgetEntity, undo: Boolean): Boolean = mutex.withLock {
-        val restored = undo && (!owns(widget) || widget.appWidgetId in host.appWidgetIds) &&
-            repository?.restoreWidget(widget) == true
+        val restored = try {
+            undo && (!owns(widget) || widget.appWidgetId in host.appWidgetIds) &&
+                repository?.restoreWidget(widget) == true
+        } finally {
+            repository?.finishWidgetUndo(widget)
+        }
         pendingRemovals.remove(widget.appWidgetId)
         if (!restored) release(widget)
         restored

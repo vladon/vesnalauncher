@@ -508,7 +508,7 @@ class WorkspaceView @JvmOverloads constructor(
             is CellContent.WidgetCell -> {}
             is CellContent.FolderCell -> {
                 val ready = onFolderDragProgress?.invoke(x, y) != false
-                showDropHighlight(if (ready) folderDropTarget(x, y) else null)
+                showDropHighlight(if (ready) folderDropTarget(x, y, allowApps = true) else null)
             }
             null -> Unit
         }
@@ -567,7 +567,7 @@ class WorkspaceView @JvmOverloads constructor(
         when (content) {
             is CellContent.App -> onDragReleased?.invoke(x, y, moved, cancelled, content.app, anchor)
             is CellContent.FolderCell -> if (moved || cancelled) {
-                val cell = if (cancelled || isLayoutLocked()) null else folderDropTarget(x, y)
+                val cell = if (cancelled || isLayoutLocked()) null else folderDropTarget(x, y, allowApps = true)
                 onFolderDragReleased?.invoke(content.folder, cell)
             } else {
                 onFolderLongClick?.invoke(content.folder, anchor)
@@ -577,8 +577,11 @@ class WorkspaceView @JvmOverloads constructor(
         }
     }
 
-    internal fun folderDropTarget(x: Float, y: Float): Int? =
-        cellAtLocal(x, y)?.takeUnless { it in boundContent || isCellReserved(it) }
+    internal fun folderDropTarget(x: Float, y: Float, allowApps: Boolean = false): Int? =
+        cellAtLocal(x, y)?.takeUnless { cell ->
+            val content = boundContent[cell]
+            isCellReserved(cell) || (content != null && (!allowApps || content !is CellContent.App))
+        }
 
     internal fun cancelDrag() {
         if (widgetDragArmed || widgetDragActive) {
