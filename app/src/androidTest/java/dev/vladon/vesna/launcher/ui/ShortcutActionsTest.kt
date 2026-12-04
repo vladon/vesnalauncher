@@ -1,8 +1,12 @@
 package dev.vladon.vesna.launcher.ui
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.graphics.Rect
 import android.os.ParcelFileDescriptor
+import android.os.Process
 import android.os.SystemClock
+import android.os.UserManager
+import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -10,13 +14,19 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.EditText
+import android.widget.FrameLayout
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.vladon.vesna.launcher.R
+import dev.vladon.vesna.launcher.VesnaApplication
 import dev.vladon.vesna.launcher.apps.AppKey
 import dev.vladon.vesna.launcher.apps.LauncherApp
+import dev.vladon.vesna.launcher.settings.DrawerLayoutMode
 import dev.vladon.vesna.launcher.workspace.CellContent
 import dev.vladon.vesna.launcher.workspace.Folder
 import dev.vladon.vesna.launcher.workspace.GridCanvas
@@ -96,7 +106,7 @@ class ShortcutActionsTest {
             lateinit var original: HomeActivity
             home.onActivity {
                 original = it
-                it.findViewById<DrawerView>(R.id.drawer).open()
+                it.findViewById<DrawerView>(R.id.drawer).close()
             }
             fun originalHasWindowFocus(): Boolean {
                 var focused = false
@@ -107,6 +117,27 @@ class ShortcutActionsTest {
                 return focused
             }
 
+            assertTrue("Home workspace was not ready for options", until {
+                var ready = false
+                home.onActivity { activity ->
+                    val drawer = activity.findViewById<DrawerView>(R.id.drawer)
+                    val workspace = activity.findViewById<WorkspaceView>(R.id.workspace)
+                    val anchor = activity.findViewById<View>(R.id.menu_anchor)
+                    val frame = Rect()
+                    anchor.getWindowVisibleDisplayFrame(frame)
+                    ready = activity.hasWindowFocus() && !drawer.isOpen && !drawer.isShown &&
+                        workspace.isShown && workspace.width > 0 && workspace.height > 0 &&
+                        anchor.isShown && anchor.isAttachedToWindow && frame.width() > 0
+                }
+                ready
+            })
+            home.onActivity { activity ->
+                val workspace = activity.findViewById<WorkspaceView>(R.id.workspace)
+                assertTrue(
+                    "The workspace did not accept the Home options accessibility action",
+                    workspace.performAccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, null),
+                )
+            }
             assertTrue("Home options did not open", until {
                 automation.rootInActiveWindow?.findAccessibilityNodeInfosByText(settings)
                     ?.any { it.text?.toString() == settings } == true
@@ -318,54 +349,273 @@ class ShortcutActionsTest {
     @Test
     fun backDismissesAHeldOrDraggingDrawerTileAndLeavesHomeOpen() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val menu = instrumentation.targetContext.getString(R.string.menu_add_to_workspace)
-        for (dragging in listOf(false, true)) {
-            ActivityScenario.launch(HomeActivity::class.java).use { home ->
-                home.onActivity { it.findViewById<DrawerView>(R.id.drawer).open() }
-                assertTrue("Drawer must be ready before testing Back (dragging=$dragging)", until {
-                    var ready = false
-                    home.onActivity {
-                        val drawer = it.findViewById<DrawerView>(R.id.drawer)
-                        val list = drawer.findViewById<RecyclerView>(R.id.drawer_list)
-                        ready = drawer.isOpen && drawer.translationY == 0f && list.childCount > 1 && list.hasWindowFocus()
-                    }
-                    ready
-                })
-                home.onActivity { activity ->
-                    val root = activity.findViewById<LauncherDragLayer>(R.id.launcher_root)
-                    val drawer = activity.findViewById<DrawerView>(R.id.drawer)
-                    val tile = drawer.findViewById<RecyclerView>(R.id.drawer_list).getChildAt(1)
-                    val rect = Rect(0, 0, tile.width, tile.height).also { root.offsetDescendantRectToMyCoords(tile, it) }
-                    val down = SystemClock.uptimeMillis()
-                    fun send(action: Int, x: Float, y: Float) {
-                        val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0)
-                        try {
-                            event.source = InputDevice.SOURCE_TOUCHSCREEN
-                            root.dispatchTouchEvent(event)
-                        } finally {
-                            event.recycle()
+        val context = instrumentation.targetContext
+        val automation = instrumentation.uiAutomation
+        val menu = context.getString(R.string.menu_add_to_workspace)
+        val appInfo = context.getString(R.string.menu_app_info)
+        val userSerial = context.getSystemService(UserManager::class.java)
+            .getSerialNumberForUser(Process.myUserHandle())
+        val serviceInfo = automation.serviceInfo
+        val previousFlags = serviceInfo.flags
+        try {
+            serviceInfo.flags = previousFlags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            automation.serviceInfo = serviceInfo
+            for (dragging in listOf(false, true)) {
+                val marker = "shortcut-actions-home-$dragging"
+                ActivityScenario.launch(HomeActivity::class.java).use { home ->
+                    fun hasHomeMarker(root: AccessibilityNodeInfo?): Boolean =
+                        root?.findAccessibilityNodeInfosByText(marker)?.any {
+                            it.isVisibleToUser && it.contentDescription?.toString() == marker
+                        } == true
+
+                    fun describeRoot(root: AccessibilityNodeInfo?): String =
+                        if (root == null) "<null>" else
+                            "id=${root.windowId}, class=${root.className}, package=${root.packageName}, " +
+                                "home=${hasHomeMarker(root)}, add=${root.hasVisibleText(menu)}, " +
+                                "info=${root.hasVisibleText(appInfo)}"
+
+                    fun failWithState(reason: String): Nothing {
+                        var activityState = "<activity unavailable>"
+                        home.onActivity { activity ->
+                            val root = activity.findViewById<LauncherDragLayer>(R.id.launcher_root)
+                            val drawer = activity.findViewById<DrawerView>(R.id.drawer)
+                            val list = drawer.findViewById<RecyclerView>(R.id.drawer_list)
+                            val tile = list.getChildAt(0)
+                            val visible = Rect()
+                            val tileVisible = tile?.getGlobalVisibleRect(visible)
+                            val imeVisible = ViewCompat.getRootWindowInsets(root)?.isVisible(WindowInsetsCompat.Type.ime())
+                            activityState = "finishing=${activity.isFinishing}, destroyed=${activity.isDestroyed}, " +
+                                "windowFocus=${activity.hasWindowFocus()}, imeVisible=$imeVisible, currentFocus=${activity.currentFocus}, " +
+                                "drawerOpen=${drawer.isOpen}, drawerShown=${drawer.isShown}, " +
+                                "translationY=${drawer.translationY}, mode=${drawer.layoutMode}, " +
+                                "locked=${drawer.isLayoutLocked()}, listShown=${list.isShown}, " +
+                                "scrollState=${list.scrollState}, animating=${list.itemAnimator?.isRunning()}, " +
+                                "children=${list.childCount}, apps=${drawer.visibleApps.size}, " +
+                                "tile=${tile?.contentDescription}, tileVisible=$tileVisible/$visible, " +
+                                "armed=${root.isDrawerHoldArmed?.invoke()}, active=${root.isDragActive?.invoke()}"
                         }
+                        val activeRoot = describeRoot(automation.rootInActiveWindow)
+                        val windows = automation.windows.joinToString("\n") { window ->
+                            "id=${window.id}, type=${window.type}, active=${window.isActive}, " +
+                                "focused=${window.isFocused}, root=[${describeRoot(window.root)}]"
+                        }
+                        throw AssertionError(
+                            "$reason (dragging=$dragging)\n$activityState\n" +
+                                "activeRoot=[$activeRoot]\nwindows:\n$windows",
+                        )
                     }
-                    send(MotionEvent.ACTION_DOWN, rect.exactCenterX(), rect.exactCenterY())
+
+                    home.onActivity { activity ->
+                        val content = activity.findViewById<FrameLayout>(R.id.home_content)
+                        content.addView(
+                            View(activity).apply {
+                                contentDescription = marker
+                                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                            },
+                            FrameLayout.LayoutParams(1, 1, Gravity.CENTER),
+                        )
+                        val drawer = activity.findViewById<DrawerView>(R.id.drawer)
+                        drawer.close()
+                        drawer.layoutMode = DrawerLayoutMode.GRID
+                        drawer.rememberPosition = false
+                        drawer.isLayoutLocked = { false }
+                        drawer.selectWorkTab(false)
+                        drawer.open(showKeyboard = false)
+                        WindowCompat.getInsetsController(activity.window, drawer).hide(WindowInsetsCompat.Type.ime())
+                    }
+
+                    var fixture: LauncherApp? = null
+                    val catalogueReady = until {
+                        fixture = VesnaApplication.graph(context).controller.drawerApps.value
+                            .firstOrNull { it.key.userSerial == userSerial }
+                        fixture != null
+                    }
+                    if (!catalogueReady) failWithState("No current-profile drawer app was available")
+                    val app = checkNotNull(fixture)
+                    home.onActivity { activity ->
+                        val drawer = activity.findViewById<DrawerView>(R.id.drawer)
+                        drawer.submitApps(listOf(app))
+                        drawer.findViewById<RecyclerView>(R.id.drawer_list).scrollToPosition(0)
+                    }
+
+                    fun fixtureTile(drawer: DrawerView): View? {
+                        val list = drawer.findViewById<RecyclerView>(R.id.drawer_list)
+                        val tile = list.getChildAt(0) ?: return null
+                        val position = list.getChildAdapterPosition(tile)
+                        if (list.scrollState != RecyclerView.SCROLL_STATE_IDLE || list.itemAnimator?.isRunning() == true ||
+                            !list.isShown || !tile.isShown || tile.width <= 0 || tile.height <= 0 ||
+                            position == RecyclerView.NO_POSITION ||
+                            drawer.visibleApps.getOrNull(position)?.key != app.key ||
+                            tile.contentDescription?.toString() != app.accessibilityLabel
+                        ) return null
+                        val location = IntArray(2)
+                        tile.getLocationOnScreen(location)
+                        val bounds = Rect(location[0], location[1], location[0] + tile.width, location[1] + tile.height)
+                        val visible = Rect()
+                        return tile.takeIf { it.getGlobalVisibleRect(visible) && visible == bounds }
+                    }
+
+                    val ready = until {
+                        var readyOnMain = false
+                        home.onActivity { activity ->
+                            val drawer = activity.findViewById<DrawerView>(R.id.drawer)
+                            readyOnMain = drawer.isOpen && drawer.translationY == 0f &&
+                                drawer.layoutMode == DrawerLayoutMode.GRID && !drawer.isLayoutLocked() &&
+                                activity.hasWindowFocus() && fixtureTile(drawer) != null &&
+                                ViewCompat.getRootWindowInsets(drawer)?.isVisible(WindowInsetsCompat.Type.ime()) == false
+                        }
+                        readyOnMain
+                    }
+                    if (!ready) failWithState("Drawer fixture was not ready before testing Back")
+
+                    var pointerDown = false
+                    var x = 0f
+                    var y = 0f
+                    var movedX = 0f
+                    lateinit var send: (Int, Float, Float) -> Boolean
                     try {
-                        assertTrue(tile.performLongClick())
-                        if (dragging) send(MotionEvent.ACTION_MOVE, 0f, 0f)
-                        assertEquals(!dragging, drawer.isOpen)
-                        activity.onBackPressedDispatcher.onBackPressed()
-                        assertTrue("Back must return to Vesna's Home", !drawer.isOpen && !activity.isFinishing)
-                        assertTrue("Back must discard the held gesture", root.isDragActive?.invoke() == false)
-                        send(MotionEvent.ACTION_MOVE, 0f, 0f)
-                        send(MotionEvent.ACTION_UP, 0f, 0f)
+                        var gestureReady = false
+                        var gestureState = "<not sampled>"
+                        home.onActivity { activity ->
+                            val root = activity.findViewById<LauncherDragLayer>(R.id.launcher_root)
+                            val drawer = activity.findViewById<DrawerView>(R.id.drawer)
+                            val tile = fixtureTile(drawer)
+                            if (tile == null) {
+                                gestureState = "fixture tile disappeared before DOWN"
+                                return@onActivity
+                            }
+                            val tileOnScreen = IntArray(2).also { tile.getLocationOnScreen(it) }
+                            val rootOnScreen = IntArray(2).also { root.getLocationOnScreen(it) }
+                            val left = tileOnScreen[0] - rootOnScreen[0]
+                            val top = tileOnScreen[1] - rootOnScreen[1]
+                            val rect = Rect(left, top, left + tile.width, top + tile.height)
+                            val layoutRect = Rect(0, 0, tile.width, tile.height).also {
+                                root.offsetDescendantRectToMyCoords(tile, it)
+                            }
+                            x = rect.exactCenterX()
+                            y = rect.exactCenterY()
+                            movedX = x + ViewConfiguration.get(root.context).scaledTouchSlop + 1f
+                            val down = SystemClock.uptimeMillis()
+                            send = { action, atX, atY ->
+                                val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, atX, atY, 0)
+                                try {
+                                    event.source = InputDevice.SOURCE_TOUCHSCREEN
+                                    root.dispatchTouchEvent(event)
+                                } finally {
+                                    event.recycle()
+                                }
+                            }
+                            pointerDown = true
+                            var downOnTile = false
+                            tile.setOnTouchListener { _, event ->
+                                if (event.actionMasked == MotionEvent.ACTION_DOWN) downOnTile = true
+                                false
+                            }
+                            val downHandled = try {
+                                send(MotionEvent.ACTION_DOWN, x, y)
+                            } finally {
+                                tile.setOnTouchListener(null)
+                            }
+                            val longClicked = downOnTile && tile.performLongClick()
+                            val armedAfterHold = root.isDrawerHoldArmed?.invoke()
+                            val activeAfterHold = root.isDragActive?.invoke()
+                            if (dragging && armedAfterHold == true && activeAfterHold == true) {
+                                send(MotionEvent.ACTION_MOVE, movedX, y)
+                            }
+                            val armedBeforeBack = root.isDrawerHoldArmed?.invoke()
+                            val activeBeforeBack = root.isDragActive?.invoke()
+                            gestureReady = downHandled && downOnTile && longClicked && armedAfterHold == true &&
+                                activeAfterHold == true && armedBeforeBack == true && activeBeforeBack == true &&
+                                drawer.isOpen == !dragging && activity.hasWindowFocus()
+                            gestureState = "bounds=$rect, layoutBounds=$layoutRect, " +
+                                "tileOnScreen=${tileOnScreen.contentToString()}, rootOnScreen=${rootOnScreen.contentToString()}, " +
+                                "downHandled=$downHandled, downOnTile=$downOnTile, longClicked=$longClicked, " +
+                                "armedAfterHold=$armedAfterHold, activeAfterHold=$activeAfterHold, " +
+                                "armedBeforeBack=$armedBeforeBack, activeBeforeBack=$activeBeforeBack, " +
+                                "drawerOpen=${drawer.isOpen}, windowFocus=${activity.hasWindowFocus()}"
+                        }
+                        if (!gestureReady) failWithState("The held/dragging gesture was not established: $gestureState")
+
+                        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                        var cancelledByBack = false
+                        home.onActivity { activity ->
+                            val root = activity.findViewById<LauncherDragLayer>(R.id.launcher_root)
+                            val drawer = activity.findViewById<DrawerView>(R.id.drawer)
+                            cancelledByBack = !drawer.isOpen && !activity.isFinishing &&
+                                root.isDrawerHoldArmed?.invoke() == false && root.isDragActive?.invoke() == false
+                        }
+                        if (!cancelledByBack) failWithState("Back did not cancel the gesture and leave Home open")
+
+                        var inactiveAfterRelease = false
+                        home.onActivity { activity ->
+                            if (dragging) send(MotionEvent.ACTION_MOVE, movedX, y)
+                            send(MotionEvent.ACTION_UP, if (dragging) movedX else x, y)
+                            pointerDown = false
+                            val root = activity.findViewById<LauncherDragLayer>(R.id.launcher_root)
+                            val drawer = activity.findViewById<DrawerView>(R.id.drawer)
+                            inactiveAfterRelease = !drawer.isOpen && !activity.isFinishing &&
+                                root.isDrawerHoldArmed?.invoke() == false && root.isDragActive?.invoke() == false
+                        }
+                        if (!inactiveAfterRelease) failWithState("The released gesture became active again")
+
+                        var polls = 0
+                        var sawWindowFocus = false
+                        var sawNullRoot = false
+                        var sawHomeRoot = false
+                        var sawActiveMenu = false
+                        var sawActiveInfo = false
+                        var sawPopup = false
+                        var stableSince = 0L
+                        var lastState = "<not sampled>"
+                        val settled = until {
+                            polls++
+                            var focused = false
+                            home.onActivity { focused = it.hasWindowFocus() }
+                            val activeRoot = automation.rootInActiveWindow
+                            val homeRoot = hasHomeMarker(activeRoot)
+                            val activeMenu = activeRoot?.hasVisibleText(menu)
+                            val activeInfo = activeRoot?.hasVisibleText(appInfo)
+                            val popupWindows = automation.windows.mapNotNull { window ->
+                                val windowRoot = window.root
+                                if (windowRoot != null && windowRoot.packageName?.toString() == context.packageName &&
+                                    !hasHomeMarker(windowRoot) &&
+                                    (windowRoot.findMenuAction(menu) != null || windowRoot.findMenuAction(appInfo) != null)
+                                ) window.id else null
+                            }
+                            sawWindowFocus = sawWindowFocus || focused
+                            sawNullRoot = sawNullRoot || activeRoot == null
+                            sawHomeRoot = sawHomeRoot || homeRoot
+                            sawActiveMenu = sawActiveMenu || activeMenu == true
+                            sawActiveInfo = sawActiveInfo || activeInfo == true
+                            sawPopup = sawPopup || popupWindows.isNotEmpty()
+                            lastState = "focused=$focused, rootId=${activeRoot?.windowId}, rootClass=${activeRoot?.className}, " +
+                                "rootPackage=${activeRoot?.packageName}, home=$homeRoot, add=$activeMenu, " +
+                                "info=$activeInfo, shortcutPopupWindows=$popupWindows"
+                            val now = SystemClock.uptimeMillis()
+                            if (focused && homeRoot && activeMenu == false && popupWindows.isEmpty()) {
+                                if (stableSince == 0L) stableSince = now
+                                now - stableSince >= 300
+                            } else {
+                                stableSince = 0L
+                                false
+                            }
+                        }
+                        if (!settled) {
+                            failWithState(
+                                "Home did not regain focus without a shortcut menu: polls=$polls, " +
+                                    "sawWindowFocus=$sawWindowFocus, sawNullRoot=$sawNullRoot, " +
+                                    "sawHomeRoot=$sawHomeRoot, sawActiveMenu=$sawActiveMenu, " +
+                                    "sawActiveInfo=$sawActiveInfo, sawPopup=$sawPopup, last=[$lastState]",
+                            )
+                        }
                     } finally {
-                        if (root.isDragActive?.invoke() == true) send(MotionEvent.ACTION_CANCEL, 0f, 0f)
+                        if (pointerDown) instrumentation.runOnMainSync { send(MotionEvent.ACTION_CANCEL, x, y) }
                     }
                 }
-                assertTrue("Home must regain focus without a shortcut menu", until {
-                    var homeFocused = false
-                    home.onActivity { homeFocused = it.findViewById<DrawerView>(R.id.drawer).hasWindowFocus() }
-                    homeFocused && instrumentation.uiAutomation.rootInActiveWindow?.hasVisibleText(menu) == false
-                })
             }
+        } finally {
+            serviceInfo.flags = previousFlags
+            automation.serviceInfo = serviceInfo
         }
     }
 

@@ -26,6 +26,7 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -138,6 +139,7 @@ private class FolderUndoVisuals(
  */
 class HomeActivity : ComponentActivity() {
 
+    private lateinit var dragLayer: LauncherDragLayer
     private lateinit var workspace: WorkspaceView
     private lateinit var dock: DockView
     private lateinit var drawer: DrawerView
@@ -191,6 +193,7 @@ class HomeActivity : ComponentActivity() {
 
     private var folderMemberDrag: FolderMemberDrag? = null
     private val workspaceScreenLocation = IntArray(2)
+    private val dragBounds = Rect()
 
     /** The open rename editor: a folder title, or a per-pin label override on Home. */
     private sealed interface HomeRename {
@@ -368,6 +371,7 @@ class HomeActivity : ComponentActivity() {
         applySystemBarAppearance(drawerOpened = false)
         setContentView(R.layout.activity_home)
 
+        dragLayer = findViewById(R.id.launcher_root)
         workspace = findViewById(R.id.workspace)
         dock = findViewById(R.id.dock)
         drawer = findViewById(R.id.drawer)
@@ -483,14 +487,16 @@ class HomeActivity : ComponentActivity() {
             val edge = edgePageDrag
             if (edge?.homePin != null) updateEdgeDwell(edge, x, y)
             if (edge?.requestedPage == null) {
-                updateDragTarget(x + workspace.left, y + workspace.top)
+                val bounds = boundsInRoot(workspace)
+                updateDragTarget(x + bounds.left, y + bounds.top)
             } else {
                 dock.showSlotHighlight(null)
                 workspace.showDropHighlight(edge.homePin?.let { previewDropCell(it, edge, x, y) })
             }
         }
         workspace.onDragReleased = { x, y, moved, cancelled, app, anchor ->
-            onDragReleased(Container.WORKSPACE, x + workspace.left, y + workspace.top, moved, cancelled, app, anchor)
+            val bounds = boundsInRoot(workspace)
+            onDragReleased(Container.WORKSPACE, x + bounds.left, y + bounds.top, moved, cancelled, app, anchor)
         }
 
         dock.onAppClick = { launchApp(it) }
@@ -501,9 +507,13 @@ class HomeActivity : ComponentActivity() {
                 fromDrawer = false, dockPinId = pin.id,
             )
         }
-        dock.onDragProgress = { x, y -> updateDragTarget(x + dock.left, y + dock.top) }
+        dock.onDragProgress = { x, y ->
+            val bounds = boundsInRoot(dock)
+            updateDragTarget(x + bounds.left, y + bounds.top)
+        }
         dock.onDragReleased = { x, y, moved, cancelled, app, anchor ->
-            onDragReleased(Container.DOCK, x + dock.left, y + dock.top, moved, cancelled, app, anchor)
+            val bounds = boundsInRoot(dock)
+            onDragReleased(Container.DOCK, x + bounds.left, y + bounds.top, moved, cancelled, app, anchor)
         }
 
         drawer.onAppClick = ::launchApp
@@ -518,7 +528,6 @@ class HomeActivity : ComponentActivity() {
         }
         drawer.onOpenedChanged = ::onDrawerOpenedChanged
 
-        val dragLayer = findViewById<LauncherDragLayer>(R.id.launcher_root)
         dragLayer.isDragActive = { dragSource != null || workspace.isDragging }
         dragLayer.isDrawerHoldArmed = { dragSource?.fromDrawer == true }
         dragLayer.dragTouchHandler = drawerDrag@{ ev ->
@@ -1551,7 +1560,8 @@ class HomeActivity : ComponentActivity() {
         y: Float,
     ) {
         val destination = drag.requestedPage ?: return
-        val cell = previewDropCell(source, drag, x - workspace.left, y - workspace.top)
+        val bounds = boundsInRoot(workspace)
+        val cell = previewDropCell(source, drag, x - bounds.left, y - bounds.top)
         val pinId = drag.stablePinId
         if (pinId == null || cell == null) {
             clearEdgeDrag()
@@ -1614,6 +1624,11 @@ class HomeActivity : ComponentActivity() {
         }
     }
 
+    private fun boundsInRoot(view: View): Rect = dragBounds.apply {
+        set(0, 0, view.width, view.height)
+        dragLayer.offsetDescendantRectToMyCoords(view, this)
+    }
+
     /**
      * Computes and previews the drop target in launcher-root coordinates. The
      * dock zone wins when the finger is over it; otherwise the workspace
@@ -1621,10 +1636,16 @@ class HomeActivity : ComponentActivity() {
      */
     private fun updateDragTarget(x: Float, y: Float) {
         val source = dragSource ?: return
-        if (y >= dock.top) {
-            workspace.showDropHighlight(null)
-            dock.showSlotHighlight(if (withinDockDropBounds(x, y)) dockDropColumn(source, x) else null)
-            return
+        if (dock.isVisible) {
+            val bounds = boundsInRoot(dock)
+            if (y >= bounds.top) {
+                workspace.showDropHighlight(null)
+                val slot = if (withinDockDropBounds(bounds, x, y)) {
+                    dockDropColumn(source, x - bounds.left)?.rem(dockPreferences.capacity)
+                } else null
+                dock.showSlotHighlight(slot)
+                return
+            }
         }
         dock.showSlotHighlight(null)
         workspace.showDropHighlight(workspaceDropCell(source, x, y))
@@ -1685,20 +1706,20 @@ class HomeActivity : ComponentActivity() {
         backCallback.isEnabled = drawer.isOpen
     }
 
-    // The dock background extends behind navigation, but the drop area does not.
-    // A hidden dock is not a drop target.
-    private fun withinDockDropBounds(x: Float, y: Float): Boolean =
-        dock.isVisible && x >= dock.left && x < dock.right && y < dock.bottom - dockBottomInset
+    // Callers exclude hidden docks; the visible background extends behind navigation but the drop area does not.
+    private fun withinDockDropBounds(bounds: Rect, x: Float, y: Float): Boolean =
+        x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom - dockBottomInset
 
-    private fun dockDropColumn(source: DragSource, x: Float): Int? =
+    private fun dockDropColumn(source: DragSource, localX: Float): Int? =
         renderedState.dock.dropColumn(
-            DockPages.globalSlot(dock.currentPage, dock.slotAtLocalX(x - dock.left), dockPreferences.capacity),
+            DockPages.globalSlot(dock.currentPage, dock.slotAtLocalX(localX), dockPreferences.capacity),
             reordering = source.container == Container.DOCK,
             capacityPerPage = dockPreferences.capacity,
         )
 
     private fun workspaceDropCell(source: DragSource, x: Float, y: Float): Int? {
-        val cell = workspace.cellAtLocal(x - workspace.left, y - workspace.top) ?: return null
+        val bounds = boundsInRoot(workspace)
+        val cell = workspace.cellAtLocal(x - bounds.left, y - bounds.top) ?: return null
         if (cell == source.fromCell || workspace.isCellReserved(cell)) return null
         if (!source.fromDrawer) return cell
 
@@ -1714,20 +1735,23 @@ class HomeActivity : ComponentActivity() {
 
     private fun commitDrop(source: DragSource, x: Float, y: Float) {
         if (layoutLocked) return
-        if (y >= dock.top) {
-            if (!withinDockDropBounds(x, y)) return
-            val column = dockDropColumn(source, x)
-            if (column == null) {
-                if (source.container != Container.DOCK) showMessage(LauncherMessage.DOCK_FULL)
+        if (dock.isVisible) {
+            val bounds = boundsInRoot(dock)
+            if (y >= bounds.top) {
+                if (!withinDockDropBounds(bounds, x, y)) return
+                val column = dockDropColumn(source, x - bounds.left)
+                if (column == null) {
+                    if (source.container != Container.DOCK) showMessage(LauncherMessage.DOCK_FULL)
+                    return
+                }
+                val slot = renderedState.dock.savedSlot(column)
+                when {
+                    source.fromDrawer -> controller.insertIntoDock(source.app, slot)
+                    source.container == Container.DOCK -> controller.reorderDock(source.dockPinId, slot)
+                    else -> controller.moveWorkspaceToDock(source.app, source.fromCell, slot, source.pageId)
+                }
                 return
             }
-            val slot = renderedState.dock.savedSlot(column)
-            when {
-                source.fromDrawer -> controller.insertIntoDock(source.app, slot)
-                source.container == Container.DOCK -> controller.reorderDock(source.dockPinId, slot)
-                else -> controller.moveWorkspaceToDock(source.app, source.fromCell, slot, source.pageId)
-            }
-            return
         }
         val cell = workspaceDropCell(source, x, y) ?: return
         commitOnCell(source, source.app, cell)
