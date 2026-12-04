@@ -213,14 +213,15 @@ class WorkspaceRepository(
     fun isSeeded(): Boolean = prefs.getBoolean(KEY_SEEDED, false)
 
     /**
-     * Seeds a fresh install with [items], or adopts a pre-existing layout without
+     * Seeds a fresh install with [apps], or adopts a pre-existing layout without
      * touching it. The emptiness check runs under [mutationMutex] together with
      * both outcomes, so a pin placed before the first seed completes can neither
      * be wiped by a racing seed nor adopted-as-is without the flag: the layout it
      * creates is kept and marked as seeded. Returns true when the layout was
-     * seeded, false when an existing layout was adopted.
+     * seeded, false if already seeded or when an existing layout was adopted.
      */
     suspend fun seedOrAdopt(apps: List<LauncherApp>): Boolean = mutationMutex.withLock {
+        if (isSeeded()) return@withLock false
         if (dao.getAll().isNotEmpty() || folderDao.getAll().isNotEmpty() || widgetDao.count() != 0) {
             prefs.edit { putBoolean(KEY_SEEDED, true) }
             return@withLock false
@@ -829,6 +830,7 @@ class WorkspaceRepository(
         val restoredPending = prefs.getStringSet(KEY_RESTORED_PENDING, null).orEmpty()
         var pending = restoredPending
         val uninstalledPins = ArrayList<Long>()
+        val affectedFolders = mutableSetOf<Long>()
         val packageInstalled = HashMap<Pair<String, Long>, Boolean>()
         for (item in dao.getAll()) {
             if (AppKey(item.packageName, item.className, item.userSerial, item.shortcutId) in launchableKeys) continue
@@ -844,20 +846,18 @@ class WorkspaceRepository(
                 }
                 continue
             }
-            if (!installed) uninstalledPins.add(item.id)
+            if (!installed) {
+                uninstalledPins.add(item.id)
+                item.folderId?.let { affectedFolders.add(it) }
+            }
         }
         db.withTransaction {
             for (id in uninstalledPins) dao.deleteById(id)
-            normalizeFolders()
+            for (folderId in affectedFolders) dissolveIfSparse(folderId)
         }
         if (pending !== restoredPending) {
             prefs.edit { putStringSet(KEY_RESTORED_PENDING, pending) }
         }
-    }
-
-    /** Dissolves folders that hold fewer than two members. */
-    private suspend fun normalizeFolders() {
-        for (folder in folderDao.getAll()) dissolveIfSparse(folder.id)
     }
 
     /**
@@ -873,12 +873,12 @@ class WorkspaceRepository(
         val pagePositions = pages.withIndex().associate { (index, page) -> page.id to index }
         val allItems = dao.getAll().filter { it.userSerial == 0L }
         val folders = folderDao.getAll()
-        val exportedMembers = allItems.filter { it.folderId != null }
+        val exportedFolderIds = allItems.mapNotNullTo(HashSet()) { it.folderId }
         // Keep folders that a personal pin references or that hold no member at
         // all (an empty folder tile is layout structure); drop folders whose
         // members are exclusively work-profile rows the file never carries.
         val folderOrder = folders
-            .filter { folder -> folder.id in exportedMembers.mapNotNull { it.folderId } || dao.firstTwoFolderMembers(folder.id).isEmpty() }
+            .filter { folder -> folder.id in exportedFolderIds || dao.firstTwoFolderMembers(folder.id).isEmpty() }
             .sortedWith(compareBy({ pagePositions[it.pageId] ?: Int.MAX_VALUE }, { it.cellIndex }))
         val folderPositions = folderOrder.withIndex().associate { (index, folder) -> folder.id to index }
         LayoutSnapshotV1(
@@ -887,7 +887,7 @@ class WorkspaceRepository(
             seeded = isSeeded(),
             pages = pages.map { it.rank },
             dock = allItems
-                .filter { it.container == Container.DOCK.name }
+                .filter { it.container == Container.DOCK.name && it.folderId == null }
                 .sortedBy { it.cellIndex }
                 .map {
                     DockPinSnapshot(it.packageName, it.className, it.shortcutId, it.customLabel, it.shortcutLabel)
@@ -900,7 +900,7 @@ class WorkspaceRepository(
                 )
             },
             pins = allItems
-                .filter { it.container != Container.DOCK.name }
+                .filter { it.container != Container.DOCK.name || it.folderId != null }
                 .mapNotNull { item ->
                     val pagePosition = pagePositions[item.pageId]
                     val folderIndex = item.folderId?.let { folderId -> folderPositions[folderId] }
@@ -934,8 +934,11 @@ class WorkspaceRepository(
         snapshot: LayoutSnapshotV1,
         isPackageInstalled: (String) -> Boolean,
     ): LayoutRestorePreview = mutationMutex.withLock {
-        requireDockFits(snapshot)
-        db.withTransaction { widgetRestoreCells(snapshot) }
+        val replacedPinCount = db.withTransaction {
+            val items = dao.getAll()
+            planRestore(snapshot, items)
+            items.count { it.userSerial == 0L }
+        }
         val unavailable = snapshot.packages().filterNot(isPackageInstalled).sorted()
         LayoutRestorePreview(
             snapshot = snapshot,
@@ -945,33 +948,35 @@ class WorkspaceRepository(
             folderCount = snapshot.folders.size,
             folderTitles = snapshot.folders.map { it.title },
             unavailablePackages = unavailable,
-            replacedPinCount = dao.getAll().size,
+            replacedPinCount = replacedPinCount,
         )
     }
 
-    /**
-     * The dock capacity is a destination setting the snapshot never carries, so
-     * a file from a larger dock is unsupported here and the whole restore is
-     * rejected rather than stranding overflow rows beyond the last dock page.
-     */
-    private fun requireDockFits(snapshot: LayoutSnapshotV1) {
-        val capacity = DockPages.totalCapacity(dockCapacityPerPage)
-        if (snapshot.dock.size > capacity) {
-            throw LayoutSnapshotException(
-                "Dock holds ${snapshot.dock.size} pins, over this device's dock capacity $capacity",
-            )
-        }
-    }
+    private data class PreservedWorkPin(
+        val item: WorkspaceItemEntity,
+        val cell: Int,
+        val pagePosition: Int? = null,
+        val folderIndex: Int? = null,
+    )
 
-    private suspend fun widgetRestoreCells(snapshot: LayoutSnapshotV1): Map<Long, Int> {
-        val widgets = widgetDao.all()
-        if (widgets.isEmpty()) return emptyMap()
-        val pages = db.workspacePageDao().getAll()
-        val pagePositions = pages.withIndex().associate { (index, page) -> page.id to index }
+    private data class RestorePlan(
+        val oldPageIds: List<Long>,
+        val folders: List<FolderSnapshot>,
+        val workPins: List<PreservedWorkPin>,
+        val dockCells: IntArray,
+        val folderMemberCells: Map<Int, Int>,
+        val widgetCells: Map<Long, Int>,
+    )
+
+    /** Plans the complete replacement before any rows are deleted. Called in a Room transaction. */
+    private suspend fun planRestore(snapshot: LayoutSnapshotV1, items: List<WorkspaceItemEntity>): RestorePlan {
+        val oldPageIds = db.workspacePageDao().getAll().map { it.id }
+        val pagePositions = oldPageIds.withIndex().associate { (index, id) -> id to index }
         val previous = readGrid()
         val target = GridCanvas(snapshot.columns, snapshot.rows)
         val masks = IntArray(snapshot.pages.size)
-        for (folder in snapshot.folders) {
+        val folders = snapshot.folders.toMutableList()
+        for (folder in folders) {
             masks[folder.pagePosition] = masks[folder.pagePosition] or (1 shl folder.cell)
         }
         for (pin in snapshot.pins) {
@@ -979,58 +984,133 @@ class WorkspaceRepository(
                 masks[pin.pagePosition] = masks[pin.pagePosition] or (1 shl pin.cell)
             }
         }
-        fun conflict(): Nothing = throw LayoutSnapshotException(
-            "The restored layout conflicts with existing widgets. Move or remove the widgets before restoring."
-        )
-        val cells = mutableMapOf<Long, Int>()
-        for (widget in widgets) {
-            val page = pagePositions[widget.pageId] ?: conflict()
-            if (page !in masks.indices) conflict()
-            if (previous.rectangleMask(widget.cellIndex, widget.spanX, widget.spanY) == null) conflict()
-            val row = previous.rowOf(widget.cellIndex)
-            val column = previous.columnOf(widget.cellIndex)
-            if (row >= target.rows || column >= target.columns) conflict()
-            val cell = row * target.columns + column
-            val mask = target.rectangleMask(cell, widget.spanX, widget.spanY) ?: conflict()
-            if (masks[page] and mask != 0) conflict()
-            masks[page] = masks[page] or mask
-            cells[widget.id] = cell
+
+        fun position(pageId: Long?, cell: Int): Pair<Int, Int>? {
+            val page = pagePositions[pageId] ?: return null
+            if (page !in masks.indices || !previous.isValidCell(cell)) return null
+            val row = previous.rowOf(cell)
+            val column = previous.columnOf(cell)
+            if (row >= target.rows || column >= target.columns) return null
+            return page to (row * target.columns + column)
         }
-        return cells
+        fun widgetConflict(): Nothing = throw LayoutSnapshotException(
+            "The restored layout conflicts with existing widgets. Move or remove the widgets before restoring.",
+        )
+        fun workConflict(): Nothing = throw LayoutSnapshotException(
+            "The restored layout cannot preserve the existing work-profile pins. Move them or choose another layout.",
+        )
+
+        val widgetCells = mutableMapOf<Long, Int>()
+        for (widget in widgetDao.all()) {
+            if (previous.rectangleMask(widget.cellIndex, widget.spanX, widget.spanY) == null) widgetConflict()
+            val (page, cell) = position(widget.pageId, widget.cellIndex) ?: widgetConflict()
+            val mask = target.rectangleMask(cell, widget.spanX, widget.spanY) ?: widgetConflict()
+            if (masks[page] and mask != 0) widgetConflict()
+            masks[page] = masks[page] or mask
+            widgetCells[widget.id] = cell
+        }
+
+        val work = items.filter { it.userSerial != 0L }
+        val workDock = work.filter { it.folderId == null && it.container == Container.DOCK.name }
+            .sortedWith(compareBy({ it.cellIndex }, { it.id }))
+        val capacity = DockPages.totalCapacity(dockCapacityPerPage)
+        if (snapshot.dock.size + workDock.size > capacity) {
+            throw LayoutSnapshotException(
+                "Dock holds ${snapshot.dock.size + workDock.size} pins including work-profile pins, over this device's dock capacity $capacity",
+            )
+        }
+        val preserved = mutableListOf<PreservedWorkPin>()
+        val dockOrder = MutableList<WorkspaceItemEntity?>(snapshot.dock.size) { null }
+        var previousDockSlot = -1
+        for (pin in workDock) {
+            if (pin.cellIndex < 0) workConflict()
+            val slot = maxOf(pin.cellIndex, previousDockSlot + 1).coerceAtMost(dockOrder.size)
+            dockOrder.add(slot, pin)
+            previousDockSlot = slot
+        }
+        val dockCells = IntArray(snapshot.dock.size)
+        var dockIndex = 0
+        dockOrder.forEachIndexed { cell, pin ->
+            if (pin == null) dockCells[dockIndex++] = cell
+            else preserved.add(PreservedWorkPin(pin, cell))
+        }
+
+        val oldFolders = folderDao.getAll().associateBy { it.id }
+        val usedFolderIndices = mutableSetOf<Int>()
+        val folderMemberCells = mutableMapOf<Int, Int>()
+        for ((folderId, members) in work.filter { it.folderId != null }.groupBy { it.folderId!! }) {
+            val oldFolder = oldFolders[folderId] ?: workConflict()
+            val (page, cell) = position(oldFolder.pageId, oldFolder.cellIndex) ?: workConflict()
+            var folderIndex = folders.indexOfFirst { it.pagePosition == page && it.cell == cell }
+            if (folderIndex >= 0) {
+                if (folders[folderIndex].title != oldFolder.title || !usedFolderIndices.add(folderIndex)) workConflict()
+            } else {
+                val mask = 1 shl cell
+                if (masks[page] and mask != 0) workConflict()
+                masks[page] = masks[page] or mask
+                folderIndex = folders.size
+                folders.add(FolderSnapshot(oldFolder.title, page, cell))
+                usedFolderIndices.add(folderIndex)
+            }
+            val personalMembers = snapshot.pins.indices
+                .filter { snapshot.pins[it].folderIndex == folderIndex }
+                .sortedWith(compareBy({ snapshot.pins[it].cell }, { it }))
+            val order = MutableList<WorkspaceItemEntity?>(personalMembers.size) { null }
+            var previousMemberSlot = -1
+            for (member in members.sortedWith(compareBy({ it.cellIndex }, { it.id }))) {
+                if (member.cellIndex < 0) workConflict()
+                val slot = maxOf(member.cellIndex, previousMemberSlot + 1).coerceAtMost(order.size)
+                order.add(slot, member)
+                previousMemberSlot = slot
+            }
+            var personalIndex = 0
+            order.forEachIndexed { ordinal, member ->
+                if (member == null) folderMemberCells[personalMembers[personalIndex++]] = ordinal
+                else preserved.add(PreservedWorkPin(member, ordinal, folderIndex = folderIndex))
+            }
+        }
+
+        for (pin in work) {
+            if (pin.folderId != null || pin.container == Container.DOCK.name) continue
+            val (page, cell) = position(pin.pageId, pin.cellIndex) ?: workConflict()
+            val mask = 1 shl cell
+            if (masks[page] and mask != 0) workConflict()
+            masks[page] = masks[page] or mask
+            preserved.add(PreservedWorkPin(pin, cell, pagePosition = page))
+        }
+        return RestorePlan(oldPageIds, folders, preserved, dockCells, folderMemberCells, widgetCells)
     }
 
-    /**
-     * Replaces the whole layout with the snapshot in one transaction: pages in
-     * display order, personal pins, dock, folders with membership, grid, and
-     * the seeding flag. Absent packages land in [KEY_RESTORED_PENDING] so
-     * [pruneUninstalled] keeps their pins until the packages arrive. Runs
-     * after the previewed explicit confirmation; any failure rolls back to the
-     * previous layout.
-     */
+    /** Replaces the personal layout while preserving compatible work-profile pins and widgets. The Room transaction plans the replacement before deletion; restored-package preferences are written after it commits. */
     internal suspend fun applyRestore(
         snapshot: LayoutSnapshotV1,
         isPackageInstalled: (String) -> Boolean,
     ): Unit = mutationMutex.withLock {
-        // The capacity may have moved since the preview; the apply is just as
-        // all-or-nothing about it.
-        requireDockFits(snapshot)
         val restoredPending = snapshot.packages()
             .filterNot(isPackageInstalled)
             .map { "$it:0" }
-            .toSet()
-        db.withTransaction {
-            val widgetCells = widgetRestoreCells(snapshot)
-            val oldPageIds = if (widgetCells.isNotEmpty()) db.workspacePageDao().getAll().map { it.id } else emptyList()
+            .toSet() + prefs.getStringSet(KEY_RESTORED_PENDING, null).orEmpty().filterNot { it.endsWith(":0") }
+        val preservedPending = db.withTransaction {
+            val plan = planRestore(snapshot, dao.getAll())
             val pageDao = db.workspacePageDao()
             dao.deleteAll()
             folderDao.deleteAll()
             pageDao.deleteAll()
             val pageIds = snapshot.pages.mapIndexed { index, rank ->
-                pageDao.insert(WorkspacePageEntity(id = oldPageIds.getOrNull(index) ?: 0, rank = rank))
+                pageDao.insert(WorkspacePageEntity(id = plan.oldPageIds.getOrNull(index) ?: 0, rank = rank))
             }
-            val folderIds = snapshot.folders.map { folder ->
+            val folderIds = plan.folders.map { folder ->
                 folderDao.insert(
                     FolderEntity(title = folder.title, cellIndex = folder.cell, pageId = pageIds[folder.pagePosition])
+                )
+            }
+            for (pin in plan.workPins) {
+                dao.insert(
+                    pin.item.copy(
+                        cellIndex = pin.cell,
+                        pageId = pin.pagePosition?.let { pageIds[it] },
+                        folderId = pin.folderIndex?.let { folderIds[it] },
+                    ),
                 )
             }
             snapshot.dock.forEachIndexed { order, dockPin ->
@@ -1039,7 +1119,7 @@ class WorkspaceRepository(
                         packageName = dockPin.packageName,
                         className = dockPin.className,
                         container = Container.DOCK.name,
-                        cellIndex = order,
+                        cellIndex = plan.dockCells[order],
                         userSerial = 0L,
                         shortcutId = dockPin.shortcutId,
                         customLabel = dockPin.customLabel,
@@ -1047,14 +1127,14 @@ class WorkspaceRepository(
                     )
                 )
             }
-            snapshot.pins.forEach { pin ->
+            snapshot.pins.forEachIndexed { index, pin ->
                 val inFolder = pin.folderIndex != null
                 dao.insert(
                     WorkspaceItemEntity(
                         packageName = pin.packageName,
                         className = pin.className,
                         container = Container.WORKSPACE.name,
-                        cellIndex = pin.cell,
+                        cellIndex = plan.folderMemberCells[index] ?: pin.cell,
                         userSerial = 0L,
                         folderId = pin.folderIndex?.let { folderIds[it] },
                         pageId = if (inFolder) null else pageIds[pin.pagePosition],
@@ -1064,12 +1144,13 @@ class WorkspaceRepository(
                     )
                 )
             }
-            for ((id, cell) in widgetCells) widgetDao.updateCell(id, cell)
+            for ((id, cell) in plan.widgetCells) widgetDao.updateCell(id, cell)
             gridDao.set(WorkspaceGridEntity(columnCount = snapshot.columns, rowCount = snapshot.rows))
+            plan.workPins.mapTo(mutableSetOf()) { "${it.item.packageName}:${it.item.userSerial}" }
         }
         prefs.edit {
             putBoolean(KEY_SEEDED, snapshot.seeded)
-            putStringSet(KEY_RESTORED_PENDING, restoredPending)
+            putStringSet(KEY_RESTORED_PENDING, restoredPending + preservedPending)
         }
         withContext(NonCancellable) { repairPageSelectionsLocked() }
     }

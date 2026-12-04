@@ -1086,6 +1086,7 @@ class HomeActivity : ComponentActivity() {
             // Resizing invalidates every coordinate a live drag aims at, and
             // moves anything a popup or draft is anchored to.
             workspace.cancelDrag()
+            dock.cancelDrag()
             folderDialog?.cancelMemberDrag()
             onRootDragCancelled()
             activePopup?.dismiss()

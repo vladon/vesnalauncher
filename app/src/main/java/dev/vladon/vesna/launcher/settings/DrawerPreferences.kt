@@ -43,9 +43,8 @@ internal class DrawerPreferences(context: Context) {
         set(value) = prefs.edit { putBoolean(EXTERNAL_SEARCH_ACTIONS, value) }
 
     /** Notification badge dots (#200); dots render only with the listener granted. */
-    var notificationDots: Boolean
+    val notificationDots: Boolean
         get() = prefs.getBoolean(NOTIFICATION_DOTS, false)
-        set(value) = prefs.edit { putBoolean(NOTIFICATION_DOTS, value) }
 
     var background: DrawerBackgroundMode
         get() {
@@ -66,8 +65,14 @@ internal class DrawerPreferences(context: Context) {
 
     var hiddenApps: Set<AppKey>
         get() = prefs.getStringSet(HIDDEN_APPS, null)?.mapNotNullTo(HashSet(), ::parseDrawerKey).orEmpty()
-        set(value) = prefs.edit {
-            putStringSet(HIDDEN_APPS, value.mapTo(HashSet(value.size), AppKey::drawerPreferenceKey))
+        set(value) {
+            require(value.all {
+                it.shortcutId == null && it.packageName.isNotEmpty() && it.className.isNotEmpty() &&
+                    '/' !in it.packageName && '/' !in it.className
+            }) { "Hidden apps must be ordinary activity keys with nonempty package and class names without '/'" }
+            prefs.edit {
+                putStringSet(HIDDEN_APPS, value.mapTo(HashSet(value.size), AppKey::drawerPreferenceKey))
+            }
         }
 
     companion object {
@@ -87,7 +92,7 @@ internal class DrawerPreferences(context: Context) {
 internal fun AppKey.drawerPreferenceKey(): String = "$userSerial/$packageName/$className"
 
 private fun parseDrawerKey(value: String): AppKey? {
-    val parts = value.split('/', limit = 3)
+    val parts = value.split('/')
     if (parts.size != 3 || parts[1].isEmpty() || parts[2].isEmpty()) return null
     val serial = parts[0].toLongOrNull() ?: return null
     return AppKey(parts[1], parts[2], serial)

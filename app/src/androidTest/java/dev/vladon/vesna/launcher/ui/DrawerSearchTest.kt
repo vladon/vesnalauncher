@@ -366,6 +366,7 @@ class DrawerSearchTest {
 
             search.setText("elderberry")
             search.onEditorAction(EditorInfo.IME_ACTION_DONE)
+            assertFalse("The soft keyboard Done action clears search focus", search.hasFocus())
             assertEquals(listOf(fixture[1].key), launched)
             search.requestFocus()
             typeKey(host, KeyEvent.KEYCODE_NUMPAD_ENTER)

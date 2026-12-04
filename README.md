@@ -600,6 +600,27 @@ material and local build outputs outside the repository.
 
 </details>
 
+## System Overview
+
+The `:app` Android module assembles the launcher application graph, persistent workspace, platform services, settings, and UI. [settings.gradle.kts:include] [app/src/main/java/dev/vladon/vesna/launcher/VesnaApplication.kt:LauncherGraph]
+
+## Subdirectories & System Boundaries
+
+- [app](./app/README.md): Android application module, its main implementation, and debug widget fixtures.
+
+## Global Invariants
+
+- The launcher shares one application graph among its workspace and platform dependencies. [app/src/main/java/dev/vladon/vesna/launcher/VesnaApplication.kt:LauncherGraph]
+- Workspace layout is persisted in Room; Android profile and shortcut identifiers distinguish launcher targets. [app/src/main/java/dev/vladon/vesna/launcher/data/LauncherDatabase.kt:LauncherDatabase] [app/src/main/java/dev/vladon/vesna/launcher/apps/AppKey.kt:AppKey]
+
+## Global Side Effects
+
+- The application opens local storage and registers platform package monitoring; launcher operations can start Android activities and manage widget and shortcut state. [app/src/main/java/dev/vladon/vesna/launcher/VesnaApplication.kt:LauncherGraph] [app/src/main/java/dev/vladon/vesna/launcher/VesnaApplication.kt:VesnaApplication.onCreate] [app/src/main/java/dev/vladon/vesna/launcher/platform/AppDiscovery.kt:AppLauncher.launch] [app/src/main/java/dev/vladon/vesna/launcher/workspace/WidgetHostManager.kt:WidgetHostManager]
+
+## System Verification
+
+- From the repository root, run `./gradlew :app:testDebugUnitTest`. Device-dependent Android behavior also requires instrumentation.
+
 ## Documentation
 
 - [Product overview](PRODUCT.md)

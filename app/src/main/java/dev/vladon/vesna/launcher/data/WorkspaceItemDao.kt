@@ -50,14 +50,18 @@ interface WorkspaceItemDao {
     )
     suspend fun updatePlacement(id: Long, container: String, cellIndex: Int, pageId: Long?)
 
-    /** Moves the entry into a folder; folder members carry no page (`pageId` cleared). */
+    /**
+     * Moves the entry into a folder; folder members carry no page (`pageId` cleared).
+     * Leaves the existing container unchanged, so a dock-origin member is still a folder
+     * member rather than a top-level dock pin.
+     */
     @Query("UPDATE workspace_items SET folderId = :folderId, pageId = NULL WHERE id = :id")
     suspend fun updateFolder(id: Long, folderId: Long)
 
     @Query("DELETE FROM workspace_items WHERE id = :id")
     suspend fun deleteById(id: Long)
 
-    /** Clears every pin; only the restore transaction may wipe the table. */
+    /** Clears every pin; restore must preserve or reject non-personal pins before calling this. */
     @Query("DELETE FROM workspace_items")
     suspend fun deleteAll()
 

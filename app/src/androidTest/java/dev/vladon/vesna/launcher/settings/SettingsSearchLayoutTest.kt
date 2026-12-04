@@ -24,13 +24,16 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.vladon.vesna.launcher.R
+import dev.vladon.vesna.launcher.data.LayoutSnapshotV1
 import dev.vladon.vesna.launcher.settings.HomeSearchBarPlacement
 import dev.vladon.vesna.launcher.settings.PageTransition
 import dev.vladon.vesna.launcher.settings.LabelFont
 import dev.vladon.vesna.launcher.workspace.GridCanvas
 import dev.vladon.vesna.launcher.workspace.LayoutRestoreAttempt
+import dev.vladon.vesna.launcher.workspace.LayoutRestorePreview
 import dev.vladon.vesna.launcher.workspace.GridResizeResult
 import kotlinx.coroutines.CompletableDeferred
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -279,6 +282,87 @@ homeButtonBinding = dev.vladon.vesna.launcher.settings.GestureAction.NONE,
             assertTrue("Opening the result should highlight the matching setting", until { isHighlighted() })
             scenario.recreate()
             assertTrue("Recreation should retain the highlighted setting", until { isHighlighted() })
+        }
+    }
+
+    @Test
+    fun gesturesSearchOpensThePageOnceWithoutAnIndividualSettingHighlight() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val automation = instrumentation.uiAutomation
+        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+            lateinit var title: String
+            lateinit var firstGesture: String
+            lateinit var highlight: String
+            scenario.onActivity { activity ->
+                title = activity.getString(R.string.settings_gestures)
+                firstGesture = activity.getString(R.string.settings_gesture_swipe_up)
+                highlight = activity.getString(R.string.settings_search_match)
+            }
+            fun find(predicate: (AccessibilityNodeInfo) -> Boolean) =
+                automation.rootInActiveWindow?.findVisible(predicate)
+            fun results(): Set<AccessibilityNodeInfo> {
+                val matches = linkedSetOf<AccessibilityNodeInfo>()
+                fun visit(node: AccessibilityNodeInfo) {
+                    if (node.isVisibleToUser && !node.isEditable &&
+                        node.text?.lineSequence()?.any { it == title } == true
+                    ) {
+                        generateSequence(node) { it.parent }.firstOrNull { it.isClickable }?.let { matches.add(it) }
+                    }
+                    for (index in 0 until node.childCount) node.getChild(index)?.let { visit(it) }
+                }
+                automation.rootInActiveWindow?.let { visit(it) }
+                return matches
+            }
+            assertTrue(until { find { it.isEditable } != null })
+            assertTrue(find { it.isEditable }!!.setQuery(title))
+            assertTrue(until { results().isNotEmpty() })
+            assertEquals("The Gestures page should appear once", 1, results().size)
+            val row = results().single()
+            assertTrue(row.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            assertTrue("The Gestures page should open", until {
+                find { it.text?.toString() == firstGesture } != null
+            })
+            assertTrue("A page result has no individual setting to highlight",
+                find { it.text?.toString() == highlight } == null)
+        }
+    }
+
+    @Test
+    fun restorePreviewDisclosesPreservedWorkPinsAndWidgetsBeforeConfirmation() {
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val confirmations = AtomicInteger()
+        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+            lateinit var replacement: String
+            lateinit var disclosure: String
+            lateinit var confirm: String
+            scenario.onActivity { activity ->
+                replacement = activity.getString(R.string.layout_restore_replaces, 3)
+                disclosure = activity.getString(R.string.layout_restore_excludes)
+                confirm = activity.getString(R.string.layout_restore_confirm)
+                val snapshot = LayoutSnapshotV1(4, 5, true, listOf(0), emptyList(), emptyList(), emptyList())
+                val preview = LayoutRestorePreview(snapshot, 1, 0, 0, 0, emptyList(), emptyList(), 3)
+                activity.setContent {
+                    VesnaTheme(dark = false) {
+                        RestorePreviewDialog(
+                            preview = preview,
+                            onDismiss = {},
+                            onConfirm = { confirmations.incrementAndGet() },
+                        )
+                    }
+                }
+            }
+            fun find(predicate: (AccessibilityNodeInfo) -> Boolean) =
+                automation.rootInActiveWindow?.findVisible(predicate)
+            assertTrue("The replacement count should be shown", until {
+                find { it.text?.toString() == replacement } != null
+            })
+            assertTrue("The disclosure should be reachable before restoring",
+                reveal(automation) { find { it.text?.toString() == disclosure } } != null)
+            assertEquals(0, confirmations.get())
+            val label = find { it.text?.toString() == confirm }!!
+            val button = generateSequence(label) { it.parent }.first { it.isClickable }
+            assertTrue(button.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            assertTrue(until { confirmations.get() == 1 })
         }
     }
 

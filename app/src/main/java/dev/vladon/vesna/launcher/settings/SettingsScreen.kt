@@ -613,7 +613,6 @@ private fun SettingsDirectory(
                     SearchEntry(SettingsPage.APPEARANCE, R.string.settings_icon_shape, R.string.settings_icon_shape_detail),
                     SearchEntry(SettingsPage.APPEARANCE, R.string.settings_icon_pack, R.string.settings_icon_pack_detail),
                     SearchEntry(SettingsPage.APPEARANCE, R.string.settings_palette, R.string.settings_palette_detail),
-                    SearchEntry(SettingsPage.GESTURES, R.string.settings_gestures, R.string.settings_gestures_detail),
                     SearchEntry(SettingsPage.APPEARANCE, R.string.settings_show_app_names, R.string.settings_show_app_names_detail),
                 )
                 for (entry in entries) {
@@ -1186,45 +1185,13 @@ private fun LayoutBackupSettings(
     }
 
     pendingRestore?.let { attempt ->
-        val preview = attempt.preview
-        AlertDialog(
-            onDismissRequest = { pendingRestore = null },
-            title = { Text(stringResource(R.string.layout_restore_title)) },
-            text = {
-                Column {
-                    Text(stringResource(R.string.layout_restore_summary, preview.pageCount, preview.workspacePinCount, preview.dockPinCount, preview.folderCount))
-                    if (preview.folderTitles.isNotEmpty()) {
-                        Text(
-                            stringResource(R.string.layout_restore_folders, preview.folderTitles.joinToString(", ")),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    if (preview.unavailablePackages.isNotEmpty()) {
-                        Text(
-                            stringResource(R.string.layout_restore_unavailable, preview.unavailablePackages.joinToString(", ")),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    Text(
-                        stringResource(R.string.layout_restore_replaces, preview.replacedPinCount),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val target = attempt
-                    pendingRestore = null
-                    scope.launch {
-                        if (!onConfirmRestore(target.preview)) {
-                            showRestoreFailed = true
-                        }
-                    }
-                }) { Text(stringResource(R.string.layout_restore_confirm)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingRestore = null }) {
-                    Text(stringResource(R.string.settings_workspace_grid_cancel))
+        RestorePreviewDialog(
+            preview = attempt.preview,
+            onDismiss = { pendingRestore = null },
+            onConfirm = {
+                pendingRestore = null
+                scope.launch {
+                    if (!onConfirmRestore(attempt.preview)) showRestoreFailed = true
                 }
             },
         )
@@ -1275,6 +1242,46 @@ private fun LayoutBackupSettings(
             },
         )
     }
+}
+
+@Composable
+internal fun RestorePreviewDialog(
+    preview: LayoutRestorePreview,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.layout_restore_title)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.layout_restore_summary, preview.pageCount, preview.workspacePinCount, preview.dockPinCount, preview.folderCount))
+                Text(
+                    stringResource(R.string.layout_restore_replaces, preview.replacedPinCount),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text(stringResource(R.string.layout_restore_excludes), style = MaterialTheme.typography.bodySmall)
+                if (preview.folderTitles.isNotEmpty()) {
+                    Text(
+                        stringResource(R.string.layout_restore_folders, preview.folderTitles.joinToString(", ")),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                if (preview.unavailablePackages.isNotEmpty()) {
+                    Text(
+                        stringResource(R.string.layout_restore_unavailable, preview.unavailablePackages.joinToString(", ")),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) { Text(stringResource(R.string.layout_restore_confirm)) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.settings_workspace_grid_cancel)) }
+        },
+    )
 }
 
 /** A discrete size choice over the offered percentage steps; the artwork alone changes. */

@@ -20,7 +20,8 @@ import java.util.Locale
  * declaration in the manifest; the app deliberately does not request
  * [android.Manifest.permission.QUERY_ALL_PACKAGES].
  *
- * Implementations must be callable from any thread.
+ * Implementations must be callable from any thread. Callers must run [discover] off
+ * the main thread because it may read icon-pack assets and decode artwork.
  */
 interface AppDiscovery {
     /**
@@ -48,6 +49,7 @@ internal class LauncherAppsAppDiscovery(
     }
 
     override fun discover(decodeIconsFor: Set<AppKey>?): List<LauncherApp> {
+        iconPacks.refreshSelectedPack()
         val result = ArrayList<LauncherApp>()
         val packageManager = appContext.packageManager
         val densityDpi = appContext.resources.displayMetrics.densityDpi

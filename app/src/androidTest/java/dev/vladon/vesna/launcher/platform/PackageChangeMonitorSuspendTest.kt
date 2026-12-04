@@ -4,6 +4,7 @@ import android.os.Process
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
@@ -41,6 +42,18 @@ class PackageChangeMonitorSuspendTest {
             )
         } finally {
             monitor.stop()
+        }
+    }
+
+    @Test
+    fun eventsEmittedWithoutCollectorsAreNotReplayed() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val monitor = PackageChangeMonitor(context)
+        monitor.callback.onPackageAdded("before-subscription", Process.myUserHandle())
+        val event = async(start = CoroutineStart.UNDISPATCHED) { monitor.events.first() }
+        monitor.callback.onPackageAdded("after-subscription", Process.myUserHandle())
+        withTimeout(5_000) {
+            assertEquals("after-subscription", (event.await() as PackageEvent.Added).packageName)
         }
     }
 }

@@ -266,14 +266,15 @@ class WidgetHostManager(
 
     internal suspend fun complete(token: String): Boolean = mutex.withLock {
         val current = pending()?.takeIf { it.token == token && it.phase == WidgetPlacementPhase.READY } ?: return@withLock false
-        val repo = repository ?: return@withLock false
         if (widgetDao.all().any { it.appWidgetId == current.appWidgetId && it.ownerToken == token }) {
+            if (repository == null) return@withLock false
             state.edit().remove(PENDING).commit()
             return@withLock true
         }
         val replacement = current.replacement
-        if (replacement != null && !protectUnverified(replacement)) return@withLock false
-        val committed = repo.commitWidget(current.row(), replacement, current.grid)
+        val repo = repository
+        val committed = repo != null && (replacement == null || protectUnverified(replacement)) &&
+            repo.commitWidget(current.row(), replacement, current.grid)
         if (committed) {
             state.edit().remove(PENDING).commit()
         } else {
