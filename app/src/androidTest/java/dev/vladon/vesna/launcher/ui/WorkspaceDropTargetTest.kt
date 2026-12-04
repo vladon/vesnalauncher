@@ -1,20 +1,38 @@
 package dev.vladon.vesna.launcher.ui
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Rect
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.room.withTransaction
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.vladon.vesna.launcher.R
+import dev.vladon.vesna.launcher.VesnaApplication
 import dev.vladon.vesna.launcher.apps.AppKey
 import dev.vladon.vesna.launcher.apps.LauncherApp
 import dev.vladon.vesna.launcher.data.WidgetEntity
+import dev.vladon.vesna.launcher.data.WorkspaceItemEntity
+import dev.vladon.vesna.launcher.data.WorkspacePageEntity
+import dev.vladon.vesna.launcher.settings.DockPreferences
+import dev.vladon.vesna.launcher.settings.HomeSearchBarPlacement
+import dev.vladon.vesna.launcher.settings.WorkspacePreferences
 import dev.vladon.vesna.launcher.workspace.CellContent
+import dev.vladon.vesna.launcher.workspace.Container
+import dev.vladon.vesna.launcher.workspace.DockPin
 import dev.vladon.vesna.launcher.workspace.Folder
 import dev.vladon.vesna.launcher.workspace.GridCanvas
+import dev.vladon.vesna.launcher.workspace.LauncherUiState
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -64,66 +82,389 @@ class WorkspaceDropTargetTest {
     }
 
     @Test
-    fun drawerDragDistinguishesProfilesAndCancelsWhenItsSourceDisappears() {
+    fun drawerDragDistinguishesProfilesAndCancelsWhenItsSourceDisappears() = runBlocking<Unit> {
         val personal = LauncherApp(AppKey("qa.dual", "Main"), "Tile")
         val work = personal.copy(key = personal.key.copy(userSerial = 10))
-        ActivityScenario.launch(HomeActivity::class.java).use { scenario ->
-            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
-            scenario.onActivity { activity ->
-                val root = activity.findViewById<LauncherDragLayer>(R.id.launcher_root)
-                val drawer = activity.findViewById<DrawerView>(R.id.drawer)
-                val workspace = activity.findViewById<WorkspaceView>(R.id.workspace)
-                activity.updateAppCatalogue(listOf(personal, work))
-                workspace.bind(
-                    GridCanvas.DEFAULT,
-                    mapOf(0 to CellContent.App(personal), 1 to CellContent.App(work)),
-                )
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val controller = VesnaApplication.graph(context).controller
+        val originalPage = withTimeout(10_000) { controller.state.first { it.pageIds.isNotEmpty() }.activePageId }
+        val prefs = context.getSharedPreferences("vesna_launcher", Context.MODE_PRIVATE)
+        val oldHint = prefs.all["gesture_hint_shown"] as? Boolean
+        try {
+            ActivityScenario.launch(HomeActivity::class.java).use { scenario ->
+                instrumentation.waitForIdleSync()
+                scenario.onActivity { activity ->
+                    val root = activity.findViewById<LauncherDragLayer>(R.id.launcher_root)
+                    val drawer = activity.findViewById<DrawerView>(R.id.drawer)
+                    val workspace = activity.findViewById<WorkspaceView>(R.id.workspace)
+                    activity.updateAppCatalogue(listOf(personal, work))
+                    workspace.bind(
+                        GridCanvas.DEFAULT,
+                        mapOf(0 to CellContent.App(personal), 1 to CellContent.App(work)),
+                    )
+                    workspace.reservedCellsMask = 0
+                    workspace.measure(
+                        View.MeasureSpec.makeMeasureSpec(workspace.width, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(workspace.height, View.MeasureSpec.EXACTLY),
+                    )
+                    workspace.layout(workspace.left, workspace.top, workspace.right, workspace.bottom)
+                    val target = requireNotNull(workspace.findChildForCell(0))
+                    val other = requireNotNull(workspace.findChildForCell(1))
+                    target.visibility = View.INVISIBLE
+                    other.visibility = View.INVISIBLE
+                    val y = (target.top + target.bottom) / 2
+                    val x = (target.left + target.right) / 2
+                    val otherX = (other.left + other.right) / 2
+                    assertEquals(0, workspace.cellAtLocal(x.toFloat(), y.toFloat()))
+                    assertEquals(1, workspace.cellAtLocal(otherX.toFloat(), y.toFloat()))
+                    val before = workspace.pixels(x, otherX, y)
+                    val down = SystemClock.uptimeMillis()
+                    val workspaceBounds = root.boundsOf(workspace)
+
+                    fun send(action: Int, localX: Int) {
+                        val event = MotionEvent.obtain(
+                            down, SystemClock.uptimeMillis(), action,
+                            (workspaceBounds.left + localX).toFloat(), (workspaceBounds.top + y).toFloat(), 0,
+                        )
+                        try {
+                            if (action == MotionEvent.ACTION_CANCEL) root.dispatchTouchEvent(event) else root.onTouchEvent(event)
+                        } finally {
+                            event.recycle()
+                        }
+                    }
+
+                    requireNotNull(drawer.onItemDragStarted)(personal, drawer)
+                    try {
+                        send(MotionEvent.ACTION_MOVE, x)
+                        assertEquals("The app already pinned here must not show a drop preview", before, workspace.pixels(x, otherX, y))
+                        send(MotionEvent.ACTION_MOVE, otherX)
+                        val after = workspace.pixels(x, otherX, y)
+                        assertEquals(before.first, after.first)
+                        assertNotEquals("A copy in the other profile is a valid drop target", before.second, after.second)
+
+                        activity.updateAppCatalogue(listOf(personal.copy(label = "Renamed"), work))
+                        assertEquals("A catalogue refresh that retains the app keeps the preview", after, workspace.pixels(x, otherX, y))
+                        activity.updateAppCatalogue(listOf(work))
+                        assertEquals("The other profile cannot keep a disappearing app's drag alive", before, workspace.pixels(x, otherX, y))
+                        activity.updateAppCatalogue(listOf(personal, work))
+                        send(MotionEvent.ACTION_MOVE, otherX)
+                        assertEquals("Returning to the catalogue does not revive the cancelled gesture", before, workspace.pixels(x, otherX, y))
+                    } finally {
+                        send(MotionEvent.ACTION_CANCEL, x)
+                    }
+                }
+            }
+        } finally {
+            try {
+                controller.selectWorkspacePage(originalPage)
+                withTimeout(10_000) {
+                    controller.state.first { it.activePageId == originalPage }
+                }
+            } finally {
+                val editor = prefs.edit()
+                if (oldHint == null) editor.remove("gesture_hint_shown")
+                else editor.putBoolean("gesture_hint_shown", oldHint)
+                check(editor.commit())
+            }
+        }
+    }
+
+    @Test
+    fun dragPreviewsFollowNestedDockAcrossPlacementsInsetsAndDirections(): Unit = withDragFixture { fixture ->
+        fixture.scenario.onActivity { activity ->
+            val root = activity.findViewById<LauncherDragLayer>(R.id.launcher_root)
+            val workspace = activity.findViewById<WorkspaceView>(R.id.workspace)
+            val dock = activity.findViewById<DockView>(R.id.dock)
+            val drawer = activity.findViewById<DrawerView>(R.id.drawer)
+            val preferences = WorkspacePreferences(activity)
+            val previousInsets = requireNotNull(ViewCompat.getRootWindowInsets(root))
+            val density = root.resources.displayMetrics.density
+            val navigation = (32 * density).toInt()
+            val insets = WindowInsetsCompat.Builder()
+                .setInsets(WindowInsetsCompat.Type.navigationBars(), Insets.of(
+                    (24 * density).toInt(), 0, (37 * density).toInt(), navigation,
+                ))
+                .setVisible(WindowInsetsCompat.Type.navigationBars(), true)
+                .build()
+
+            fun relayout() {
+                repeat(3) {
+                    root.forceLayout()
+                    root.measure(
+                        View.MeasureSpec.makeMeasureSpec(root.width, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(root.height, View.MeasureSpec.EXACTLY),
+                    )
+                    root.layout(root.left, root.top, root.right, root.bottom)
+                }
+                // Dock-area layout can update workspace padding after its previous measurement.
+                workspace.forceLayout()
                 workspace.measure(
                     View.MeasureSpec.makeMeasureSpec(workspace.width, View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(workspace.height, View.MeasureSpec.EXACTLY),
                 )
                 workspace.layout(workspace.left, workspace.top, workspace.right, workspace.bottom)
-                val target = requireNotNull(workspace.findChildForCell(0))
-                val other = requireNotNull(workspace.findChildForCell(1))
-                val y = (target.top + target.bottom) / 2
-                val x = target.left + target.width / 8
-                val otherX = other.left + other.width / 8
-                val before = workspace.pixels(x, otherX, y)
-                val down = SystemClock.uptimeMillis()
+            }
 
-                fun send(action: Int, localX: Int) {
-                    val event = MotionEvent.obtain(
-                        down, SystemClock.uptimeMillis(), action,
-                        (workspace.left + localX).toFloat(), (workspace.top + y).toFloat(), 0,
-                    )
-                    try {
-                        if (action == MotionEvent.ACTION_CANCEL) root.dispatchTouchEvent(event) else root.onTouchEvent(event)
-                    } finally {
-                        event.recycle()
+            fun sendRoot(action: Int, x: Int, y: Int) {
+                val now = SystemClock.uptimeMillis()
+                val event = MotionEvent.obtain(now, now, action, x.toFloat(), y.toFloat(), 0)
+                try {
+                    if (action == MotionEvent.ACTION_CANCEL) root.dispatchTouchEvent(event)
+                    else root.onTouchEvent(event)
+                } finally {
+                    event.recycle()
+                }
+            }
+
+            activity.updateSystemBarInsets(insets)
+            try {
+                for (direction in listOf(View.LAYOUT_DIRECTION_LTR, View.LAYOUT_DIRECTION_RTL)) {
+                    workspace.layoutDirection = direction
+                    dock.layoutDirection = direction
+                    for (placement in HomeSearchBarPlacement.entries) {
+                        preferences.searchBarPlacement = placement
+                        relayout()
+                        val label = "$placement direction=$direction"
+                        val workspaceBounds = root.boundsOf(workspace)
+                        val dockBounds = root.boundsOf(dock)
+                        val (workspaceX, workspaceY) = workspace.cellPoint(fixture.grid, 1)
+                        val workspaceRootX = workspaceBounds.left + workspaceX
+                        val workspaceRootY = workspaceBounds.top + workspaceY
+                        assertTrue("Workspace must be above the dock: $label", workspaceRootY < dockBounds.top)
+                        val contentWidth = dock.width - dock.paddingLeft - dock.paddingRight
+                        val fromStart = contentWidth * 3 / (2 * dock.capacity)
+                        val dockX = if (direction == View.LAYOUT_DIRECTION_RTL) {
+                            dock.width - dock.paddingRight - fromStart
+                        } else {
+                            dock.paddingLeft + fromStart
+                        }
+                        val dockY = (dock.paddingTop + dock.height - dock.paddingBottom) / 2
+                        assertEquals("The empty second dock slot: $label", 1, dock.slotAtLocalX(dockX.toFloat()))
+                        val dockRootX = dockBounds.left + dockX
+                        val dockRootY = dockBounds.top + dockY
+                        val beforeWorkspace = workspace.pixel(workspaceX, workspaceY)
+                        val beforeDock = dock.pixel(dockX, dockY)
+                        val source = requireNotNull(workspace.findChildForCell(0))
+
+                        requireNotNull(workspace.onDragStarted)(0, fixture.app, source)
+                        try {
+                            requireNotNull(workspace.onDragProgress)(
+                                (dockRootX - workspaceBounds.left).toFloat(),
+                                (dockRootY - workspaceBounds.top).toFloat(),
+                            )
+                            assertNotEquals("Workspace-to-dock preview: $label", beforeDock, dock.pixel(dockX, dockY))
+                            assertEquals(beforeWorkspace, workspace.pixel(workspaceX, workspaceY))
+
+                            requireNotNull(workspace.onDragProgress)(workspaceX.toFloat(), workspaceY.toFloat())
+                            assertEquals(beforeDock, dock.pixel(dockX, dockY))
+                            assertNotEquals("Workspace preview: $label", beforeWorkspace, workspace.pixel(workspaceX, workspaceY))
+
+                            requireNotNull(workspace.onDragProgress)(
+                                (dockRootX - workspaceBounds.left).toFloat(),
+                                (dockBounds.bottom - navigation / 2f - workspaceBounds.top),
+                            )
+                            assertEquals("Navigation inset is not a dock target: $label", beforeDock, dock.pixel(dockX, dockY))
+                            assertEquals(beforeWorkspace, workspace.pixel(workspaceX, workspaceY))
+                            requireNotNull(workspace.onDragProgress)(
+                                (dockBounds.left - 1 - workspaceBounds.left).toFloat(),
+                                (dockRootY - workspaceBounds.top).toFloat(),
+                            )
+                            assertEquals("Outside the side inset is not a dock target: $label", beforeDock, dock.pixel(dockX, dockY))
+                        } finally {
+                            requireNotNull(workspace.onDragReleased)(0f, 0f, true, true, fixture.app, source)
+                        }
+
+                        val dockAnchor = dock.getChildAt(0)
+                        requireNotNull(dock.onDragStarted)(DockPin(fixture.dockPinId, fixture.app), dockAnchor)
+                        try {
+                            requireNotNull(dock.onDragProgress)(
+                                (workspaceRootX - dockBounds.left).toFloat(),
+                                (workspaceRootY - dockBounds.top).toFloat(),
+                            )
+                            assertNotEquals("Dock-to-workspace preview: $label", beforeWorkspace, workspace.pixel(workspaceX, workspaceY))
+                        } finally {
+                            requireNotNull(dock.onDragReleased)(0f, 0f, true, true, fixture.app, dockAnchor)
+                        }
+
+                        requireNotNull(drawer.onItemDragStarted)(fixture.app, drawer)
+                        try {
+                            sendRoot(MotionEvent.ACTION_MOVE, workspaceRootX, workspaceRootY)
+                            assertNotEquals("Drawer-to-workspace preview: $label", beforeWorkspace, workspace.pixel(workspaceX, workspaceY))
+                            sendRoot(MotionEvent.ACTION_MOVE, dockRootX, dockRootY)
+                            assertEquals(beforeWorkspace, workspace.pixel(workspaceX, workspaceY))
+                            assertNotEquals("Drawer-to-dock preview: $label", beforeDock, dock.pixel(dockX, dockY))
+                        } finally {
+                            sendRoot(MotionEvent.ACTION_CANCEL, dockRootX, dockRootY)
+                        }
                     }
                 }
 
-                requireNotNull(drawer.onItemDragStarted)(personal, drawer)
+                preferences.searchBarPlacement = HomeSearchBarPlacement.OFF
+                relayout()
+                val visibleDockTop = root.boundsOf(dock).top
+                dock.visibility = View.GONE
+                relayout()
+                assertEquals(0, activity.findViewById<View>(R.id.home_dock_area).height)
+                assertEquals(activity.findViewById<View>(R.id.home_controls).layoutParams.height, workspace.paddingBottom)
+                val bounds = root.boundsOf(workspace)
+                val lastCell = fixture.grid.capacity - 1
+                val (sampleX, sampleY) = workspace.cellPoint(fixture.grid, lastCell)
+                val (x, y) = workspace.cellPoint(fixture.grid, lastCell, nearBottom = true)
+                assertTrue("The hidden dock must release workspace below its former top", bounds.top + y >= visibleDockTop)
+                val before = workspace.pixel(sampleX, sampleY)
+                val source = requireNotNull(workspace.findChildForCell(0))
+                requireNotNull(workspace.onDragStarted)(0, fixture.app, source)
                 try {
-                    send(MotionEvent.ACTION_MOVE, x)
-                    assertEquals("The app already pinned here must not show a drop preview", before, workspace.pixels(x, otherX, y))
-                    send(MotionEvent.ACTION_MOVE, otherX)
-                    val after = workspace.pixels(x, otherX, y)
-                    assertEquals(before.first, after.first)
-                    assertNotEquals("A copy in the other profile is a valid drop target", before.second, after.second)
-
-                    activity.updateAppCatalogue(listOf(personal.copy(label = "Renamed"), work))
-                    assertEquals("A catalogue refresh that retains the app keeps the preview", after, workspace.pixels(x, otherX, y))
-                    activity.updateAppCatalogue(listOf(work))
-                    assertEquals("The other profile cannot keep a disappearing app's drag alive", before, workspace.pixels(x, otherX, y))
-                    activity.updateAppCatalogue(listOf(personal, work))
-                    send(MotionEvent.ACTION_MOVE, otherX)
-                    assertEquals("Returning to the catalogue does not revive the cancelled gesture", before, workspace.pixels(x, otherX, y))
+                    requireNotNull(workspace.onDragProgress)(x.toFloat(), y.toFloat())
+                    assertNotEquals("A hidden dock cannot swallow workspace drops", before, workspace.pixel(sampleX, sampleY))
                 } finally {
-                    send(MotionEvent.ACTION_CANCEL, x)
+                    requireNotNull(workspace.onDragReleased)(0f, 0f, true, true, fixture.app, source)
+                }
+            } finally {
+                dock.visibility = View.VISIBLE
+                activity.updateSystemBarInsets(previousInsets)
+            }
+        }
+    }
+
+    @Test
+    fun secondDockPageHighlightsItsLocalSlotRatherThanTheGlobalColumn(): Unit =
+        withDragFixture(secondDockPage = true) { fixture ->
+            fixture.scenario.onActivity { activity ->
+                val root = activity.findViewById<LauncherDragLayer>(R.id.launcher_root)
+                val workspace = activity.findViewById<WorkspaceView>(R.id.workspace)
+                val dock = activity.findViewById<DockView>(R.id.dock)
+                dock.showPage(1)
+                assertEquals(1, dock.currentPage)
+                dock.getChildAt(0).visibility = View.INVISIBLE
+                val width = dock.width - dock.paddingLeft - dock.paddingRight
+                val startDistance = width / (2 * dock.capacity)
+                val endDistance = width * (2 * dock.capacity - 1) / (2 * dock.capacity)
+                val rtl = dock.layoutDirection == View.LAYOUT_DIRECTION_RTL
+                val startX = if (rtl) dock.width - dock.paddingRight - startDistance else dock.paddingLeft + startDistance
+                val endX = if (rtl) dock.width - dock.paddingRight - endDistance else dock.paddingLeft + endDistance
+                val y = (dock.paddingTop + dock.height - dock.paddingBottom) / 2
+                assertEquals(0, dock.slotAtLocalX(startX.toFloat()))
+                assertEquals(dock.capacity - 1, dock.slotAtLocalX(endX.toFloat()))
+                val beforeStart = dock.pixel(startX, y)
+                val beforeEnd = dock.pixel(endX, y)
+                val workspaceBounds = root.boundsOf(workspace)
+                val dockBounds = root.boundsOf(dock)
+                val source = requireNotNull(workspace.findChildForCell(0))
+                requireNotNull(workspace.onDragStarted)(0, fixture.app, source)
+                try {
+                    requireNotNull(workspace.onDragProgress)(
+                        (dockBounds.left + startX - workspaceBounds.left).toFloat(),
+                        (dockBounds.top + y - workspaceBounds.top).toFloat(),
+                    )
+                    assertNotEquals("The first slot on page two must be highlighted", beforeStart, dock.pixel(startX, y))
+                    assertEquals("The last slot must not be highlighted", beforeEnd, dock.pixel(endX, y))
+                } finally {
+                    requireNotNull(workspace.onDragReleased)(0f, 0f, true, true, fixture.app, source)
                 }
             }
         }
+
+    @Test
+    fun workspaceAndDockDropsCommitToThePreviewedTargets(): Unit = withDragFixture { fixture ->
+        val graph = VesnaApplication.graph(InstrumentationRegistry.getInstrumentation().targetContext)
+        val controller = graph.controller
+        fixture.scenario.onActivity { activity ->
+            val root = activity.findViewById<LauncherDragLayer>(R.id.launcher_root)
+            val workspace = activity.findViewById<WorkspaceView>(R.id.workspace)
+            val dock = activity.findViewById<DockView>(R.id.dock)
+            WorkspacePreferences(activity).searchBarPlacement = HomeSearchBarPlacement.ABOVE_DOCK
+            workspace.layoutDirection = View.LAYOUT_DIRECTION_RTL
+            dock.layoutDirection = View.LAYOUT_DIRECTION_RTL
+            val density = root.resources.displayMetrics.density
+            activity.updateSystemBarInsets(WindowInsetsCompat.Builder()
+                .setInsets(WindowInsetsCompat.Type.navigationBars(), Insets.of(
+                    (24 * density).toInt(), 0, (37 * density).toInt(), (32 * density).toInt(),
+                ))
+                .setVisible(WindowInsetsCompat.Type.navigationBars(), true)
+                .build())
+            repeat(3) {
+                root.forceLayout()
+                root.measure(
+                    View.MeasureSpec.makeMeasureSpec(root.width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(root.height, View.MeasureSpec.EXACTLY),
+                )
+                root.layout(root.left, root.top, root.right, root.bottom)
+            }
+
+            val workspaceBounds = root.boundsOf(workspace)
+            val dockBounds = root.boundsOf(dock)
+            val contentWidth = dock.width - dock.paddingLeft - dock.paddingRight
+            val dockX = dock.width - dock.paddingRight - contentWidth * 3 / (2 * dock.capacity)
+            val dockY = (dock.paddingTop + dock.height - dock.paddingBottom) / 2
+            assertEquals(1, dock.slotAtLocalX(dockX.toFloat()))
+            val x = (dockBounds.left + dockX - workspaceBounds.left).toFloat()
+            val y = (dockBounds.top + dockY - workspaceBounds.top).toFloat()
+            val source = requireNotNull(workspace.findChildForCell(0))
+            val before = dock.pixel(dockX, dockY)
+            requireNotNull(workspace.onDragStarted)(0, fixture.app, source)
+            var released = false
+            try {
+                requireNotNull(workspace.onDragProgress)(x, y)
+                assertNotEquals(before, dock.pixel(dockX, dockY))
+                released = true
+                requireNotNull(workspace.onDragReleased)(x, y, true, false, fixture.app, source)
+            } finally {
+                if (!released) requireNotNull(workspace.onDragReleased)(0f, 0f, true, true, fixture.app, source)
+            }
+        }
+        withTimeout(10_000) {
+            controller.state.first { state ->
+                state.activePageId == fixture.pageId &&
+                    state.workspaceCells[0] == null &&
+                    state.dock.pins.map { it.id } == listOf(fixture.dockPinId, fixture.workspacePinId)
+            }
+        }
+        val inDock = graph.database.workspaceItemDao().getAll().single { it.id == fixture.workspacePinId }
+        assertEquals(Container.DOCK.name, inDock.container)
+        assertEquals(1, inDock.cellIndex)
+        assertNull(inDock.pageId)
+
+        awaitHome(fixture.scenario, "The moved workspace pin must appear in the dock") { activity ->
+            val workspace = activity.findViewById<WorkspaceView>(R.id.workspace)
+            val dock = activity.findViewById<DockView>(R.id.dock)
+            activity.renderedPageId() == fixture.pageId && workspace.contentAt(0) == null && dock.childCount == 2
+        }
+        val dockPin = controller.state.value.dock.pins.single { it.id == fixture.workspacePinId }
+        fixture.scenario.onActivity { activity ->
+            val root = activity.findViewById<LauncherDragLayer>(R.id.launcher_root)
+            val workspace = activity.findViewById<WorkspaceView>(R.id.workspace)
+            val dock = activity.findViewById<DockView>(R.id.dock)
+            val workspaceBounds = root.boundsOf(workspace)
+            val dockBounds = root.boundsOf(dock)
+            val (workspaceX, workspaceY) = workspace.cellPoint(fixture.grid, 0)
+            val x = (workspaceBounds.left + workspaceX - dockBounds.left).toFloat()
+            val y = (workspaceBounds.top + workspaceY - dockBounds.top).toFloat()
+            val source = requireNotNull(dock.childAtPin(1))
+            val before = workspace.pixel(workspaceX, workspaceY)
+            requireNotNull(dock.onDragStarted)(dockPin, source)
+            var released = false
+            try {
+                requireNotNull(dock.onDragProgress)(x, y)
+                assertNotEquals(before, workspace.pixel(workspaceX, workspaceY))
+                released = true
+                requireNotNull(dock.onDragReleased)(x, y, true, false, dockPin.app, source)
+            } finally {
+                if (!released) requireNotNull(dock.onDragReleased)(0f, 0f, true, true, dockPin.app, source)
+            }
+        }
+        withTimeout(10_000) {
+            controller.state.first { state ->
+                state.activePageId == fixture.pageId &&
+                    (state.workspaceCells[0] as? CellContent.App)?.app?.key == fixture.app.key &&
+                    state.dock.pins.map { it.id } == listOf(fixture.dockPinId)
+            }
+        }
+        val backOnWorkspace = graph.database.workspaceItemDao().getAll().single { it.id == fixture.workspacePinId }
+        assertEquals(Container.WORKSPACE.name, backOnWorkspace.container)
+        assertEquals(fixture.pageId, backOnWorkspace.pageId)
+        assertEquals(0, backOnWorkspace.cellIndex)
     }
 
     @Test
@@ -395,6 +736,141 @@ class WorkspaceDropTargetTest {
         }
     }
 
+    private data class DragFixture(
+        val scenario: ActivityScenario<HomeActivity>,
+        val app: LauncherApp,
+        val pageId: Long,
+        val workspacePinId: Long,
+        val dockPinId: Long,
+        val grid: GridCanvas,
+    )
+
+    private fun withDragFixture(secondDockPage: Boolean = false, exercise: suspend (DragFixture) -> Unit) = runBlocking<Unit> {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val graph = VesnaApplication.graph(context)
+        val controller = graph.controller
+        val db = graph.database
+        val items = db.workspaceItemDao()
+        val pages = db.workspacePageDao()
+        val initial = withTimeout(10_000) {
+            controller.state.first { it.pageIds.isNotEmpty() && it.apps.any { app -> app.key.shortcutId == null } }
+        }
+        val app = initial.apps.first { it.key.shortcutId == null }
+        val dockCount = if (secondDockPage) DockPreferences(context).capacity + 1 else 1
+        val prefs = context.getSharedPreferences("vesna_launcher", Context.MODE_PRIVATE)
+        val oldLock = prefs.all[WorkspacePreferences.LAYOUT_LOCKED] as? Boolean
+        val oldPlacement = prefs.all[WorkspacePreferences.SEARCH_BAR_PLACEMENT] as? String
+        val oldDockVisible = prefs.all["dock_visible"] as? Boolean
+        val oldHint = prefs.all["gesture_hint_shown"] as? Boolean
+        val (pageId, pinIds, savedDock) = db.withTransaction {
+            val pageId = pages.insert(WorkspacePageEntity(rank = pages.getAll().last().rank + 1))
+            val savedDock = items.getAll().filter { it.container == Container.DOCK.name && it.folderId == null }
+            savedDock.forEachIndexed { index, item ->
+                items.updatePlacement(item.id, Container.WORKSPACE.name, initial.grid.capacity + index, pageId)
+            }
+            fun pin(container: Container, cell: Int, page: Long?) = WorkspaceItemEntity(
+                packageName = app.key.packageName,
+                className = app.key.className,
+                userSerial = app.key.userSerial,
+                shortcutId = app.key.shortcutId,
+                container = container.name,
+                cellIndex = cell,
+                pageId = page,
+            )
+            val workspacePin = items.insert(pin(Container.WORKSPACE, 0, pageId))
+            val dockPins = List(dockCount) { index -> items.insert(pin(Container.DOCK, index, null)) }
+            Triple(pageId, listOf(workspacePin) + dockPins, savedDock)
+        }
+        try {
+            WorkspacePreferences(context).apply {
+                layoutLocked = false
+                searchBarPlacement = HomeSearchBarPlacement.BELOW_DOCK
+            }
+            DockPreferences(context).visible = true
+            ActivityScenario.launch(HomeActivity::class.java).use { scenario ->
+                instrumentation.waitForIdleSync()
+                controller.selectWorkspacePage(pageId)
+                withTimeout(10_000) {
+                    controller.state.first { state ->
+                        state.activePageId == pageId &&
+                            (state.workspaceCells[0] as? CellContent.App)?.app?.key == app.key &&
+                            state.dock.pins.map { it.id } == pinIds.drop(1)
+                    }
+                }
+                awaitHome(scenario, "The isolated pins must render") { activity ->
+                    val workspace = activity.findViewById<WorkspaceView>(R.id.workspace)
+                    val dock = activity.findViewById<DockView>(R.id.dock)
+                    activity.renderedPageId() == pageId &&
+                        workspace.width > 0 && workspace.height > 0 &&
+                        (workspace.contentAt(0) as? CellContent.App)?.app?.key == app.key &&
+                        dock.childCount == minOf(dockCount, dock.capacity) && dock.getChildAt(0).contentDescription == app.accessibilityLabel
+                }
+                exercise(DragFixture(scenario, app, pageId, pinIds[0], pinIds[1], initial.grid))
+            }
+        } finally {
+            try {
+                controller.selectWorkspacePage(initial.activePageId)
+                db.withTransaction {
+                    pinIds.forEach { items.deleteById(it) }
+                    savedDock.forEach { items.updatePlacement(it.id, it.container, it.cellIndex, it.pageId) }
+                    pages.deleteIfEmpty(pageId)
+                }
+                withTimeout(10_000) {
+                    controller.state.first { it.activePageId == initial.activePageId && pageId !in it.pageIds }
+                }
+            } finally {
+                val editor = prefs.edit()
+                if (oldLock == null) editor.remove(WorkspacePreferences.LAYOUT_LOCKED)
+                else editor.putBoolean(WorkspacePreferences.LAYOUT_LOCKED, oldLock)
+                if (oldPlacement == null) editor.remove(WorkspacePreferences.SEARCH_BAR_PLACEMENT)
+                else editor.putString(WorkspacePreferences.SEARCH_BAR_PLACEMENT, oldPlacement)
+                if (oldDockVisible == null) editor.remove("dock_visible")
+                else editor.putBoolean("dock_visible", oldDockVisible)
+                if (oldHint == null) editor.remove("gesture_hint_shown")
+                else editor.putBoolean("gesture_hint_shown", oldHint)
+                check(editor.commit())
+            }
+        }
+    }
+
+    private fun awaitHome(
+        scenario: ActivityScenario<HomeActivity>,
+        message: String,
+        condition: (HomeActivity) -> Boolean,
+    ) {
+        val deadline = SystemClock.uptimeMillis() + 10_000
+        do {
+            var ready = false
+            scenario.onActivity { ready = condition(it) }
+            if (ready) return
+            SystemClock.sleep(25)
+        } while (SystemClock.uptimeMillis() < deadline)
+        throw AssertionError(message)
+    }
+
+    private fun HomeActivity.renderedPageId(): Long {
+        val field = HomeActivity::class.java.getDeclaredField("renderedState").apply { isAccessible = true }
+        return (field.get(this) as LauncherUiState).activePageId
+    }
+
+    private fun LauncherDragLayer.boundsOf(view: View): Rect =
+        Rect(0, 0, view.width, view.height).also { offsetDescendantRectToMyCoords(view, it) }
+
+    private fun WorkspaceView.cellPoint(grid: GridCanvas, cell: Int, nearBottom: Boolean = false): Pair<Int, Int> {
+        val gutter = (8 * resources.displayMetrics.density).toInt()
+        val cellWidth = (width - paddingLeft - paddingRight - 2 * gutter) / grid.columns
+        val cellHeight = (height - paddingTop - paddingBottom - 2 * gutter) / grid.rows
+        val column = grid.columnOf(cell).let {
+            if (layoutDirection == View.LAYOUT_DIRECTION_RTL) grid.columns - 1 - it else it
+        }
+        val x = paddingLeft + gutter + column * cellWidth + cellWidth / 2
+        val y = paddingTop + gutter + grid.rowOf(cell) * cellHeight +
+            if (nearBottom) cellHeight - 1 else cellHeight / 2
+        assertEquals(cell, cellAtLocal(x.toFloat(), y.toFloat()))
+        return x to y
+    }
+
     private fun withWorkspace(check: (WorkspaceView, Boolean) -> Unit) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         var result: Result<Unit>? = null
@@ -430,7 +906,7 @@ class WorkspaceDropTargetTest {
         }
     }
 
-    private fun WorkspaceView.pixel(x: Int, y: Int): Int {
+    private fun View.pixel(x: Int, y: Int): Int {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         return try {
             draw(Canvas(bitmap))
