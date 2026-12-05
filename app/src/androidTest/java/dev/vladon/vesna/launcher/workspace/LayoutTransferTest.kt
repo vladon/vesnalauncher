@@ -342,6 +342,22 @@ class LayoutTransferTest {
     }
 
     @Test
+    fun restoredWorkPinIsPrunedAfterItWasLaunchableAndThenUninstalled() = runBlocking {
+        val work = WorkspaceItemEntity(
+            packageName = "qa.work", className = "qa.work.Main", container = Container.WORKSPACE.name,
+            cellIndex = 0, userSerial = 10,
+        )
+        val id = db.workspaceItemDao().insert(work)
+        repo.applyRestore(snapshot(dock = emptyList(), pins = emptyList())) { true }
+        repo.pruneUninstalled(setOf(AppKey("qa.work", "qa.work.Main", 10))) { _, _ -> true }
+        assertEquals(work.copy(id = id), db.workspaceItemDao().getAll().single())
+
+        // Simulate a missed uninstall event.
+        repo.pruneUninstalled(emptySet()) { _, _ -> false }
+        assertTrue(db.workspaceItemDao().getAll().isEmpty())
+    }
+
+    @Test
     fun restoreRejectsWorkPinCollisionWithoutChangingRows() = runBlocking {
         val dao = db.workspaceItemDao()
         val work = WorkspaceItemEntity(

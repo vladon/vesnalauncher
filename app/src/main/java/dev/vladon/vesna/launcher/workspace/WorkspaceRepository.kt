@@ -833,11 +833,14 @@ class WorkspaceRepository(
         val affectedFolders = mutableSetOf<Long>()
         val packageInstalled = HashMap<Pair<String, Long>, Boolean>()
         for (item in dao.getAll()) {
-            if (AppKey(item.packageName, item.className, item.userSerial, item.shortcutId) in launchableKeys) continue
+            val pendingKey = "${item.packageName}:${item.userSerial}"
+            if (AppKey(item.packageName, item.className, item.userSerial, item.shortcutId) in launchableKeys) {
+                if (pendingKey in pending) pending = pending - pendingKey
+                continue
+            }
             val installed = packageInstalled.getOrPut(item.packageName to item.userSerial) {
                 isPackageInstalled(item.packageName, item.userSerial)
             }
-            val pendingKey = "${item.packageName}:${item.userSerial}"
             if (pendingKey in pending) {
                 if (installed) {
                     // The restored package arrived: end its protection so later
