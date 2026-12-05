@@ -3,6 +3,8 @@ package dev.vladon.vesna.launcher.notifications
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -70,6 +72,36 @@ class NotificationListenerBadgeTest {
         assertEquals(setOf("qa.a", "qa.b"), NotificationBadges.packages.value)
         assertTrue(NotificationBadges.shows("qa.a"))
         assertFalse(NotificationBadges.shows(context.packageName))
+    }
+
+    @Test
+    fun concurrentAdditionsKeepAllPackagesAndCountEachOnce() {
+        val workers = 8
+        val perWorker = 40
+        val start = CountDownLatch(1)
+        val executor = Executors.newFixedThreadPool(workers)
+        val before = NotificationBadges.updates.value
+        try {
+            val tasks = (0 until workers).map { worker ->
+                executor.submit {
+                    start.await()
+                    repeat(perWorker) { index ->
+                        NotificationBadges.addPackage("qa.$worker.$index")
+                        NotificationBadges.addPackage("qa.shared")
+                    }
+                }
+            }
+            start.countDown()
+            tasks.forEach { it.get() }
+
+            val expected = (0 until workers).flatMap { worker ->
+                (0 until perWorker).map { index -> "qa.$worker.$index" }
+            }.toSet() + "qa.shared"
+            assertEquals(expected, NotificationBadges.packages.value)
+            assertEquals(before + expected.size, NotificationBadges.updates.value)
+        } finally {
+            executor.shutdownNow()
+        }
     }
 
     @Test

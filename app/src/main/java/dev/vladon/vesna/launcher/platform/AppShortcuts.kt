@@ -90,12 +90,18 @@ internal class AppShortcuts(private val context: Context) {
         val previous = shortcuts.filter { it.isPinned }.mapTo(linkedSetOf()) { it.id }
         val desired = shortcuts.filter { it.id in ids && (it.isEnabled || it.isPinned) }.mapTo(linkedSetOf()) { it.id }
         if (previous != desired) service.pinShortcuts(publisher.packageName, desired.toList(), user)
-        if (newId != null && service.getShortcuts(
-                ShortcutQuery().setPackage(publisher.packageName).setShortcutIds(listOf(newId))
-                    .setQueryFlags(ShortcutQuery.FLAG_MATCH_PINNED), user,
-            ).orEmpty().none { it.id == newId && it.isEnabled && it.isPinned }
+        if (newId != null && !verifyOrRollback(
+                check = {
+                    service.getShortcuts(
+                        ShortcutQuery().setPackage(publisher.packageName).setShortcutIds(listOf(newId))
+                            .setQueryFlags(ShortcutQuery.FLAG_MATCH_PINNED), user,
+                    ).orEmpty().any { it.id == newId && it.isEnabled && it.isPinned }
+                },
+                rollback = {
+                    if (previous != desired) service.pinShortcuts(publisher.packageName, previous.toList(), user)
+                },
+            )
         ) {
-            if (previous != desired) service.pinShortcuts(publisher.packageName, previous.toList(), user)
             return@available false
         }
         true
@@ -138,5 +144,15 @@ internal class AppShortcuts(private val context: Context) {
 
     private companion object {
         const val PUBLISHED = ShortcutQuery.FLAG_MATCH_DYNAMIC or ShortcutQuery.FLAG_MATCH_MANIFEST
+    }
+}
+
+internal inline fun verifyOrRollback(check: () -> Boolean, rollback: () -> Unit): Boolean {
+    var verified = false
+    try {
+        verified = check()
+        return verified
+    } finally {
+        if (!verified) rollback()
     }
 }

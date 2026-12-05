@@ -5,9 +5,10 @@ import dev.vladon.vesna.launcher.search.searchKey
 /** A searchable snapshot of the installed apps in drawer order. */
 internal class AppSearch(
     private val apps: List<LauncherApp>,
-    private val hiddenApps: Set<AppKey> = emptySet(),
+    hiddenApps: Set<AppKey> = emptySet(),
 ) {
-    private val browsingApps = if (hiddenApps.isEmpty()) apps else apps.filterNot { it.key in hiddenApps }
+    private val hiddenApps = hiddenApps.toSet()
+    private val browsingApps = if (this.hiddenApps.isEmpty()) apps else apps.filterNot { it.key in this.hiddenApps }
     private var labelKeys: Array<String>? = null
 
     fun filter(query: String?): List<LauncherApp> {

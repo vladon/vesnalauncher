@@ -3,6 +3,7 @@ package dev.vladon.vesna.launcher.workspace
 import android.content.ComponentName
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.SharedPreferences
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -69,6 +70,7 @@ class WidgetPendingLifecycleTest {
         assertTrue(first.appWidgetId in recreated.host().appWidgetIds)
         assertNull(recreated.begin(provider, 1, 0, 1, 1, 0))
         assertNull(recreated.advance("old-operation", WidgetPlacementPhase.CONFIGURE, WidgetPlacementPhase.READY))
+        assertFalse(recreated.complete("old-operation"))
         recreated.cancel("old-operation")
         assertEquals(configuring, recreated.pending())
         recreated.cancel(first.token)
@@ -116,6 +118,92 @@ class WidgetPendingLifecycleTest {
         assertNull(manager.pending())
         assertFalse(pending.appWidgetId in manager.host().appWidgetIds)
         assertTrue(oldId in manager.host().appWidgetIds)
+        assertEquals(legacy.copy(id = rowId), db.widgetDao().all().single())
+    }
+
+    @Test
+    fun failedReplacementProtectionCancelsOnlyTheNewWidgetWhenCleanupCanBePersisted() = runBlocking {
+        val oldId = manager.host().allocateAppWidgetId()
+        allocated.add(oldId)
+        val legacy = WidgetEntity(appWidgetId = oldId, providerPackage = provider.packageName,
+            providerClass = provider.className, pageId = 1, cellIndex = 0, spanX = 1, spanY = 1)
+        val rowId = db.widgetDao().insert(legacy)
+        val row = legacy.copy(id = rowId)
+        var failCleanup = true
+        val wrappedContext = object : ContextWrapper(context) {
+            override fun getApplicationContext(): Context = this
+
+            override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+                val prefs = super.getSharedPreferences(name, mode)
+                if (name != stateName) return prefs
+                return object : SharedPreferences by prefs {
+                    override fun edit(): SharedPreferences.Editor {
+                        val editor = prefs.edit()
+                        return object : SharedPreferences.Editor by editor {
+                            var writesProtection = false
+                            var removesPending = false
+
+                            override fun putStringSet(key: String, values: MutableSet<String>?): SharedPreferences.Editor {
+                                if (key == "protected") writesProtection = true
+                                editor.putStringSet(key, values)
+                                return this
+                            }
+
+                            override fun remove(key: String): SharedPreferences.Editor {
+                                if (key == "pending") removesPending = true
+                                editor.remove(key)
+                                return this
+                            }
+
+                            override fun commit(): Boolean {
+                                if (writesProtection || (removesPending && failCleanup)) return false
+                                return editor.commit()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        val replacementManager = WidgetHostManager(wrappedContext, db.widgetDao(), repo, hostId, stateName)
+        val pending = requireNotNull(replacementManager.begin(provider, 1, 0, 1, 1, 0, row))
+        allocated.add(pending.appWidgetId)
+        val ready = requireNotNull(replacementManager.advance(pending.token, WidgetPlacementPhase.BIND, WidgetPlacementPhase.READY))
+        assertFalse(replacementManager.complete(pending.token))
+        assertEquals(ready, replacementManager.pending())
+        assertTrue(pending.appWidgetId in replacementManager.host().appWidgetIds)
+        assertEquals(row, db.widgetDao().all().single())
+        assertTrue(oldId in replacementManager.host().appWidgetIds)
+
+        failCleanup = false
+        assertFalse(replacementManager.complete(pending.token))
+        assertNull(replacementManager.pending())
+        assertFalse(pending.appWidgetId in replacementManager.host().appWidgetIds)
+        assertEquals(row, db.widgetDao().all().single())
+        assertTrue(oldId in replacementManager.host().appWidgetIds)
+        replacementManager.reconcile()
+        assertEquals(row, db.widgetDao().all().single())
+        assertTrue(oldId in replacementManager.host().appWidgetIds)
+        val next = requireNotNull(replacementManager.begin(provider, 1, 2, 1, 1, 0))
+        allocated.add(next.appWidgetId)
+        replacementManager.cancel(next.token)
+        assertNull(replacementManager.pending())
+    }
+
+    @Test
+    fun missingRepositoryCancelsReadyPlacementWithoutTouchingOtherWidgets() = runBlocking {
+        val otherId = manager.host().allocateAppWidgetId()
+        allocated.add(otherId)
+        val legacy = WidgetEntity(appWidgetId = otherId, providerPackage = provider.packageName,
+            providerClass = provider.className, pageId = 1, cellIndex = 1, spanX = 1, spanY = 1)
+        val rowId = db.widgetDao().insert(legacy)
+        val noRepo = WidgetHostManager(context, db.widgetDao(), null, hostId, stateName)
+        val pending = requireNotNull(noRepo.begin(provider, 1, 0, 1, 1, 0))
+        allocated.add(pending.appWidgetId)
+        requireNotNull(noRepo.advance(pending.token, WidgetPlacementPhase.BIND, WidgetPlacementPhase.READY))
+        assertFalse(noRepo.complete(pending.token))
+        assertNull(noRepo.pending())
+        assertFalse(pending.appWidgetId in noRepo.host().appWidgetIds)
+        assertTrue(otherId in noRepo.host().appWidgetIds)
         assertEquals(legacy.copy(id = rowId), db.widgetDao().all().single())
     }
 

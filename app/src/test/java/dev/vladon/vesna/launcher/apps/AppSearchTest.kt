@@ -84,4 +84,20 @@ class AppSearchTest {
         assertEquals(listOf(other, work), search.filter("cafe"))
         assertEquals(listOf(personal, work), search.filter("  CAFE\u00a0Reader "))
     }
+
+    @Test
+    fun `hidden apps are captured when search is constructed`() {
+        val chrome = apps[0]
+        val camera = apps[1]
+        val hidden = mutableSetOf(chrome.key)
+        val search = AppSearch(apps, hiddenApps = hidden)
+
+        hidden.clear()
+        hidden.add(camera.key)
+
+        assertEquals(apps.drop(1), search.filter(""))
+        assertTrue(search.filter("ch").isEmpty())
+        assertEquals(listOf(camera), search.filter("cam"))
+        assertEquals(listOf(chrome), search.filter("chrome"))
+    }
 }

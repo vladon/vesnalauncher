@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 
 /**
  * Process-wide state of the notification badge pipeline (#200): the set of
@@ -38,7 +39,7 @@ object NotificationBadges {
     val updates: StateFlow<Long> = _updates
 
     private fun bump() {
-        _updates.value = _updates.value + 1
+        _updates.update { it + 1 }
     }
 
     /** Whether tiles should draw dots at all; dots render only when also granted. */
@@ -68,9 +69,15 @@ object NotificationBadges {
 
     /** Registers one posted notification's package (presence-only; no content). */
     fun addPackage(packageName: String) {
-        if (packageName == OWN_PACKAGE_SKIP || packageName in _packages.value) return
-        _packages.value = _packages.value + packageName
-        bump()
+        if (packageName == OWN_PACKAGE_SKIP) return
+        while (true) {
+            val current = _packages.value
+            if (packageName in current) return
+            if (_packages.compareAndSet(current, current + packageName)) {
+                bump()
+                return
+            }
+        }
     }
 
     /** The listener lost its grant (or the toggle demands silence): clear the set. */

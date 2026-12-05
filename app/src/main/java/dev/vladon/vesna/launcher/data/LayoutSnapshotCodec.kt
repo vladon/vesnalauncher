@@ -167,15 +167,22 @@ internal data class LayoutSnapshotV1(
             val pinsJson = root.optJSONArray(PINS_KEY) ?: throw LayoutSnapshotException("Missing pins array")
             val pins = List(pinsJson.length()) {
                 val pin = pinsJson.getJSONObject(it)
-                val folderIndex = pin.optInt(FOLDER_KEY, -1).takeIf { it >= 0 }
-                if (folderIndex != null && folderIndex >= folders.size) {
-                    throw LayoutSnapshotException("Pin references folder $folderIndex outside the file")
+                val folderIndex = if (!pin.has(FOLDER_KEY) || pin.isNull(FOLDER_KEY)) {
+                    null
+                } else {
+                    val value = pin.opt(FOLDER_KEY)
+                    val number = value as? Number ?: throw LayoutSnapshotException("Pin references invalid folder $value")
+                    val index = number.toLong()
+                    if (number.toDouble() != index.toDouble() || index !in 0 until folders.size.toLong()) {
+                        throw LayoutSnapshotException("Pin references invalid folder $value")
+                    }
+                    index.toInt()
                 }
                 PinSnapshot(
-                    packageName = pin.optString(PACKAGE_KEY),
-                    className = pin.optString(CLASS_KEY),
+                    packageName = requireText(pin, PACKAGE_KEY, PINS_KEY),
+                    className = requireText(pin, CLASS_KEY, PINS_KEY),
                     pagePosition = requirePageReference(pin, PINS_KEY, pages),
-                    cell = requireCell(pin, PINS_KEY, cells),
+                    cell = if (folderIndex == null) requireCell(pin, PINS_KEY, cells) else requireFolderPosition(pin),
                     folderIndex = folderIndex,
                     shortcutId = pin.optString(SHORTCUT_KEY).takeIf { pin.has(SHORTCUT_KEY) },
                     customLabel = pin.optString(CUSTOM_LABEL_KEY).takeIf { pin.has(CUSTOM_LABEL_KEY) },
@@ -211,6 +218,16 @@ internal data class LayoutSnapshotV1(
                 throw LayoutSnapshotException("$section carries cell $cell outside the grid")
             }
             return cell
+        }
+
+        private fun requireFolderPosition(source: JSONObject): Int {
+            val value = source.opt(CELL_KEY)
+            val number = value as? Number ?: throw LayoutSnapshotException("$PINS_KEY carries an invalid folder position $value")
+            val position = number.toLong()
+            if (number.toDouble() != position.toDouble() || position !in 0..Int.MAX_VALUE.toLong()) {
+                throw LayoutSnapshotException("$PINS_KEY carries an invalid folder position $value")
+            }
+            return position.toInt()
         }
 
         private fun requireText(source: JSONObject, key: String, section: String): String {

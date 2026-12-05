@@ -1,6 +1,7 @@
 package dev.vladon.vesna.launcher.platform
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -68,5 +69,93 @@ class IconPackResolverTest {
         """.trimIndent()
 
         assertEquals("spaced", parseAppfilter(xml)["com.space/com.space.Main"])
+    }
+
+    @Test
+    fun `parses reordered attributes multiline items and short class names`() {
+        val xml = """
+            <resources><!-- <item component="ComponentInfo{com.ignored/com.ignored.Main}" drawable="ignored"/> --><item drawable='first_icon' component='ComponentInfo{com.a/com.a.Main}'/><item
+            component = 'ComponentInfo{com.b/.Main}'
+            drawable = "second_icon"/></resources>
+        """.trimIndent()
+
+        assertEquals(
+            mapOf("com.a/com.a.Main" to "first_icon", "com.b/com.b.Main" to "second_icon"),
+            parseAppfilter(xml),
+        )
+    }
+
+    @Test
+    fun `rejects invalid mappings without borrowing attributes from other items`() {
+        val xml = """
+            <resources>
+                <item component="ComponentInfo{com.ok/com.ok.Main}" drawable="good"/>
+                <item component="ComponentInfo{com.bad/com.bad.Main/extra}" drawable="bad"/>
+                <item component="ComponentInfo{com.bad/com.bad.Main}suffix" drawable="bad"/>
+                <item component="ComponentInfo{com.bad/com.bad.Main" drawable="bad"/>
+                <item component="ComponentInfo{/com.bad.Main}" drawable="bad"/>
+                <item component="ComponentInfo{com.bad/}" drawable="bad"/>
+                <item component="ComponentInfo{com.bad/com.bad. Main}" drawable="bad"/>
+                <item component="ComponentInfo{com.bad/com.bad.Main}" drawable="bad icon"/>
+                <item component="ComponentInfo{com.bad/com.bad.Main}" drawable="bad/icon"/>
+                <item component="ComponentInfo{com.missing/com.missing.Main}"/>
+                <item drawable="orphan"/>
+            </resources>
+        """.trimIndent()
+
+        assertEquals(mapOf("com.ok/com.ok.Main" to "good"), parseAppfilter(xml))
+    }
+
+    @Test
+    fun `returns empty map for malformed XML after a valid item`() {
+        val xml = """
+            <resources>
+                <item component="ComponentInfo{com.ok/com.ok.Main}" drawable="good"/>
+                <item
+            </resources>
+        """.trimIndent()
+
+        assertEquals(emptyMap<String, String>(), parseAppfilter(xml))
+    }
+
+    @Test
+    fun `returns empty map for document with entity declaration`() {
+        val xml = """
+            <!DOCTYPE resources [<!ENTITY x 'icon'>]>
+            <resources>
+                <item component="ComponentInfo{com.ok/com.ok.Main}" drawable="&x;"/>
+            </resources>
+        """.trimIndent()
+
+        assertEquals(emptyMap<String, String>(), parseAppfilter(xml))
+    }
+
+    @Test
+    fun `cache reloads when package version changes or is reinstalled`() {
+        var installed: String? = "first"
+        var loads = 0
+        val cache = IconPackCache<String> { loads++; installed }
+
+        cache.prepare("icons", 1L)
+        assertEquals("first", cache.getOrLoad("icons"))
+        assertEquals(1, loads)
+
+        installed = "updated"
+        cache.prepare("icons", 1L)
+        assertEquals("first", cache.getOrLoad("icons"))
+        assertEquals(1, loads)
+
+        cache.prepare("icons", 2L)
+        assertEquals("updated", cache.getOrLoad("icons"))
+        assertEquals(2, loads)
+
+        installed = null
+        cache.prepare("icons", null)
+        assertNull(cache.getOrLoad("icons"))
+
+        installed = "reinstalled"
+        cache.prepare("icons", 3L)
+        assertEquals("reinstalled", cache.getOrLoad("icons"))
+        assertEquals(4, loads)
     }
 }

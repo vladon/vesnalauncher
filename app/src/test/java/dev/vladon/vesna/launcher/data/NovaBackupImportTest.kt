@@ -14,12 +14,16 @@ class NovaBackupImportTest {
         assertEquals("pkg" to "pkg.Main", NovaBackupImport.component("component=pkg/Main"))
         assertEquals("pkg" to "pkg.Main", NovaBackupImport.component("component=pkg/pkg.Main#-1;end"))
         assertNull(NovaBackupImport.component("#Intent;action=android.intent.action.MAIN;end"))
+        assertNull(NovaBackupImport.component("component=pkg/;end"))
     }
 
     @Test
     fun `work profile intents are detected`() {
         assertEquals(true, NovaBackupImport.isWorkProfileIntent("#Intent;l.profile=10;end"))
         assertEquals(true, NovaBackupImport.isWorkProfileIntent("#Intent;i.userid=1;end"))
+        assertEquals(true, NovaBackupImport.isWorkProfileIntent("l.profile=9223372036854775808"))
+        assertEquals(true, NovaBackupImport.isWorkProfileIntent("l.profile=0;i.userid=10"))
+        assertEquals(false, NovaBackupImport.isWorkProfileIntent("l.profile=0000"))
         assertEquals(false, NovaBackupImport.isWorkProfileIntent("#Intent;component=pkg/pkg.Main;end"))
     }
 
@@ -146,6 +150,27 @@ class NovaBackupImportTest {
         assertEquals(listOf(0, 1), snapshot.pages)
         assertEquals(20, snapshot.pins.count { it.pagePosition == 0 })
         assertEquals(5, snapshot.pins.count { it.pagePosition == 1 })
+    }
+
+    @Test
+    fun `folder members reference folder list order rather than id order`() {
+        val favorites = listOf(
+            NovaFavoriteRow(99, 2, NovaBackupImport.DESKTOP_CONTAINER, 0, 0f, 0f, "First", ""),
+            NovaFavoriteRow(1, 2, NovaBackupImport.DESKTOP_CONTAINER, 0, 1f, 0f, "Second", ""),
+            app(100, container = 99, cellX = 0, cellY = 0),
+            app(101, container = 1, cellX = 0, cellY = 0),
+        )
+        val snapshot = NovaBackupImport.snapshotFrom(emptyMap(), favorites, emptyMap())
+        assertEquals("First", snapshot.folders[snapshot.pins.first { it.packageName == "pkg100" }.folderIndex!!].title)
+        assertEquals("Second", snapshot.folders[snapshot.pins.first { it.packageName == "pkg101" }.folderIndex!!].title)
+    }
+
+    @Test
+    fun `import requiring too many workspace pages is rejected`() {
+        val favorites = (0..8).map { app(it + 1, NovaBackupImport.DESKTOP_CONTAINER, screen = it, cellX = 0, cellY = 0) }
+        assertThrows(LayoutSnapshotException::class.java) {
+            NovaBackupImport.snapshotFrom(emptyMap(), favorites, emptyMap())
+        }
     }
 
     @Test

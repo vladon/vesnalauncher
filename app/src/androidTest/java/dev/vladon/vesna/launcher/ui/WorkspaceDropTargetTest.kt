@@ -7,6 +7,7 @@ import android.graphics.Rect
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -677,6 +678,68 @@ class WorkspaceDropTargetTest {
         assertEquals("Hit testing mirrors the new geometry", narrow.columns, grid.cellAtLocal((moved.left + moved.right) / 2f, (moved.top + moved.bottom) / 2f))
         assertEquals("Old coordinates resolve against the new grid", 2 * grown.columns, grid.cellAtLocal(probeX, probeY))
         assertTrue("The final cell stays on the final row", last.top > moved.top)
+    }
+
+    @Test
+    fun gridChangeCancelsDockHoldsAndDragsWithoutCommitting(): Unit = withDragFixture { fixture ->
+        fixture.scenario.onActivity { activity ->
+            val dock = activity.findViewById<DockView>(R.id.dock)
+            val tile = dock.getChildAt(0)
+            val stateField = HomeActivity::class.java.getDeclaredField("renderedState").apply { isAccessible = true }
+            val render = HomeActivity::class.java.getDeclaredMethod("render", LauncherUiState::class.java).apply { isAccessible = true }
+            val originalState = stateField.get(activity) as LauncherUiState
+            val releases = mutableListOf<Pair<Boolean, Boolean>>()
+            val originalRelease = requireNotNull(dock.onDragReleased)
+            var menus = 0
+            var launches = 0
+            dock.onDragReleased = { x, y, moved, cancelled, app, source ->
+                releases += moved to cancelled
+                originalRelease(x, y, moved, cancelled, app, source)
+            }
+            dock.onAppOptions = { _, _ -> menus++ }
+            dock.onAppClick = { _ -> launches++ }
+
+            try {
+                for (moved in listOf(false, true)) {
+                    releases.clear()
+                    val down = SystemClock.uptimeMillis()
+                    val x = (tile.left + tile.right) / 2f
+                    val y = (tile.top + tile.bottom) / 2f
+                    fun send(action: Int, atX: Float) {
+                        val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, atX, y, 0)
+                        try {
+                            dock.dispatchTouchEvent(event)
+                        } finally {
+                            event.recycle()
+                        }
+                    }
+                    val endX = x + if (moved) 2 * ViewConfiguration.get(activity).scaledTouchSlop else 0
+                    send(MotionEvent.ACTION_DOWN, x)
+                    assertTrue(tile.performLongClick())
+                    if (moved) send(MotionEvent.ACTION_MOVE, endX)
+                    assertTrue(tile.alpha < 1f)
+                    render.invoke(activity, originalState)
+                    assertTrue("Rendering unchanged geometry keeps the hold", tile.alpha < 1f)
+                    assertTrue(releases.isEmpty())
+                    val grid = originalState.grid
+                    val changedGrid = if (grid.columns == 3 && grid.rows == 4) {
+                        GridCanvas(columns = 4, rows = 6)
+                    } else {
+                        GridCanvas(columns = 3, rows = 4)
+                    }
+                    render.invoke(activity, originalState.copy(grid = changedGrid))
+                    assertEquals(1f, tile.alpha, 0f)
+                    assertEquals(listOf(moved to true), releases)
+                    send(MotionEvent.ACTION_UP, endX)
+                    assertEquals(listOf(moved to true), releases)
+                    assertEquals(0, menus)
+                    assertEquals(0, launches)
+                    render.invoke(activity, originalState)
+                }
+            } finally {
+                render.invoke(activity, originalState)
+            }
+        }
     }
 
     @Test

@@ -3,6 +3,7 @@ package dev.vladon.vesna.launcher.data
 import android.database.sqlite.SQLiteDatabase
 import dev.vladon.vesna.launcher.workspace.DockPages
 import dev.vladon.vesna.launcher.workspace.GridCanvas
+import dev.vladon.vesna.launcher.workspace.MAX_WORKSPACE_PAGES
 import java.io.File
 import java.util.zip.ZipInputStream
 
@@ -27,8 +28,8 @@ internal data class NovaFavoriteRow(
  * (ADR-BACKUP-1) does not carry them.
  *
  * Nova's grid can exceed Vesna's 5×6 canvas (Nova goes to 7×7); the grid is
- * clamped to Vesna's bounds and items outside the clamped canvas are dropped,
- * so a dense 6–7-column Nova layout loses its rightmost columns.
+ * clamped to Vesna's bounds; coordinates are clamped and items whose cells are
+ * occupied are relocated to free cells or trailing pages.
  */
 internal object NovaBackupImport {
     const val DESKTOP_CONTAINER = -100
@@ -48,6 +49,7 @@ internal object NovaBackupImport {
         if (slash <= 0) return null
         val pkg = raw.substring(0, slash)
         val activity = raw.substring(slash + 1)
+        if (activity.isBlank()) return null
         val cls = when {
             activity.startsWith(".") -> pkg + activity
             !activity.contains('.') -> "$pkg.$activity"
@@ -59,7 +61,7 @@ internal object NovaBackupImport {
 
     /** True when the intent URI carries a non-zero work-profile user id. */
     internal fun isWorkProfileIntent(intent: String): Boolean =
-        PROFILE_EXTRA.find(intent)?.groupValues?.get(1)?.toIntOrNull() ?: 0 > 0
+        PROFILE_EXTRA.findAll(intent).any { match -> match.groupValues[1].any { it != '0' } }
 
     /**
      * Builds the snapshot from already-read backup data. Pure over its inputs so
@@ -116,14 +118,14 @@ internal object NovaBackupImport {
         }
 
         val folders = ArrayList<FolderSnapshot>()
-        val keptFolderIds = HashSet<Int>()
+        val folderIndices = HashMap<Int, Int>()
         for (folder in folderRows) {
             val page = pagePosition.getValue(folder.screen)
             val wanted = folder.cellY.toInt().coerceIn(0, rows - 1) * columns +
                 folder.cellX.toInt().coerceIn(0, columns - 1)
             val used = occupied.getOrPut(page) { HashSet() }
             val (cellPage, cell) = if (wanted !in used) page to wanted else relocate(page)
-            keptFolderIds.add(folder.id)
+            folderIndices[folder.id] = folders.size
             occupied.getOrPut(cellPage) { HashSet() }.add(cell)
             folders.add(FolderSnapshot(folder.title, cellPage, cell))
         }
@@ -132,7 +134,7 @@ internal object NovaBackupImport {
         // Members grouped per folder, in Nova's reading order, before the top-level pass.
         val membersByFolder = HashMap<Int, MutableList<Pair<NovaFavoriteRow, Pair<String, String>>>>()
         for (row in favorites) {
-            if (row.container !in keptFolderIds) continue
+            if (row.container !in folderIndices) continue
             if (row.itemType == FOLDER_ITEM_TYPE || row.itemType != 0) continue
             val app = component(row.intent) ?: continue
             if (isWorkProfileIntent(row.intent)) continue
@@ -142,12 +144,12 @@ internal object NovaBackupImport {
             members.sortedBy { (row, _) -> row.cellY * 16 + row.cellX }
                 .take(MAX_FOLDER_MEMBERS)
                 .forEachIndexed { position, (row, app) ->
-                    pins.add(PinSnapshot(app.first, app.second, 0, position, keptFolderIds.indexOf(folderId), null, null, null))
+                    pins.add(PinSnapshot(app.first, app.second, 0, position, folderIndices.getValue(folderId), null, null, null))
                 }
         }
         for ((row, app) in desktopApps) {
             if (row.container != DESKTOP_CONTAINER) continue
-            if (row.itemType == FOLDER_ITEM_TYPE || row.id in keptFolderIds) continue
+            if (row.itemType == FOLDER_ITEM_TYPE || row.id in folderIndices) continue
             if (row.itemType != 0) continue
             val page = pagePosition.getValue(row.screen)
             val cellX = row.cellX.toInt().coerceIn(0, columns - 1)
@@ -173,6 +175,9 @@ internal object NovaBackupImport {
             if (pin.folderIndex == null) pins[index] = pin.copy(pagePosition = remap.getValue(pin.pagePosition))
         }
         val densePages = remap.keys.sorted().map { it }
+        if (densePages.size > MAX_WORKSPACE_PAGES) {
+            throw LayoutSnapshotException("Nova backup needs more than $MAX_WORKSPACE_PAGES workspace pages")
+        }
 
         if (folders.isEmpty() && pins.isEmpty()) {
             throw LayoutSnapshotException("Nova backup has no importable workspace items")

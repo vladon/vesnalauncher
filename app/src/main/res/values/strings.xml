@@ -33,7 +33,7 @@
     <string name="settings_dock_icon_size">Dock icon size</string>
     <string name="settings_dock_icon_size_detail">Favorite app artwork in the dock. Pins keep their order; Home cells adjust so the dock stays below them.</string>
     <string name="settings_layout_export">Export layout</string>
-    <string name="settings_layout_export_detail">Save the current Home layout, dock and folders to a file you choose.</string>
+    <string name="settings_layout_export_detail">Save the current Home layout, dock and folders to a file you choose. Work-profile pins and widgets are not included.</string>
     <string name="settings_layout_restore">Restore layout</string>
     <string name="settings_layout_restore_detail">Replace the current Home layout from an exported file. The file is previewed and confirmed before anything changes.</string>
     <string name="settings_layout_nova">Import from Nova Launcher</string>
@@ -42,12 +42,13 @@
     <string name="layout_restore_summary">The file holds %1$d pages, %2$d Home pins, %3$d dock pins and %4$d folders.</string>
     <string name="layout_restore_folders">Folders: %1$s</string>
     <string name="layout_restore_unavailable">Not installed on this device (their pins stay pending): %1$s</string>
-    <string name="layout_restore_replaces">Restoring replaces all %1$d pins currently on Home, in the dock and in folders, including work-profile pins. Work-profile apps stay in the drawer.</string>
+    <string name="layout_restore_replaces">Restoring replaces %1$d personal-profile pins on Home, in the dock and in folders.</string>
+    <string name="layout_restore_excludes">Vesna backups do not include work-profile pins or widgets. Existing work-profile pins and widgets stay in place. Restore is rejected if they conflict with the selected layout.</string>
     <string name="layout_restore_confirm">Restore</string>
     <string name="layout_restore_invalid_title">File rejected</string>
     <string name="layout_restore_invalid">This layout cannot be restored. Your current layout is unchanged.</string>
     <string name="layout_restore_failed_title">Restore failed</string>
-    <string name="layout_restore_failed">The layout could not be restored. Your current layout is unchanged. A newly added widget may conflict with the restored layout; move or remove it and try again.</string>
+    <string name="layout_restore_failed">The layout could not be restored. Your current layout is unchanged. A work-profile pin or widget may now conflict with the layout; move or remove it and try again.</string>
     <string name="layout_export_failed_title">Export failed</string>
     <string name="layout_export_failed">The layout could not be written to the selected file.</string>
     <string name="settings_notification_dots">Show notification dots</string>
