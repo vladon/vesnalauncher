@@ -114,7 +114,7 @@ class AppSearchTest {
         hidden.add(camera.key)
 
         assertEquals(apps.drop(1), search.filter(""))
-        assertTrue(search.filter("ch").isEmpty())
+        assertEquals(listOf(chrome), search.filter("ch"))
         assertEquals(listOf(camera), search.filter("cam"))
         assertEquals(listOf(chrome), search.filter("chrome"))
     }
