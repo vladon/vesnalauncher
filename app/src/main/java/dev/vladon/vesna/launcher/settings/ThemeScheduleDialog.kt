@@ -37,6 +37,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.rememberUpdatedState
@@ -54,6 +55,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
@@ -158,12 +160,16 @@ private fun rememberScheduleTime(initial: Int, use24Hour: Boolean, locale: Local
 @Composable
 internal fun ThemeScheduleDialog(initial: ThemeSchedule, onDismiss: () -> Unit, onConfirm: (ThemeSchedule) -> Unit) {
     val context = LocalContext.current
-    val locale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
+    val locale = LocalConfiguration.current.locales[0] ?: Locale.ROOT
     val use24Hour = DateFormat.is24HourFormat(context)
     val day = rememberScheduleTime(initial.dayMinutes, use24Hour, locale)
     val night = rememberScheduleTime(initial.nightMinutes, use24Hour, locale)
     val dayMinutes = day.minutes()
     val nightMinutes = night.minutes()
+    val resources = LocalResources.current
+    val scheduleTitle = stringResource(R.string.settings_theme_schedule)
+    val cancelLabel = stringResource(R.string.drawer_groups_cancel)
+    val okLabel = stringResource(R.string.drawer_groups_ok)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -172,7 +178,7 @@ internal fun ThemeScheduleDialog(initial: ThemeSchedule, onDismiss: () -> Unit, 
             val window = (LocalView.current.parent as DialogWindowProvider).window
             SideEffect { window.setDimAmount(0.32f) }
             Text(
-                stringResource(R.string.settings_theme_schedule),
+                scheduleTitle,
                 modifier = Modifier.fillMaxWidth().semantics { heading() },
                 style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, lineHeight = 24.sp),
                 fontWeight = FontWeight.Bold,
@@ -180,22 +186,25 @@ internal fun ThemeScheduleDialog(initial: ThemeSchedule, onDismiss: () -> Unit, 
             )
         },
         text = {
-            Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                ScheduleTimeControl(R.string.settings_theme_schedule_sunrise, day, use24Hour, locale)
-                ScheduleTimeControl(R.string.settings_theme_schedule_sunset, night, use24Hour, locale)
+            // Dialog windows supply their own context; keep the caller's localized resources.
+            CompositionLocalProvider(LocalResources provides resources) {
+                Column(
+                    Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    ScheduleTimeControl(R.string.settings_theme_schedule_sunrise, day, use24Hour, locale)
+                    ScheduleTimeControl(R.string.settings_theme_schedule_sunset, night, use24Hour, locale)
+                }
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss, modifier = Modifier.vesnaFocusRing()) { Text(stringResource(R.string.drawer_groups_cancel)) } },
+        dismissButton = { TextButton(onClick = onDismiss, modifier = Modifier.vesnaFocusRing()) { Text(cancelLabel) } },
         confirmButton = {
             TextButton(
                 modifier = Modifier.vesnaFocusRing(),
                 enabled = dayMinutes != null && nightMinutes != null,
                 onClick = { if (dayMinutes != null && nightMinutes != null) onConfirm(ThemeSchedule(dayMinutes, nightMinutes)) },
-            ) { Text(stringResource(R.string.drawer_groups_ok)) }
+            ) { Text(okLabel) }
         },
     )
 }

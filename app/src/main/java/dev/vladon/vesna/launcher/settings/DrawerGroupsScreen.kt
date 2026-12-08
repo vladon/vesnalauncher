@@ -5,12 +5,14 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.res.Resources
 import android.view.View
 import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.widget.ImageView
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.annotation.StringRes
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -98,6 +100,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -340,6 +343,7 @@ internal fun DrawerGroupsContent(
 ) {
     val groups by store.state.collectAsState()
     val context = LocalContext.current
+    val resources = LocalResources.current
     val drawerPreferences = remember(context) { DrawerPreferences(context) }
     var hiddenApps by remember(drawerPreferences) { mutableStateOf(drawerPreferences.hiddenApps) }
     DisposableEffect(drawerPreferences) {
@@ -488,7 +492,7 @@ internal fun DrawerGroupsContent(
     Column(Modifier.fillMaxSize().background(groupColors.page).drawBehind { drawRect(groupColors.toolbar, size = Size(size.width, topInset)) }.windowInsetsPadding(pageInsets)) {
         TopAppBar(
             title = {
-                val pageTitle = selectedTab?.title ?: selectedFolder?.let { drawerFolderTitle(context, it) }
+                val pageTitle = selectedTab?.title ?: selectedFolder?.let { drawerFolderTitle(resources, it) }
                     ?: stringResource(R.string.drawer_groups_title)
                 val unnamedGroup = when {
                     pageTitle.isNotBlank() -> null
@@ -555,7 +559,7 @@ internal fun DrawerGroupsContent(
                     }
                     SelectionRow(
                         colors = groupColors,
-                        label = drawerFolderTitle(context, folder),
+                        label = drawerFolderTitle(resources, folder),
                         profile = profile,
                         checked = folder.id in selectedFolderIds,
                         isFolder = true,
@@ -621,7 +625,7 @@ internal fun DrawerGroupsContent(
                         DRAWER_APPS_TAB_ID -> stringResource(R.string.drawer_groups_apps_summary)
                         DRAWER_WORK_TAB_ID -> stringResource(if (hasWorkProfile) R.string.drawer_groups_work_summary else R.string.drawer_groups_work_unavailable)
                         else -> groupSummary(tab?.apps.orEmpty(), appLabels, tab?.folderIds.orEmpty().mapNotNull { folderId ->
-                            foldersById[folderId]?.let { drawerFolderTitle(context, it) }
+                            foldersById[folderId]?.let { drawerFolderTitle(resources, it) }
                         })
                     }
                     GroupRow(
@@ -635,13 +639,13 @@ internal fun DrawerGroupsContent(
                         },
                         actions = buildList {
                             if (tab != null) {
-                                add(GroupAction(context.getString(R.string.drawer_groups_edit)) { edit("tab", tab.id, tab.title, tab.keepAppsInMain) })
-                                add(GroupAction(context.getString(R.string.drawer_groups_select_apps)) { selectedId = tab.id })
-                                add(GroupAction(context.getString(R.string.drawer_groups_delete)) { deleteId = tab.id; deleteIsTab = true })
+                                add(GroupAction(R.string.drawer_groups_edit) { edit("tab", tab.id, tab.title, tab.keepAppsInMain) })
+                                add(GroupAction(R.string.drawer_groups_select_apps) { selectedId = tab.id })
+                                add(GroupAction(R.string.drawer_groups_delete) { deleteId = tab.id; deleteIsTab = true })
                             }
                             val index = visibleTabIds.indexOf(id)
-                            if (index > 0) add(GroupAction(context.getString(R.string.drawer_groups_move_up)) { moveTab(id, -1) })
-                            if (index < visibleTabIds.lastIndex) add(GroupAction(context.getString(R.string.drawer_groups_move_down)) { moveTab(id, 1) })
+                            if (index > 0) add(GroupAction(R.string.drawer_groups_move_up) { moveTab(id, -1) })
+                            if (index < visibleTabIds.lastIndex) add(GroupAction(R.string.drawer_groups_move_down) { moveTab(id, 1) })
                         },
                         onClick = if (tab == null) null else { { selectedId = tab.id } },
                         colors = groupColors,
@@ -658,12 +662,12 @@ internal fun DrawerGroupsContent(
                     item { MetadataUnavailableNotice(onRetryDiscovery) }
                 }
                 items(groups.folders, key = { "folder:${it.id}" }) { folder ->
-                    val title = drawerFolderTitle(context, folder)
+                    val title = drawerFolderTitle(resources, folder)
                     val members = if (discovered == null) null else groups.folderApps(folder.id, discovered)
                     val summary = when {
                         members == null -> stringResource(R.string.drawer_groups_loading)
                         folder.smartCategory != null && !metadataComplete -> stringResource(R.string.drawer_groups_metadata_unavailable)
-                        else -> groupSummary(members, appLabels, folder.folderIds.mapNotNull { id -> foldersById[id]?.let { drawerFolderTitle(context, it) } })
+                        else -> groupSummary(members, appLabels, folder.folderIds.mapNotNull { id -> foldersById[id]?.let { drawerFolderTitle(resources, it) } })
                     }
                     GroupRow(
                         title = title,
@@ -671,18 +675,18 @@ internal fun DrawerGroupsContent(
                         unnamedTitle = R.string.drawer_folder_unnamed,
                         glyph = if (folder.smartCategory != null) GroupGlyph.SMART else GroupGlyph.FOLDER,
                         actions = buildList {
-                            add(GroupAction(context.getString(R.string.drawer_groups_edit)) { edit("folder", folder.id, title, folder.keepAppsInMain) })
-                            add(GroupAction(context.getString(R.string.drawer_groups_select_apps)) { selectedId = folder.id })
-                            add(GroupAction(context.getString(if (folder.enabled) R.string.drawer_groups_disable else R.string.drawer_groups_enable)) {
+                            add(GroupAction(R.string.drawer_groups_edit) { edit("folder", folder.id, title, folder.keepAppsInMain) })
+                            add(GroupAction(R.string.drawer_groups_select_apps) { selectedId = folder.id })
+                            add(GroupAction(if (folder.enabled) R.string.drawer_groups_disable else R.string.drawer_groups_enable) {
                                 persist({ store.update { current -> current.copy(folders = current.folders.map {
                                     if (it.id == folder.id) it.copy(enabled = !it.enabled) else it
                                 }) } })
                             })
-                            add(GroupAction(context.getString(R.string.drawer_groups_convert), discovered != null && metadataComplete && profilesAvailable) {
+                            add(GroupAction(R.string.drawer_groups_convert, discovered != null && metadataComplete && profilesAvailable) {
                                 persist({ onConvert(folder, title) })
                             })
                             if (folder.smartCategory == null) {
-                                add(GroupAction(context.getString(R.string.drawer_groups_delete)) { deleteId = folder.id; deleteIsTab = false })
+                                add(GroupAction(R.string.drawer_groups_delete) { deleteId = folder.id; deleteIsTab = false })
                             }
                         },
                         onClick = { selectedId = folder.id },
@@ -719,7 +723,7 @@ internal fun DrawerGroupsContent(
                         if (it.id == id) it.copy(title = title, keepAppsInMain = keep, color = color) else it
                     }) }
                     "folder" -> store.update { current -> current.copy(folders = current.folders.map {
-                        if (it.id == id) it.copy(title = if (it.title == null && title == drawerFolderTitle(context, it)) null else title, keepAppsInMain = keep, color = color) else it
+                        if (it.id == id) it.copy(title = if (it.title == null && title == drawerFolderTitle(resources, it)) null else title, keepAppsInMain = keep, color = color) else it
                     }) }
                 }
             }, onFailure = { editorSaving = false }) {
@@ -749,7 +753,7 @@ internal fun DrawerGroupsContent(
                     if (normalDim != null) dialogWindow?.setDimAmount(if (groupColorPickerOpen) 0f else normalDim)
                     onDispose { if (normalDim != null) dialogWindow?.setDimAmount(normalDim) }
                 }
-                val locale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
+                val locale = LocalConfiguration.current.locales[0] ?: Locale.ROOT
                 Surface(
                     modifier = Modifier.padding(horizontal = 24.dp).widthIn(max = 560.dp).fillMaxWidth().alpha(if (groupColorPickerOpen) 0f else 1f).then(if (groupColorPickerOpen) Modifier.clearAndSetSemantics {} else Modifier),
                     shape = RoundedCornerShape(2.dp),
@@ -886,12 +890,18 @@ internal fun DrawerGroupsContent(
     val deletingTab = groups.tabs.firstOrNull { it.id == deleteId }
     val deletingFolder = groups.folders.firstOrNull { it.id == deleteId }
     if (deleteId != null && (deletingTab != null || deletingFolder != null)) {
-        val title = deletingTab?.title?.ifBlank { context.getString(R.string.drawer_tab_unnamed) }
-            ?: drawerFolderTitle(context, requireNotNull(deletingFolder)).ifBlank { context.getString(R.string.drawer_folder_unnamed) }
+        val unnamedTab = stringResource(R.string.drawer_tab_unnamed)
+        val unnamedFolder = stringResource(R.string.drawer_folder_unnamed)
+        val title = deletingTab?.title?.ifBlank { unnamedTab }
+            ?: drawerFolderTitle(resources, requireNotNull(deletingFolder)).ifBlank { unnamedFolder }
+        val deleteTitle = stringResource(R.string.drawer_groups_delete_title, title)
+        val deleteMessage = stringResource(R.string.drawer_groups_delete_message)
+        val deleteLabel = stringResource(R.string.drawer_groups_delete)
+        val cancelLabel = stringResource(R.string.drawer_groups_cancel)
         AlertDialog(
             onDismissRequest = { if (!deleteSaving) deleteId = null },
-            title = { Text(stringResource(R.string.drawer_groups_delete_title, title)) },
-            text = { Text(stringResource(R.string.drawer_groups_delete_message)) },
+            title = { Text(deleteTitle) },
+            text = { Text(deleteMessage) },
             confirmButton = {
                 TextButton(onClick = {
                     val id = requireNotNull(deleteId)
@@ -901,16 +911,16 @@ internal fun DrawerGroupsContent(
                         deleteSaving = false
                         deleteId = null
                     }
-                }, enabled = !deleteSaving) { Text(stringResource(R.string.drawer_groups_delete)) }
+                }, enabled = !deleteSaving) { Text(deleteLabel) }
             },
-            dismissButton = { TextButton(onClick = { deleteId = null }, enabled = !deleteSaving) { Text(stringResource(R.string.drawer_groups_cancel)) } },
+            dismissButton = { TextButton(onClick = { deleteId = null }, enabled = !deleteSaving) { Text(cancelLabel) } },
         )
     }
 }
 
 private enum class GroupGlyph { APPS, WORK, FOLDER, SMART }
 
-private data class GroupAction(val label: String, val enabled: Boolean = true, val invoke: () -> Unit)
+private data class GroupAction(@StringRes val label: Int, val enabled: Boolean = true, val invoke: () -> Unit)
 internal data class GroupColors(val page: Color, val text: Color, val detail: Color, val accent: Color, val toolbar: Color, val toolbarText: Color, val darkStatusIcons: Boolean, val darkNavigationIcons: Boolean)
 
 internal fun drawerGroupColors(scheme: ColorScheme, customStyle: SurfaceStyle): GroupColors {
@@ -980,13 +990,15 @@ private fun GroupRow(
     onMove: ((Int) -> Unit)? = null,
     folderEnabled: Boolean? = null,
 ) {
-    val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
     val state = folderEnabled?.let {
         stringResource(if (it) R.string.settings_wallpaper_scroll_on else R.string.settings_wallpaper_scroll_off)
     }
     val muted = folderEnabled == false
     val accessibleTitle = if (title.isBlank()) stringResource(unnamedTitle) else title
+    val resources = LocalResources.current
+    // Popup windows have their own composition locals.
+    val configuration = LocalConfiguration.current
     Row(
         Modifier.fillMaxWidth()
             .then(if (onClick == null) Modifier else Modifier.vesnaFocusRing().clickable(onClick = onClick))
@@ -1021,7 +1033,8 @@ private fun GroupRow(
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 actions.forEach { action ->
-                    DropdownMenuItem(text = { Text(action.label) }, enabled = action.enabled, onClick = { menu = false; action.invoke() })
+                    val label = remember(resources, configuration, action.label) { resources.getString(action.label) }
+                    DropdownMenuItem(text = { Text(label) }, enabled = action.enabled, onClick = { menu = false; action.invoke() })
                 }
             }
         }
@@ -1032,10 +1045,11 @@ private fun GroupRow(
             val threshold = with(LocalDensity.current) { 56.dp.toPx() }
             val moveUp = stringResource(R.string.drawer_groups_move_up)
             val moveDown = stringResource(R.string.drawer_groups_move_down)
+            val moveHandle = stringResource(R.string.drawer_groups_move_handle, accessibleTitle)
             Box(
                 Modifier.size(48.dp)
                     .semantics {
-                        contentDescription = context.getString(R.string.drawer_groups_move_handle, accessibleTitle)
+                        contentDescription = moveHandle
                         customActions = listOf(
                             CustomAccessibilityAction(moveUp) { latestMove(-1); true },
                             CustomAccessibilityAction(moveDown) { latestMove(1); true },
@@ -1122,8 +1136,9 @@ private fun SelectionRow(
     isFolder: Boolean = false,
     enabled: Boolean = true,
 ) {
-    val resources = LocalContext.current.resources
-    val icon = remember(app?.icon, resources) { app?.icon?.constantState?.newDrawable(resources)?.mutate() }
+    val resources = LocalResources.current
+    val configuration = LocalConfiguration.current
+    val icon = remember(app?.icon, resources, configuration) { app?.icon?.constantState?.newDrawable(resources)?.mutate() }
     val unnamedFolder = if (isFolder && label.isBlank()) stringResource(R.string.drawer_folder_unnamed) else null
     val focusRequester = remember { FocusRequester() }
     var hasFocus by remember { mutableStateOf(false) }
@@ -1169,7 +1184,9 @@ private fun groupSummary(keys: List<AppKey>, labels: Map<AppKey, String>, folder
     return names.take(3).joinToString().ifEmpty { stringResource(R.string.drawer_groups_empty) }
 }
 
-internal fun drawerFolderTitle(context: Context, folder: DrawerFolder): String = folder.title ?: context.getString(
+internal fun drawerFolderTitle(context: Context, folder: DrawerFolder): String = drawerFolderTitle(context.resources, folder)
+
+private fun drawerFolderTitle(resources: Resources, folder: DrawerFolder): String = folder.title ?: resources.getString(
     when (requireNotNull(folder.smartCategory)) {
         DrawerSmartCategory.ENTERTAINMENT -> R.string.drawer_group_entertainment
         DrawerSmartCategory.FINANCE -> R.string.drawer_group_finance

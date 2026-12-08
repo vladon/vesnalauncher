@@ -1,11 +1,15 @@
 package dev.vladon.vesna.launcher.settings
 
+import android.content.ContextWrapper
 import android.content.res.Configuration
+import android.content.res.Resources
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageView
 import android.widget.TextView
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.horizontalScroll
@@ -17,6 +21,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.ColorUtils
@@ -156,6 +161,56 @@ class HomeLabelPreviewTest {
                 style.value = style.value.copy(minimumTextToneDifference = 20)
             }
             assertTrue(awaitLabel(requested))
+        }
+    }
+
+    @Test
+    fun launcherPreviewIconRefreshesOnConfigurationChange() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val target = instrumentation.targetContext
+        var iconColor = Color.RED
+        val resources = object : Resources(target.assets, target.resources.displayMetrics, target.resources.configuration) {
+            override fun getDrawable(id: Int, theme: Theme?): Drawable =
+                if (id == R.mipmap.ic_launcher_round) ColorDrawable(iconColor) else super.getDrawable(id, theme)
+        }
+        val configuration = mutableStateOf(Configuration(target.resources.configuration))
+        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                val previewContext = object : ContextWrapper(activity) {
+                    override fun getResources() = resources
+                }
+                activity.setContent {
+                    CompositionLocalProvider(LocalContext provides previewContext, LocalConfiguration provides configuration.value) {
+                        VesnaTheme(dark = false) {
+                            Box(Modifier.width(320.dp)) {
+                                HomeSettingsPreview(emptyList(), 100, 4, true, 100, LabelFont.NORMAL, true, true, SurfaceStyle())
+                            }
+                        }
+                    }
+                }
+            }
+            fun awaitIconColor(expected: Int): Boolean {
+                val deadline = SystemClock.uptimeMillis() + 5_000
+                do {
+                    var matches = false
+                    scenario.onActivity { activity ->
+                        val tile = findTile(activity.window.decorView, target.getString(R.string.app_name))
+                        val drawable = tile?.findViewById<ImageView>(R.id.app_icon)?.drawable as? ColorDrawable
+                        matches = drawable?.color == expected
+                    }
+                    if (matches) return true
+                    SystemClock.sleep(50)
+                } while (SystemClock.uptimeMillis() < deadline)
+                return false
+            }
+            instrumentation.waitForIdleSync()
+            assertTrue("Initial launcher preview icon was not red", awaitIconColor(Color.RED))
+            scenario.onActivity {
+                iconColor = Color.BLUE
+                configuration.value = Configuration(configuration.value).apply { fontScale += .1f }
+            }
+            instrumentation.waitForIdleSync()
+            assertTrue("Launcher preview icon did not refresh to blue", awaitIconColor(Color.BLUE))
         }
     }
 

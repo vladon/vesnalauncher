@@ -1222,8 +1222,10 @@ class HomeActivity : ComponentActivity() {
         LiveHomeIconGeometry.attach(this)
         workspace.viewTreeObserver.addOnGlobalLayoutListener(homeIconGeometryLayoutListener)
         setupDockBackground()
-        dockWallpaperColorsListener?.let {
-            wallpaperManager.addOnColorsChangedListener(it, Handler(Looper.getMainLooper()))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            dockWallpaperColorsListener?.let {
+                wallpaperManager.addOnColorsChangedListener(it, Handler(Looper.getMainLooper()))
+            }
         }
         setupSearchBar()
         // The saved label typography must apply at startup, not only when the
@@ -2046,7 +2048,9 @@ class HomeActivity : ComponentActivity() {
         }
         clearEdgeDrag()
         unregisterScreenOffRelock()
-        dockWallpaperColorsListener?.let { wallpaperManager.removeOnColorsChangedListener(it) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            dockWallpaperColorsListener?.let { wallpaperManager.removeOnColorsChangedListener(it) }
+        }
         workspacePreferences.unregisterListener(workspacePreferenceListener)
         appearance.unregisterIconPackListener(iconPackPreferenceListener)
         widgetHostManager.removeProvidersChangedListener(widgetProvidersChanged)
@@ -5019,22 +5023,35 @@ class HomeActivity : ComponentActivity() {
     }
 
     private fun savePinIconCrop(rename: HomeRename) {
+        if (homeUiState.pinIconLoadJob?.isActive == true) return
         val source = rename.cropBitmap ?: return
-        val encoded = croppedPinIcon(source, rename.cropZoom, rename.cropX, rename.cropY)
-        val image = encoded?.let { parsePinIconOverride(it) as? PinIconOverride.Image }
-        val bitmap = try {
-            image?.let {
-                val bytes = Base64.getDecoder().decode(it.base64)
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        val zoom = rename.cropZoom
+        val x = rename.cropX
+        val y = rename.cropY
+        homeUiState.pinIconLoadJob = lifecycleScope.launch {
+            val (encoded, bitmap) = withContext(Dispatchers.Default) {
+                val encoded = croppedPinIcon(source, zoom, x, y)
+                val image = encoded?.let { parsePinIconOverride(it) as? PinIconOverride.Image }
+                val bitmap = try {
+                    image?.let {
+                        val bytes = Base64.getDecoder().decode(it.base64)
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    }
+                } catch (_: IllegalArgumentException) {
+                    null
+                }
+                encoded to bitmap
             }
-        } catch (_: IllegalArgumentException) {
-            null
+            if (homeUiState.rename !== rename || rename.iconStage != "crop" || rename.cropBitmap !== source || !pinIconCurrent(rename)) {
+                bitmap?.recycle()
+                return@launch
+            }
+            if (encoded == null || bitmap == null) {
+                Toast.makeText(this@HomeActivity, R.string.pin_icon_gallery_unavailable, Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            selectPinIcon(rename, encoded, BitmapDrawable(resources, bitmap))
         }
-        if (encoded == null || bitmap == null) {
-            Toast.makeText(this, R.string.pin_icon_gallery_unavailable, Toast.LENGTH_SHORT).show()
-            return
-        }
-        selectPinIcon(rename, encoded, BitmapDrawable(resources, bitmap))
     }
 
     private fun finishFolderRename(rename: FolderRenameDraft) {

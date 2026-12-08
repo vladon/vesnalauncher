@@ -74,6 +74,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.graphics.toArgb
@@ -188,6 +189,13 @@ internal fun DrawerAdvancedColorSheet(initialColor: Int, onConfirm: (Int) -> Uni
     val saturationGradient = remember(hue, brightness) { listOf(hsvColor(hue, 0f, brightness), hsvColor(hue, 1f, brightness)) }
     val brightnessGradient = remember(hue, saturation) { listOf(Color.Black, hsvColor(hue, saturation, 1f)) }
 
+    val customColorLabel = stringResource(R.string.settings_style_custom_color)
+    val hueLabel = stringResource(R.string.settings_style_hue)
+    val hueValue = stringResource(R.string.settings_style_hue_value, hue.roundToInt())
+    val saturationLabel = stringResource(R.string.settings_style_saturation)
+    val saturationValue = stringResource(R.string.settings_icon_size_value, (saturation * 100f).roundToInt())
+    val brightnessLabel = stringResource(R.string.settings_style_brightness)
+    val brightnessValue = stringResource(R.string.settings_icon_size_value, (brightness * 100f).roundToInt())
     ModalBottomSheet(
         onDismissRequest = ::dismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -240,7 +248,7 @@ internal fun DrawerAdvancedColorSheet(initialColor: Int, onConfirm: (Int) -> Uni
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            stringResource(R.string.settings_style_custom_color),
+                            customColorLabel,
                             Modifier.weight(1f).padding(end = 8.dp),
                             color = previewInk,
                             style = MaterialTheme.typography.bodyLarge,
@@ -272,9 +280,9 @@ internal fun DrawerAdvancedColorSheet(initialColor: Int, onConfirm: (Int) -> Uni
                 }
                 Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 24.dp)) {
                     AdvancedColorSlider(
-                        label = stringResource(R.string.settings_style_hue),
+                        label = hueLabel,
                         value = hue,
-                        valueText = stringResource(R.string.settings_style_hue_value, hue.roundToInt()),
+                        valueText = hueValue,
                         maximum = 360f,
                         gradient = rainbow,
                         thumb = hueThumb,
@@ -282,9 +290,9 @@ internal fun DrawerAdvancedColorSheet(initialColor: Int, onConfirm: (Int) -> Uni
                     )
                     Spacer(Modifier.height(24.dp))
                     AdvancedColorSlider(
-                        label = stringResource(R.string.settings_style_saturation),
+                        label = saturationLabel,
                         value = saturation * 100f,
-                        valueText = stringResource(R.string.settings_icon_size_value, (saturation * 100f).roundToInt()),
+                        valueText = saturationValue,
                         maximum = 100f,
                         gradient = saturationGradient,
                         thumb = preview,
@@ -292,9 +300,9 @@ internal fun DrawerAdvancedColorSheet(initialColor: Int, onConfirm: (Int) -> Uni
                     )
                     Spacer(Modifier.height(24.dp))
                     AdvancedColorSlider(
-                        label = stringResource(R.string.settings_style_brightness),
+                        label = brightnessLabel,
                         value = brightness * 100f,
-                        valueText = stringResource(R.string.settings_icon_size_value, (brightness * 100f).roundToInt()),
+                        valueText = brightnessValue,
                         maximum = 100f,
                         gradient = brightnessGradient,
                         thumb = preview,
@@ -306,6 +314,7 @@ internal fun DrawerAdvancedColorSheet(initialColor: Int, onConfirm: (Int) -> Uni
     }
 
     if (showHexDialog) {
+        val locale = LocalConfiguration.current.locales[0] ?: Locale.ROOT
         Dialog(onDismissRequest = ::closeHexDialog) {
             val windowInfo = LocalWindowInfo.current
             val dialogWindow = (LocalView.current.parent as DialogWindowProvider).window
@@ -395,7 +404,7 @@ internal fun DrawerAdvancedColorSheet(initialColor: Int, onConfirm: (Int) -> Uni
                                     requestFocus { cancelFocus.requestFocus() }
                                     onClick { closeHexDialog(); true }
                                 },
-                        ) { Text(cancelLabel.uppercase(Locale.getDefault())) }
+                        ) { Text(cancelLabel.uppercase(locale)) }
                         TextButton(
                             onClick = ::applyHexDialog,
                             modifier = Modifier.vesnaFocusRing().focusRequester(setFocus)
@@ -407,7 +416,7 @@ internal fun DrawerAdvancedColorSheet(initialColor: Int, onConfirm: (Int) -> Uni
                                     requestFocus { setFocus.requestFocus() }
                                     onClick { applyHexDialog(); true }
                                 },
-                        ) { Text(setLabel.uppercase(Locale.getDefault())) }
+                        ) { Text(setLabel.uppercase(locale)) }
                     }
                 }
             }

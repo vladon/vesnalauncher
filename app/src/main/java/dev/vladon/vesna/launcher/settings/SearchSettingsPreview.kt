@@ -114,6 +114,7 @@ import dev.vladon.vesna.launcher.ui.folderArtwork
 import dev.vladon.vesna.launcher.ui.populateSearchExtras
 import dev.vladon.vesna.launcher.ui.vesnaFocusRing
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -143,6 +144,7 @@ internal fun SearchSettingsPreview(
     modifier: Modifier = Modifier,
     providerCache: SearchProviderCache? = null,
     groupsStore: DrawerGroupsStore? = null,
+    catalogue: StateFlow<List<LauncherApp>>? = null,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -154,7 +156,8 @@ internal fun SearchSettingsPreview(
     val graph = remember(context.applicationContext) { VesnaApplication.graph(context) }
     val store = groupsStore ?: graph.drawerGroups
     val monitor = graph.packageChangeMonitor
-    val apps by graph.controller.drawerApps.collectAsState()
+    val appCatalogue = catalogue ?: graph.controller.drawerApps
+    val apps by appCatalogue.collectAsState()
     val groups by store.state.collectAsState()
     val packageRevision by monitor.revision.collectAsState()
     val shortcutRevision by monitor.shortcutRevision.collectAsState()
@@ -268,7 +271,7 @@ internal fun SearchSettingsPreview(
     }
 
     fun currentEntries(current: PreviewAccess): List<DrawerEntry> = previewEntries(
-        context, AppSearch(graph.controller.drawerApps.value, drawerPreferences.hiddenApps),
+        context, AppSearch(appCatalogue.value, drawerPreferences.hiddenApps),
         store.state.value, current, query, launcherPreferences.foldersEnabled, drawerPreferences.tabBarPlacement,
     )
 
@@ -648,7 +651,7 @@ private fun previewAccessMatches(context: Context, expected: PreviewAccess): Boo
     return actual == expected.profiles
 }
 
-private fun previewAppAvailable(context: Context, app: LauncherApp): Boolean {
+internal fun previewAppAvailable(context: Context, app: LauncherApp): Boolean {
     return try {
         val component = ComponentName(app.key.packageName, app.key.className)
         if (app.isSavedActivity) {
@@ -657,8 +660,10 @@ private fun previewAppAvailable(context: Context, app: LauncherApp): Boolean {
                 (info.permission == null || context.checkSelfPermission(info.permission) == PackageManager.PERMISSION_GRANTED)
         } else {
             val user = context.getSystemService(UserManager::class.java).getUserForSerialNumber(app.key.userSerial) ?: return false
-            context.getSystemService(LauncherApps::class.java)?.getActivityList(app.key.packageName, user)
-                ?.any { it.componentName == component && it.activityInfo.enabled && it.activityInfo.applicationInfo.enabled } == true
+            val launcher = context.getSystemService(LauncherApps::class.java) ?: return false
+            launcher.isPackageEnabled(component.packageName, user) &&
+                launcher.isActivityEnabled(component, user) &&
+                launcher.getActivityList(app.key.packageName, user).any { it.componentName == component }
         }
     } catch (_: PackageManager.NameNotFoundException) {
         false

@@ -3466,7 +3466,7 @@ private fun NumericBadgeColors(palette: LauncherPalette, revision: Long, outline
     val minimumAccentContrast = remember(revision) { NotificationBadges.numericMinimumAccentContrast }
     var expanded by rememberSaveable { mutableStateOf(false) }
     var role by rememberSaveable { mutableStateOf(StyleColorRole.SURFACE) }
-    val background = surfaceColor ?: LocalContext.current.getColor(R.color.notification_dot)
+    val background = surfaceColor ?: colorResource(R.color.notification_dot).toArgb()
     val ink = effectiveTextColor(textColor ?: readableStyleColor(android.graphics.Color.WHITE, background), background, minimumTextToneDifference, minimumContrast)
     val selected = when (role) {
         StyleColorRole.SURFACE -> surfaceColor

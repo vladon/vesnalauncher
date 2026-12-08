@@ -7,6 +7,8 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.LauncherApps
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -16,11 +18,14 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
 import android.os.UserHandle
 import android.os.UserManager
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
@@ -36,9 +41,14 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -49,6 +59,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.vladon.vesna.launcher.R
 import dev.vladon.vesna.launcher.VesnaApplication
+import dev.vladon.vesna.launcher.apps.AppKey
+import dev.vladon.vesna.launcher.apps.LauncherApp
 import dev.vladon.vesna.launcher.data.DrawerFolder
 import dev.vladon.vesna.launcher.data.DrawerGroupsStore
 import dev.vladon.vesna.launcher.data.DrawerTab
@@ -57,9 +69,14 @@ import dev.vladon.vesna.launcher.ui.SearchProvider
 import dev.vladon.vesna.launcher.ui.SearchProviderCache
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.ceil
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -393,6 +410,194 @@ class SearchSettingsPreviewTest {
             assertEquals(launcherLabel(), awaitField().text?.toString())
             assertFalse(awaitField().isFocused)
             assertImeHidden(scenario)
+        }
+    }
+
+    @Test
+    fun disabledLauncherActivityCannotLaunchFromPreviewButEnabledActivityCan() {
+        val graph = VesnaApplication.graph(context)
+        val user = Process.myUserHandle()
+        val serial = context.getSystemService(UserManager::class.java).getSerialNumberForUser(user)
+        val component = ComponentName(context.packageName, "dev.vladon.vesna.launcher.settings.SearchPreviewFixture")
+        val label = "Vesna Search Preview Fixture"
+        val fixture = LauncherApp(AppKey(component.packageName, component.className, serial), label)
+        val catalogue = MutableStateFlow(listOf(fixture))
+        val packages = context.packageManager
+        val originalState = packages.getComponentEnabledSetting(component)
+        val launcher = requireNotNull(context.applicationContext.getSystemService(LauncherApps::class.java))
+        val blockLookup = AtomicBoolean(false)
+        val lookupStarted = CountDownLatch(1)
+        val releaseLookup = CountDownLatch(1)
+        val monitor = instrumentation.addMonitor(component.className, null, true)
+        val packageChanges = LinkedBlockingQueue<Unit>()
+        val packageCallback = object : LauncherApps.Callback() {
+            override fun onPackageChanged(packageName: String, changedUser: UserHandle) {
+                if (packageName == component.packageName && changedUser == user) packageChanges.offer(Unit)
+            }
+            override fun onPackageAdded(packageName: String, user: UserHandle) = Unit
+            override fun onPackageRemoved(packageName: String, user: UserHandle) = Unit
+            override fun onPackagesAvailable(packageNames: Array<out String?>, user: UserHandle, replacing: Boolean) = Unit
+            override fun onPackagesUnavailable(packageNames: Array<out String?>, user: UserHandle, replacing: Boolean) = Unit
+        }
+
+        fun setEnabled(enabled: Boolean) {
+            val state = if (enabled) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+            packages.setComponentEnabledSetting(component, state, PackageManager.DONT_KILL_APP)
+            assertEquals("The fixture component state did not change", state, packages.getComponentEnabledSetting(component))
+            assertTrue("LauncherApps did not observe the fixture state", until { launcher.isActivityEnabled(component, user) == enabled })
+        }
+
+        fun awaitPackageChange() {
+            assertTrue("LauncherApps did not deliver the fixture package change", packageChanges.poll(15, TimeUnit.SECONDS) != null)
+        }
+
+        try {
+            launcher.registerCallback(packageCallback, Handler(Looper.getMainLooper()))
+            assertFalse("The fixture must be a non-saved activity", fixture.isSavedActivity)
+            assertFalse("The fixture must be disabled by default", previewAppAvailable(context, fixture))
+            setEnabled(true)
+            awaitPackageChange()
+            assertTrue("The enabled activity must be available", previewAppAvailable(context, fixture))
+
+            ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    val wrapper = object : ContextWrapper(activity) {
+                        override fun getSharedPreferences(name: String, mode: Int) =
+                            if (name == "vesna_launcher") context.getSharedPreferences(fixtureName, mode)
+                            else super.getSharedPreferences(name, mode)
+
+                        override fun getSystemService(name: String): Any? {
+                            if (name == Context.LAUNCHER_APPS_SERVICE && blockLookup.get() &&
+                                Looper.myLooper() != Looper.getMainLooper()
+                            ) {
+                                lookupStarted.countDown()
+                                check(releaseLookup.await(10, TimeUnit.SECONDS)) { "Preview lookup remained blocked" }
+                            }
+                            return super.getSystemService(name)
+                        }
+                    }
+                    activity.setContent {
+                        CompositionLocalProvider(LocalContext provides wrapper) {
+                            VesnaTheme(dark = false) {
+                                SearchSettingsPreview(
+                                    mode = LauncherSearchMode.IMMERSIVE,
+                                    modeLabel = activity.getString(R.string.search_settings_mode_immersive),
+                                    limitApps = true,
+                                    folders = false,
+                                    microresults = false,
+                                    shortcuts = false,
+                                    privateKeyboard = true,
+                                    externalActions = false,
+                                    hiddenApps = emptySet(),
+                                    height = 300.dp,
+                                    wallpaperActive = false,
+                                    catalogue = catalogue,
+                                )
+                            }
+                        }
+                    }
+                }
+                setQuery(label)
+                var semanticsDescription = ""
+                fun fixtureBounds(requireFocus: Boolean = false): Rect? {
+                    var result: Rect? = null
+                    scenario.onActivity { activity ->
+                        if (requireFocus && !activity.window.decorView.hasWindowFocus()) return@onActivity
+                        fun composeRoot(view: View): RootForTest? {
+                            if (view is RootForTest) return view
+                            if (view is ViewGroup) {
+                                for (index in 0 until view.childCount) {
+                                    composeRoot(view.getChildAt(index))?.let { return it }
+                                }
+                            }
+                            return null
+                        }
+                        val root = composeRoot(activity.window.decorView)
+                        val nodes = root?.semanticsOwner?.getAllSemanticsNodes(mergingEnabled = true)
+                        semanticsDescription = nodes?.mapNotNull { it.config.getOrNull(SemanticsProperties.ContentDescription) }.toString()
+                        val tile = nodes?.singleOrNull {
+                            it.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(label) == true &&
+                                it.config.contains(SemanticsActions.OnClick) &&
+                                !it.config.contains(SemanticsProperties.Disabled)
+                        }
+                        val bounds = tile?.boundsInWindow
+                        if (bounds != null && !bounds.isEmpty) {
+                            val origin = IntArray(2)
+                            activity.window.decorView.getLocationOnScreen(origin)
+                            result = Rect(
+                                (bounds.left + origin[0]).roundToInt(), (bounds.top + origin[1]).roundToInt(),
+                                (bounds.right + origin[0]).roundToInt(), (bounds.bottom + origin[1]).roundToInt(),
+                            )
+                        }
+                    }
+                    return result
+                }
+                fun awaitFixtureBounds(): Rect {
+                    var bounds: Rect? = null
+                    if (!until { fixtureBounds(requireFocus = true).also { bounds = it } != null }) {
+                        throw AssertionError("Missing clickable fixture semantics: $semanticsDescription")
+                    }
+                    return requireNotNull(bounds)
+                }
+                fun tapFixture(bounds: Rect) {
+                    val time = SystemClock.uptimeMillis()
+                    val down = MotionEvent.obtain(time, time, MotionEvent.ACTION_DOWN, bounds.exactCenterX(), bounds.exactCenterY(), 0)
+                    val up = MotionEvent.obtain(time, time + 40, MotionEvent.ACTION_UP, bounds.exactCenterX(), bounds.exactCenterY(), 0)
+                    down.source = InputDevice.SOURCE_TOUCHSCREEN
+                    up.source = InputDevice.SOURCE_TOUCHSCREEN
+                    try {
+                        assertTrue("Fixture pointer down was not delivered", automation.injectInputEvent(down, true))
+                        assertTrue("Fixture pointer up was not delivered", automation.injectInputEvent(up, true))
+                    } finally {
+                        down.recycle()
+                        up.recycle()
+                    }
+                }
+                val stale = awaitFixtureBounds()
+                blockLookup.set(true)
+                tapFixture(stale)
+                assertTrue("The preview did not start checking profile access", lookupStarted.await(5, TimeUnit.SECONDS))
+                setEnabled(false)
+                assertFalse("A disabled launcher activity must not pass the launch gate", previewAppAvailable(context, fixture))
+                graph.packageChangeMonitor.callback.onPackageChanged(component.packageName, user)
+                catalogue.value = emptyList()
+                blockLookup.set(false)
+                releaseLookup.countDown()
+                awaitPackageChange()
+                assertTrue("The disabled result remained visible", until { fixtureBounds() == null })
+                instrumentation.waitForIdleSync()
+                assertEquals("The disabled activity must not launch", 0, monitor.hits)
+
+                setEnabled(true)
+                awaitPackageChange()
+                assertTrue("The re-enabled activity must be available", previewAppAvailable(context, fixture))
+                catalogue.value = listOf(fixture)
+                val enabledBounds = awaitFixtureBounds()
+                val revisionAtTap = graph.packageChangeMonitor.revision.value
+                tapFixture(enabledBounds)
+                if (!until { monitor.hits == 1 }) {
+                    var focused = false
+                    scenario.onActivity { focused = it.window.decorView.hasWindowFocus() }
+                    throw AssertionError(
+                        "The enabled activity did not launch: hits=${monitor.hits}, focused=$focused, " +
+                            "bounds=${fixtureBounds()}, package revision=$revisionAtTap->${graph.packageChangeMonitor.revision.value}, " +
+                            "available=${previewAppAvailable(context, fixture)}",
+                    )
+                }
+            }
+        } finally {
+            blockLookup.set(false)
+            releaseLookup.countDown()
+            try {
+                packages.setComponentEnabledSetting(component, originalState, PackageManager.DONT_KILL_APP)
+                assertEquals("Unable to restore fixture state", originalState, packages.getComponentEnabledSetting(component))
+            } finally {
+                try {
+                    launcher.unregisterCallback(packageCallback)
+                } finally {
+                    instrumentation.removeMonitor(monitor)
+                }
+            }
         }
     }
 

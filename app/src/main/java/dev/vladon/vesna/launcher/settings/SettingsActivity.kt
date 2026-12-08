@@ -263,7 +263,9 @@ class SettingsActivity : ComponentActivity() {
         drawerPreferences = DrawerPreferences(this)
         readPreferences()
         refreshNotificationAccess()
-        paletteWallpaperListener?.let { wallpaperManager.addOnColorsChangedListener(it, Handler(Looper.getMainLooper())) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            paletteWallpaperListener?.let { wallpaperManager.addOnColorsChangedListener(it, Handler(Looper.getMainLooper())) }
+        }
         workspace.registerListener(iconScalePreferenceListener)
         // View-layer launcher controls take their palette roles from the activity theme.
         if (palette.overlayStyle != 0) theme.applyStyle(palette.overlayStyle, true)
@@ -716,7 +718,9 @@ class SettingsActivity : ComponentActivity() {
 
     override fun onDestroy() {
         workspace.unregisterListener(iconScalePreferenceListener)
-        paletteWallpaperListener?.let { wallpaperManager.removeOnColorsChangedListener(it) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            paletteWallpaperListener?.let { wallpaperManager.removeOnColorsChangedListener(it) }
+        }
         window.decorView.removeOnLayoutChangeListener(scaleViewportListener)
         super.onDestroy()
     }

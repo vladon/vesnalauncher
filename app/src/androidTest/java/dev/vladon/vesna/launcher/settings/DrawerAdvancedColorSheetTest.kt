@@ -22,6 +22,8 @@ import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.saveable.SaveableStateRegistry
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
@@ -56,6 +58,96 @@ class DrawerAdvancedColorSheetTest {
     private var largeText = false
     private var dark = false
     private var keepOpenOnConfirm = false
+
+    @Test
+    fun hexDialogKeepsDraftAndAccessibleActionsAcrossLocaleChanges() {
+        val englishConfiguration = Configuration(context.resources.configuration).apply { setLocale(Locale.US) }
+        val russianConfiguration = Configuration(context.resources.configuration).apply { setLocale(Locale("ru")) }
+        val english = context.createConfigurationContext(englishConfiguration)
+        val russian = context.createConfigurationContext(russianConfiguration)
+        val useRussian = mutableStateOf(false)
+        val serviceInfo = automation.serviceInfo
+        val originalFlags = serviceInfo.flags
+        try {
+            serviceInfo.flags = originalFlags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            automation.serviceInfo = serviceInfo
+            ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    activity.setContent {
+                        CompositionLocalProvider(
+                            LocalContext provides if (useRussian.value) russian else english,
+                            LocalConfiguration provides if (useRussian.value) russianConfiguration else englishConfiguration,
+                        ) {
+                            VesnaTheme(dark = false) {
+                                DrawerAdvancedColorSheet(
+                                    initialColor = Color.RED,
+                                    onConfirm = { committedColor.set(it); commits.incrementAndGet() },
+                                    onDismiss = { dismissals.incrementAndGet() },
+                                )
+                            }
+                        }
+                    }
+                }
+                fun findNode(description: String, editable: Boolean = false, slider: Boolean = false): AccessibilityNodeInfo? {
+                    if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
+                    fun search(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+                        if (!node.refresh() || !node.isVisibleToUser) return null
+                        if (node.contentDescription?.toString() == description &&
+                            when {
+                                editable -> node.isEditable
+                                slider -> node.rangeInfo != null
+                                else -> node.isClickable && !node.isEditable
+                            }
+                        ) return node
+                        for (index in 0 until node.childCount) {
+                            node.getChild(index)?.let { search(it)?.let { found -> return found } }
+                        }
+                        return null
+                    }
+                    return automation.windows.asSequence()
+                        .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+                        .sortedByDescending { it.layer }
+                        .mapNotNull { it.root }
+                        .filter { it.packageName?.toString() == context.packageName }
+                        .mapNotNull(::search)
+                        .firstOrNull()
+                }
+                fun requireNode(description: String, editable: Boolean = false): AccessibilityNodeInfo {
+                    var found: AccessibilityNodeInfo? = null
+                    assertTrue(until { findNode(description, editable).also { found = it } != null })
+                    return requireNotNull(found)
+                }
+                val englishHex = english.getString(R.string.drawer_color_hex)
+                assertTrue(until { findNode(english.getString(R.string.settings_style_hue), slider = true) != null })
+                assertTrue(requireNode(englishHex).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                val draft = requireNode(englishHex, editable = true)
+                val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "123456") }
+                assertTrue(draft.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args))
+                assertTrue(until { findNode(englishHex, editable = true)?.text?.toString() == "123456" })
+
+                scenario.onActivity { useRussian.value = true }
+                val russianHex = russian.getString(R.string.drawer_color_hex)
+                assertTrue(until { findNode(russianHex, editable = true)?.text?.toString() == "123456" })
+                val set = requireNode(russian.getString(R.string.drawer_color_set))
+                assertEquals("android.widget.Button", set.className.toString())
+                assertTrue(set.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                assertTrue(until {
+                    findNode(russianHex)?.let { AccessibilityNodeInfoCompat.wrap(it).stateDescription?.toString() } == "#123456"
+                })
+                assertTrue(until {
+                    findNode(russian.getString(R.string.settings_style_hue), slider = true)
+                        ?.rangeInfo?.current?.let { abs(it - 210f) < .02f } == true
+                })
+                assertTrue(requireNode(russian.getString(R.string.rename_save)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                assertTrue(until { commits.get() == 1 })
+                assertEquals(0xFF123456.toInt(), committedColor.get())
+                assertEquals(0, dismissals.get())
+            }
+        } finally {
+            serviceInfo.flags = originalFlags
+            automation.serviceInfo = serviceInfo
+        }
+    }
 
     @Test
     fun hexAndSlidersStaySynchronizedWithoutRoundingDrift() {

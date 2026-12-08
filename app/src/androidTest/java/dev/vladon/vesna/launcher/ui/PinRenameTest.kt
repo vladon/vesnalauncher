@@ -2736,6 +2736,7 @@ class PinRenameTest {
                 val button = generateSequence(node) { it.parent }.firstOrNull { it.isClickable && it.isEnabled }
                 button?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
             }
+            await("The crop finishes and returns to the pin editor") { editorHasWindowFocus() }
         }
 
         fun awaitProfileDraft(serial: Long, draft: String) {

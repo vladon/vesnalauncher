@@ -63,8 +63,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -210,15 +212,21 @@ internal fun SearchProvidersScreen(onBack: () -> Unit) {
     }
 
     if (editing) {
+        val resources = LocalResources.current
         val trimmedName = editorName.trim()
         val nameValid = validSearchProviderName(trimmedName)
         val urlValid = validSearchProviderTemplate(editorUrl)
         val duplicate = nameValid && urlValid && (
             searchProviderConflict(providers, editingId, trimmedName, editorUrl) ||
                 (providers.firstOrNull { it.id == editingId && it.isCustom }?.name?.equals(trimmedName, ignoreCase = true) != true &&
-                    providers.any { !it.isCustom && context.getString(searchProviderLabel(it.id)).equals(trimmedName, ignoreCase = true) })
+                    providers.any { !it.isCustom && resources.getString(searchProviderLabel(it.id)).equals(trimmedName, ignoreCase = true) })
             )
         fun dismiss() { keyboard?.hide(); editing = false }
+        val title = stringResource(if (editingId == null) R.string.search_provider_add else R.string.search_provider_edit)
+        val urlHelp = stringResource(if (editorUrl.isNotEmpty() && !urlValid) R.string.search_provider_invalid_url else R.string.search_provider_url_help)
+        val nameError = if (duplicate || (editorName.isNotEmpty() && !nameValid)) stringResource(if (duplicate) R.string.search_provider_duplicate else R.string.search_provider_invalid_name) else null
+        val okLabel = stringResource(R.string.drawer_groups_ok)
+        val cancelLabel = stringResource(R.string.drawer_groups_cancel)
         val urlLabel = stringResource(R.string.search_provider_url)
         val nameLabel = stringResource(R.string.search_provider_name)
         val fieldColors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = MaterialTheme.colorScheme.onSurface)
@@ -230,7 +238,7 @@ internal fun SearchProvidersScreen(onBack: () -> Unit) {
                 val window = (LocalView.current.parent as DialogWindowProvider).window
                 SideEffect { window.setDimAmount(0.32f) }
                 Text(
-                    stringResource(if (editingId == null) R.string.search_provider_add else R.string.search_provider_edit),
+                    title,
                     modifier = Modifier.fillMaxWidth(),
                     textAlign = TextAlign.Center,
                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold, fontSize = 19.sp, lineHeight = 28.sp),
@@ -249,7 +257,7 @@ internal fun SearchProvidersScreen(onBack: () -> Unit) {
                         colors = fieldColors,
                     )
                     Text(
-                        stringResource(if (editorUrl.isNotEmpty() && !urlValid) R.string.search_provider_invalid_url else R.string.search_provider_url_help),
+                        urlHelp,
                         style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
                         color = if (editorUrl.isNotEmpty() && !urlValid) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                     )
@@ -269,9 +277,9 @@ internal fun SearchProvidersScreen(onBack: () -> Unit) {
                         isError = (editorName.isNotEmpty() && !nameValid) || duplicate,
                         colors = fieldColors,
                     )
-                    if (duplicate || (editorName.isNotEmpty() && !nameValid)) {
+                    if (nameError != null) {
                         Text(
-                            stringResource(if (duplicate) R.string.search_provider_duplicate else R.string.search_provider_invalid_name),
+                            nameError,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.error,
                         )
@@ -291,9 +299,9 @@ internal fun SearchProvidersScreen(onBack: () -> Unit) {
                         }
                         dismiss()
                     },
-                ) { Text(stringResource(R.string.drawer_groups_ok)) }
+                ) { Text(okLabel) }
             },
-            dismissButton = { TextButton(onClick = ::dismiss, modifier = Modifier.offset(x = (-8).dp, y = 6.dp)) { Text(stringResource(R.string.drawer_groups_cancel)) } },
+            dismissButton = { TextButton(onClick = ::dismiss, modifier = Modifier.offset(x = (-8).dp, y = 6.dp)) { Text(cancelLabel) } },
         )
     }
 
@@ -326,10 +334,12 @@ private fun SearchProviderRow(
     onDelete: () -> Unit,
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
+    val configuration = LocalConfiguration.current
     val label = provider.name ?: stringResource(searchProviderLabel(provider.id))
-    val icon = remember(context, provider.id, provider.template, packageRevision) {
+    val icon = remember(context, configuration, resources, provider.id, provider.template, packageRevision) {
         val resource = searchProviderIcon(provider.id)
-        if (resource != 0) context.getDrawable(resource) else resolveSearchProviders(context, listOf(provider), includeDisabled = true).firstOrNull()?.icon
+        if (resource != 0) resources.getDrawable(resource, context.theme) else resolveSearchProviders(context, listOf(provider), includeDisabled = true).firstOrNull()?.icon
     }
     val grayscale = remember { ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) }) }
     var infoOpen by rememberSaveable { mutableStateOf(false) }
@@ -338,6 +348,8 @@ private fun SearchProviderRow(
     val threshold = with(LocalDensity.current) { 68.dp.toPx() }
     val moveUp = stringResource(R.string.drawer_groups_move_up)
     val moveDown = stringResource(R.string.drawer_groups_move_down)
+    val moveHandle = stringResource(R.string.search_provider_move_handle, label)
+    val optionsLabel = stringResource(R.string.search_provider_options, label)
     Row(
         Modifier.fillMaxWidth().heightIn(min = 68.dp).padding(start = 16.dp, end = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -346,7 +358,7 @@ private fun SearchProviderRow(
             AndroidView(
                 factory = { ImageView(it).apply { scaleType = ImageView.ScaleType.FIT_CENTER; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO } },
                 update = {
-                    it.setImageDrawable(icon.constantState?.newDrawable(context.resources)?.mutate() ?: icon)
+                    it.setImageDrawable(icon.constantState?.newDrawable(resources)?.mutate() ?: icon)
                     it.colorFilter = if (provider.enabled) null else grayscale
                 },
                 modifier = Modifier.size(36.dp).padding(6.dp),
@@ -394,8 +406,8 @@ private fun SearchProviderRow(
                 Modifier.size(48.dp).vesnaFocusRing()
                     .clickable(role = Role.Button) { menu = true }
                     .semantics {
-                        contentDescription = context.getString(R.string.search_provider_move_handle, label)
-                        onClick(label = context.getString(R.string.search_provider_options, label)) { menu = true; true }
+                        contentDescription = moveHandle
+                        onClick(label = optionsLabel) { menu = true; true }
                         customActions = listOfNotNull(
                             if (canMoveUp) CustomAccessibilityAction(moveUp) { latestMove(-1) } else null,
                             if (canMoveDown) CustomAccessibilityAction(moveDown) { latestMove(1) } else null,

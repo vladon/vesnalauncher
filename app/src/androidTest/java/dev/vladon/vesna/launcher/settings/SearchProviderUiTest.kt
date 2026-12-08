@@ -2,14 +2,24 @@ package dev.vladon.vesna.launcher.settings
 
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.res.Configuration
+import android.content.res.Resources
+import android.graphics.Color
 import android.graphics.Rect
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
 import android.os.Bundle
 import android.os.SystemClock
+import android.view.View
+import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.ImageView
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.saveable.SaveableStateRegistry
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -19,6 +29,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.vladon.vesna.launcher.R
+import java.util.Locale
 import java.util.UUID
 import kotlin.math.ceil
 import org.junit.After
@@ -169,6 +180,123 @@ class SearchProviderUiTest {
             recreate(scenario)
             val restored = awaitNode { it.isCheckable && it.contentDescription?.toString() == label }
             assertTrue(restored.isChecked)
+        }
+    }
+
+    @Test
+    fun localeChangeUpdatesDuplicateValidationAndAccessibleActions() {
+        fun localized(language: String): Context {
+            val configuration = Configuration(context.resources.configuration).apply { setLocale(Locale.forLanguageTag(language)) }
+            return context.createConfigurationContext(configuration)
+        }
+        val english = localized("en")
+        val russian = localized("ru")
+        var current = english
+        val configuration = mutableStateOf(Configuration(english.resources.configuration))
+        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                val isolated = object : ContextWrapper(activity) {
+                    override fun getResources() = current.resources
+                    override fun getSharedPreferences(name: String, mode: Int) =
+                        context.getSharedPreferences("$prefix-$name", mode)
+                }
+                activity.setContent {
+                    CompositionLocalProvider(
+                        LocalContext provides isolated,
+                        LocalConfiguration provides configuration.value,
+                        LocalSaveableStateRegistry provides registry,
+                    ) {
+                        VesnaTheme(dark = false) { SearchProvidersScreen(onBack = {}) }
+                    }
+                }
+            }
+            fun handle(localized: Context): AccessibilityNodeInfo {
+                val label = localized.getString(R.string.search_provider_maps)
+                val description = localized.getString(R.string.search_provider_move_handle, label)
+                return awaitNode(description) { it.contentDescription?.toString() == description }
+            }
+            fun assertOptionsAction(node: AccessibilityNodeInfo, localized: Context) {
+                val label = localized.getString(R.string.search_provider_maps)
+                val actionLabel = localized.getString(R.string.search_provider_options, label)
+                assertTrue(node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK && it.label?.toString() == actionLabel })
+            }
+            assertOptionsAction(handle(english), english)
+            clickDescription(english.getString(R.string.search_provider_add))
+            setField(0, "https://vesna-search.invalid/?q=%s")
+            setField(1, russian.getString(R.string.search_provider_maps))
+            assertTrue(until { button(english.getString(R.string.drawer_groups_ok)).isEnabled })
+            scenario.onActivity {
+                current = russian
+                configuration.value = Configuration(russian.resources.configuration)
+            }
+            val duplicate = russian.getString(R.string.search_provider_duplicate)
+            assertNotNull(awaitNode(duplicate) { it.hasLabel(duplicate) })
+            assertTrue(until { !button(russian.getString(R.string.drawer_groups_ok)).isEnabled })
+            val russianTitle = russian.getString(R.string.search_provider_add)
+            val russianHelp = russian.getString(R.string.search_provider_url_help)
+            assertNotNull(awaitNode(russianTitle) { it.hasLabel(russianTitle) })
+            assertNotNull(awaitNode(russianHelp) { it.hasLabel(russianHelp) })
+            assertTrue(until {
+                val currentFields = fields()
+                currentFields.size == 2 &&
+                    currentFields[0].text?.toString() == "https://vesna-search.invalid/?q=%s" &&
+                    currentFields[1].text?.toString() == russian.getString(R.string.search_provider_maps)
+            })
+            scenario.onActivity {
+                current = english
+                configuration.value = Configuration(english.resources.configuration)
+            }
+            val englishTitle = english.getString(R.string.search_provider_add)
+            val englishHelp = english.getString(R.string.search_provider_url_help)
+            assertNotNull(awaitNode(englishTitle) { it.hasLabel(englishTitle) })
+            assertNotNull(awaitNode(englishHelp) { it.hasLabel(englishHelp) })
+            assertTrue(until { button(english.getString(R.string.drawer_groups_ok)).isEnabled })
+            scenario.onActivity {
+                current = russian
+                configuration.value = Configuration(russian.resources.configuration)
+            }
+            assertNotNull(awaitNode(duplicate) { it.hasLabel(duplicate) })
+            assertTrue(until { !button(russian.getString(R.string.drawer_groups_ok)).isEnabled })
+            clickButton(russian.getString(R.string.drawer_groups_cancel))
+            assertOptionsAction(handle(russian), russian)
+        }
+    }
+
+    @Test
+    fun builtInProviderIconRefreshesOnConfigurationChange() {
+        var iconColor = Color.RED
+        val resources = object : Resources(context.assets, context.resources.displayMetrics, context.resources.configuration) {
+            override fun getDrawable(id: Int, theme: Theme?): Drawable =
+                if (id == R.drawable.ic_search_provider_google) ColorDrawable(iconColor) else super.getDrawable(id, theme)
+        }
+        val configuration = mutableStateOf(Configuration(context.resources.configuration))
+        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                val isolated = object : ContextWrapper(activity) {
+                    override fun getResources() = resources
+                    override fun getSharedPreferences(name: String, mode: Int) =
+                        context.getSharedPreferences("$prefix-$name", mode)
+                }
+                activity.setContent {
+                    CompositionLocalProvider(LocalContext provides isolated, LocalConfiguration provides configuration.value) {
+                        VesnaTheme(dark = false) { SearchProvidersScreen(onBack = {}) }
+                    }
+                }
+            }
+            fun hasIcon(view: View, color: Int): Boolean =
+                (view is ImageView && (view.drawable as? ColorDrawable)?.color == color) ||
+                    (view is ViewGroup && (0 until view.childCount).any { hasIcon(view.getChildAt(it), color) })
+            fun iconVisible(color: Int): Boolean {
+                var found = false
+                scenario.onActivity { found = hasIcon(it.window.decorView, color) }
+                return found
+            }
+            assertTrue(until { iconVisible(Color.RED) })
+            scenario.onActivity {
+                iconColor = Color.BLUE
+                configuration.value = Configuration(configuration.value).apply { fontScale += .1f }
+            }
+            assertTrue(until { iconVisible(Color.BLUE) })
         }
     }
 

@@ -55,9 +55,11 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -642,8 +644,12 @@ internal fun HomeSettingsPreview(
     style: SurfaceStyle,
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
+    val configuration = LocalConfiguration.current
     val ownPackage = context.packageName
     val ownLabel = stringResource(R.string.app_name)
+    val ownIcon = remember(context, resources, configuration) { resources.getDrawable(R.mipmap.ic_launcher_round, context.theme) }
+    val ownContent = remember(ownLabel, ownIcon) { ownLabel to ownIcon }
     val sample = remember(apps, ownPackage) {
         val available = apps.filter { it.packageName != ownPackage && it.icon?.constantState != null }
         val preferred = listOf("calculator", "deskclock", "messaging").map { kind ->
@@ -653,9 +659,9 @@ internal fun HomeSettingsPreview(
         preferred.map { it ?: if (fallback.hasNext()) fallback.next() else null }.filterNotNull()
     }
     val lineHeight = with(LocalDensity.current) { (14.sp * (labelPercent / 100f)).toDp() }
-    val artworkSize = with(LocalDensity.current) { context.resources.getDimensionPixelSize(R.dimen.app_icon_artwork_size).toDp() }
+    val artworkSize = with(LocalDensity.current) { resources.getDimensionPixelSize(R.dimen.app_icon_artwork_size).toDp() }
     val tileHeight = maxOf(106.dp, artworkSize * (percent / 100f) + 4.dp + lineHeight * 3)
-    BoxWithConstraints(Modifier.fillMaxWidth().clearAndSetSemantics {}) {
+    Box(Modifier.fillMaxWidth().clearAndSetSemantics {}) {
         val background = Brush.linearGradient(
             0f to Color(0xFF7F9AC6), .30f to Color(0xFF496A9F), .58f to Color(0xFF182033), 1f to Color(0xFF12131C),
         )
@@ -684,10 +690,10 @@ internal fun HomeSettingsPreview(
                         it.setWorkspaceLabelOptions(labelShadow, labelSingleLine)
                         it.setWallpaperLabelColor(style.text, style.minimumTextContrast, style.minimumTextToneDifference, homeLabelReferenceBackground(style.surface))
                         it.setLabelTypography(labelPercent, labelFont)
-                        val content = app ?: ownLabel
+                        val content = app ?: ownContent
                         if (it.tag != content) {
                             val label = app?.label ?: ownLabel
-                            it.bindContent(app?.icon ?: context.getDrawable(R.mipmap.ic_launcher_round), label, label)
+                            it.bindContent(app?.icon ?: ownIcon, label, label)
                             it.tag = content
                         }
                         it.setAppNameVisible(showLabels)

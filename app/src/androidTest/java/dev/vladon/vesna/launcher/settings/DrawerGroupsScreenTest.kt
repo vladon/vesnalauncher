@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.UiAutomation
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.res.Configuration
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
@@ -17,6 +18,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.saveable.SaveableStateRegistry
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Density
@@ -41,6 +43,7 @@ import dev.vladon.vesna.launcher.data.DrawerProfileLifecycle
 import dev.vladon.vesna.launcher.data.DrawerSmartCategory
 import dev.vladon.vesna.launcher.data.DrawerTab
 import java.io.File
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -138,6 +141,85 @@ class DrawerGroupsScreenTest {
                 findDescription(context.getString(R.string.drawer_groups_add_tab)) != null
             })
         }
+
+    @Test
+    fun openGroupMenuAndUnnamedActionsFollowLocaleChanges() {
+        val tab = DrawerTab(title = "")
+        store.addTab(tab)
+        val englishConfiguration = Configuration(context.resources.configuration).apply { setLocale(Locale.ENGLISH) }
+        val russianConfiguration = Configuration(context.resources.configuration).apply { setLocale(Locale("ru")) }
+        fun localized(configuration: Configuration): Context =
+            object : ContextWrapper(context.createConfigurationContext(configuration)) {
+                override fun getSharedPreferences(name: String, mode: Int) = isolated.getSharedPreferences(name, mode)
+            }
+        val english = localized(englishConfiguration)
+        val russian = localized(russianConfiguration)
+        val useRussian = mutableStateOf(false)
+
+        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.setContent {
+                    CompositionLocalProvider(
+                        LocalContext provides if (useRussian.value) russian else english,
+                        LocalConfiguration provides if (useRussian.value) russianConfiguration else englishConfiguration,
+                    ) {
+                        VesnaTheme(dark = false) {
+                            DrawerGroupsContent(
+                                store = store,
+                                profileSource = profileSource,
+                                apps = apps.value,
+                                availableSerials = setOf(10L, 11L),
+                                hasWorkProfile = true,
+                                personalSerial = 10L,
+                                profilesAvailable = true,
+                                discovered = DrawerSmartCategory.entries.associateWith { emptyList<AppKey>() },
+                                metadataComplete = true,
+                                onRetryDiscovery = {},
+                                onBack = {},
+                                onConvert = { _, _ -> },
+                            )
+                        }
+                    }
+                }
+            }
+            val englishTitle = english.getString(R.string.drawer_tab_unnamed)
+            val russianTitle = russian.getString(R.string.drawer_tab_unnamed)
+            assertTrue(reveal(true) { findDescription(english.getString(R.string.drawer_groups_move_handle, englishTitle)) } != null)
+            tapDescription(english.getString(R.string.drawer_groups_options, englishTitle))
+            assertTrue(until { findText(english.getString(R.string.drawer_groups_edit)) != null })
+
+            scenario.onActivity { useRussian.value = true }
+            assertTrue("Open group menu did not update to Russian", until { findText(russian.getString(R.string.drawer_groups_edit)) != null })
+            tapText(russian.getString(R.string.drawer_groups_delete))
+            assertTrue(until { findText(russian.getString(R.string.drawer_groups_delete_title, russianTitle)) != null })
+            scenario.onActivity { useRussian.value = false }
+            assertTrue(until { findText(english.getString(R.string.drawer_groups_delete_title, englishTitle)) != null })
+            tapText(english.getString(R.string.drawer_groups_cancel))
+            assertTrue(store.state.value.tabs.any { it.id == tab.id })
+            scenario.onActivity { useRussian.value = true }
+            assertTrue(reveal(true) { findDescription(russian.getString(R.string.drawer_groups_move_handle, russianTitle)) } != null)
+
+            val category = DrawerSmartCategory.GAMES
+            val games = russian.getString(R.string.drawer_group_games)
+            val wasEnabled = store.state.value.folders.single { it.smartCategory == category }.enabled
+            tapDescription(russian.getString(R.string.drawer_groups_options, games))
+            tapText(russian.getString(if (wasEnabled) R.string.drawer_groups_disable else R.string.drawer_groups_enable))
+            assertTrue(until { store.state.value.folders.single { it.smartCategory == category }.enabled != wasEnabled })
+
+            tapDescription(russian.getString(R.string.drawer_groups_options, russianTitle))
+            tapText(russian.getString(R.string.drawer_groups_select_apps))
+            assertTrue(until { findDescription(russian.getString(R.string.drawer_groups_back_list)) != null })
+            scenario.onActivity { useRussian.value = false }
+            assertTrue(until { findDescription(english.getString(R.string.drawer_groups_back_list)) != null })
+            back()
+
+            tapDescription(english.getString(R.string.drawer_groups_options, englishTitle))
+            tapText(english.getString(R.string.drawer_groups_delete))
+            assertTrue(until { findText(english.getString(R.string.drawer_groups_delete_title, englishTitle)) != null })
+            tapText(english.getString(R.string.drawer_groups_delete))
+            assertTrue(until { store.state.value.tabs.none { it.id == tab.id } })
+        }
+    }
 
     @Test
     fun groupsListRestoresViewportAfterKeyboardAndColorPickerClose() {

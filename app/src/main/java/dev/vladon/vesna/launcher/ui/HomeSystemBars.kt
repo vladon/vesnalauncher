@@ -12,6 +12,8 @@ import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.widget.FrameLayout
+import androidx.annotation.RequiresApi
+import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.Insets
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -102,6 +104,9 @@ internal class HomeSystemBars(
             !transparentStatus -> if (darkStatus) Color.WHITE else Color.BLACK
             explicitIcons && preferences.darkStatusIcons == DarkStatusIcons.ON -> 0xC0FFFFFF.toInt()
             explicitIcons && preferences.darkStatusIcons == DarkStatusIcons.OFF -> 0x99000000.toInt()
+            // Older Android versions do not expose the wallpaper's contrast hints.
+            explicitIcons && preferences.darkStatusIcons == DarkStatusIcons.AUTO && !surfaceIsDrawer &&
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.S -> if (darkStatus) 0xC0FFFFFF.toInt() else 0x99000000.toInt()
             else -> Color.TRANSPARENT
         }
         scrim.setColors(statusColor, if (transparentNavigation) Color.TRANSPARENT else Color.BLACK)
@@ -126,7 +131,17 @@ internal class HomeSystemBars(
         } catch (_: SecurityException) {
             null
         }
-        return colors != null && colors.colorHints and WallpaperColors.HINT_SUPPORTS_DARK_TEXT != 0
+        return wallpaperColorsSupportDarkText(colors)
+    }
+}
+
+@RequiresApi(Build.VERSION_CODES.O_MR1)
+internal fun wallpaperColorsSupportDarkText(colors: WallpaperColors?): Boolean {
+    if (colors == null) return false
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        colors.colorHints and WallpaperColors.HINT_SUPPORTS_DARK_TEXT != 0
+    } else {
+        ColorUtils.calculateLuminance(colors.primaryColor.toArgb()) > 0.5
     }
 }
 

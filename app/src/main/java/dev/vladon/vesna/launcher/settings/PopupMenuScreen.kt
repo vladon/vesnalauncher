@@ -234,10 +234,11 @@ private fun PopupActionRow(
     onHome: ((Boolean) -> Unit)?,
     onDrawer: (Boolean) -> Unit,
 ) {
-    val context = LocalContext.current
     val actionLabel = stringResource(label)
     val homeLabel = stringResource(R.string.settings_popup_home)
     val drawerLabel = stringResource(R.string.settings_popup_drawer)
+    val homeDescription = stringResource(R.string.settings_popup_action_description, actionLabel, homeLabel)
+    val drawerDescription = stringResource(R.string.settings_popup_action_description, actionLabel, drawerLabel)
     Row(Modifier.fillMaxWidth().heightIn(min = 68.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(24.dp))
         Text(actionLabel, Modifier.weight(1f).padding(horizontal = 16.dp), style = homePreferenceStyle())
@@ -245,7 +246,7 @@ private fun PopupActionRow(
             if (home != null && onHome != null) {
                 Box(Modifier.size(48.dp).vesnaFocusRing()
                     .toggleable(value = home, role = Role.Checkbox, onValueChange = onHome)
-                    .semantics { contentDescription = context.getString(R.string.settings_popup_action_description, actionLabel, homeLabel) },
+                    .semantics { contentDescription = homeDescription },
                     contentAlignment = Alignment.Center) {
                     Checkbox(checked = home, onCheckedChange = null)
                 }
@@ -254,7 +255,7 @@ private fun PopupActionRow(
         Box(Modifier.width(72.dp), contentAlignment = Alignment.Center) {
             Box(Modifier.size(48.dp).vesnaFocusRing()
                 .toggleable(value = drawer, role = Role.Checkbox, onValueChange = onDrawer)
-                .semantics { contentDescription = context.getString(R.string.settings_popup_action_description, actionLabel, drawerLabel) },
+                .semantics { contentDescription = drawerDescription },
                 contentAlignment = Alignment.Center) {
                 Checkbox(checked = drawer, onCheckedChange = null)
             }

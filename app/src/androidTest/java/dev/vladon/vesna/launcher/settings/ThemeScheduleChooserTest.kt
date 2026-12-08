@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.res.Configuration
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
@@ -24,6 +25,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.core.graphics.ColorUtils
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -32,6 +34,7 @@ import dev.vladon.vesna.launcher.R
 import java.text.DateFormatSymbols
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -162,6 +165,64 @@ class ThemeScheduleChooserTest {
             } finally {
                 base.deleteSharedPreferences(file)
             }
+        }
+    }
+
+    @Test
+    fun scheduleDialogKeepsEditedTimeAndLocalizedSemanticsAcrossLocaleChanges() {
+        val englishConfiguration = Configuration(base.resources.configuration).apply { setLocale(Locale.US) }
+        val russianConfiguration = Configuration(base.resources.configuration).apply { setLocale(Locale("ru")) }
+        val english = base.createConfigurationContext(englishConfiguration)
+        val russian = base.createConfigurationContext(russianConfiguration)
+        val useRussian = mutableStateOf(false)
+        val confirmed = AtomicReference<ThemeSchedule?>(null)
+        val serviceInfo = automation.serviceInfo
+        val originalFlags = serviceInfo.flags
+        try {
+            serviceInfo.flags = originalFlags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            automation.serviceInfo = serviceInfo
+            ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    activity.setContent {
+                        CompositionLocalProvider(
+                            LocalContext provides if (useRussian.value) russian else english,
+                            LocalConfiguration provides if (useRussian.value) russianConfiguration else englishConfiguration,
+                        ) {
+                            VesnaTheme(dark = false) {
+                                ThemeScheduleDialog(
+                                    initial = ThemeSchedule(13 * 60 + 5, 23 * 60 + 45),
+                                    onDismiss = {},
+                                    onConfirm = { confirmed.set(it) },
+                                )
+                            }
+                        }
+                    }
+                }
+                fun localizedField(context: Context, unit: Int): AccessibilityNodeInfo? {
+                    val label = context.getString(
+                        R.string.settings_theme_schedule_field,
+                        context.getString(sunrise),
+                        context.getString(unit),
+                    )
+                    return find { it.isEditable && it.contentDescription?.toString() == label }
+                }
+                val minutes = requireNotNull(reveal { localizedField(english, minute) })
+                val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "17") }
+                assertTrue(minutes.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args))
+                assertTrue(until { localizedField(english, minute)?.text?.toString() == "17" })
+
+                scenario.onActivity { useRussian.value = true }
+                val expectedHour = if (DateFormat.is24HourFormat(russian)) "13" else "1"
+                assertTrue(until {
+                    localizedField(russian, hour)?.text?.toString() == expectedHour &&
+                        localizedField(russian, minute)?.text?.toString() == "17"
+                })
+                click(russian.getString(R.string.drawer_groups_ok))
+                assertTrue(until { confirmed.get() == ThemeSchedule(13 * 60 + 17, 23 * 60 + 45) })
+            }
+        } finally {
+            serviceInfo.flags = originalFlags
+            automation.serviceInfo = serviceInfo
         }
     }
 

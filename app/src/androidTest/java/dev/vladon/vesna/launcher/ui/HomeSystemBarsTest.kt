@@ -74,6 +74,21 @@ class HomeSystemBarsTest {
     }
 
     @Test
+    fun autoWallpaperColorsDistinguishLightAndDarkBackgrounds() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) return
+        val bitmap = Bitmap.createBitmap(12, 12, Bitmap.Config.ARGB_8888)
+        try {
+            bitmap.eraseColor(Color.WHITE)
+            assertTrue(wallpaperColorsSupportDarkText(WallpaperColors.fromBitmap(bitmap)))
+            bitmap.eraseColor(Color.BLACK)
+            assertFalse(wallpaperColorsSupportDarkText(WallpaperColors.fromBitmap(bitmap)))
+            assertFalse(wallpaperColorsSupportDarkText(null))
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    @Test
     fun anUnchangedInstallKeepsTheOriginalHomeWindowDefaults() {
         assertTrue(appearance.showNotificationBar)
         assertTrue(appearance.transparentNotificationBar)
@@ -240,7 +255,11 @@ class HomeSystemBarsTest {
             val supportsDarkText = if (Build.VERSION.SDK_INT >= 27) {
                 try {
                     val colors = WallpaperManager.getInstance(context).getWallpaperColors(WallpaperManager.FLAG_SYSTEM)
-                    colors != null && colors.colorHints and WallpaperColors.HINT_SUPPORTS_DARK_TEXT != 0
+                    colors != null && if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        colors.colorHints and WallpaperColors.HINT_SUPPORTS_DARK_TEXT != 0
+                    } else {
+                        ColorUtils.calculateLuminance(colors.primaryColor.toArgb()) > 0.5
+                    }
                 } catch (_: SecurityException) {
                     false
                 }
@@ -250,6 +269,15 @@ class HomeSystemBarsTest {
             assertTrue(await(home) { activity ->
                 WindowCompat.getInsetsController(activity.window, activity.window.decorView).isAppearanceLightStatusBars == supportsDarkText
             })
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                assertTrue("Auto icons need contrast over either wallpaper extreme on older Android", await(home) { activity ->
+                    val insets = ViewCompat.getRootWindowInsets(activity.window.decorView) ?: return@await false
+                    val top = insets.getInsets(WindowInsetsCompat.Type.statusBars()).top
+                    val foreground = if (supportsDarkText) Color.BLACK else Color.WHITE
+                    top > 0 && ColorUtils.calculateContrast(foreground, statusPixel(activity, top / 2, Color.BLACK)) >= 4.5 &&
+                        ColorUtils.calculateContrast(foreground, statusPixel(activity, top / 2, Color.WHITE)) >= 4.5
+                })
+            }
             home.recreate()
             assertTrue(await(home) { activity ->
                 appearance.darkStatusIcons == DarkStatusIcons.AUTO &&
