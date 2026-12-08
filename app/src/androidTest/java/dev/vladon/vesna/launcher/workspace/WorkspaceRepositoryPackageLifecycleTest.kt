@@ -47,14 +47,18 @@ class WorkspaceRepositoryPackageLifecycleTest {
                 pin.copy(packageName = "dev.vladon.qa.other", className = "Other", folderId = folderId, cellIndex = 1, pageId = null),
             ).forEach { dao.insert(it) }
             val before = dao.getAll()
-            val liveKeys = setOf(AppKey("dev.vladon.qa.other", "Other"))
 
-            repository.pruneUninstalled(liveKeys) { name, serial -> name == packageName && serial == 0L }
+            repository.confirmInstalledPackages { _, _ -> false }
+
+            assertEquals(before, dao.getAll())
+            assertEquals(folder.copy(id = folderId), folders.getById(folderId))
+
+            repository.removeAllForPackage(packageName, userSerial = 10)
 
             assertEquals(before.filter { it.userSerial == 0L }, dao.getAll())
             assertEquals(folder.copy(id = folderId), folders.getById(folderId))
 
-            repository.pruneUninstalled(liveKeys) { _, _ -> false }
+            repository.removeAllForPackage(packageName, userSerial = 0)
 
             val sibling = before.single { it.packageName != packageName }
             assertEquals(
@@ -68,18 +72,38 @@ class WorkspaceRepositoryPackageLifecycleTest {
     }
 
     @Test
-    fun liveUninstallRollsBackPackagePinsWhenFolderDissolutionFails() = runBlocking {
-        verifyCleanupRollback { repository, packageName, _ ->
-            repository.removeAllForPackage(packageName, userSerial = 10)
+    fun removalDoesNotDissolveFolderAroundProtectedMember() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, LauncherDatabase::class.java)
+            .addCallback(LauncherDatabase.DEFAULT_PAGE_SEED_CALLBACK).build()
+        try {
+            val dao = db.workspaceItemDao()
+            val folders = db.folderDao()
+            val repository = WorkspaceRepository(
+                dao, db, folders, context.getSharedPreferences("protected-folder-${java.util.UUID.randomUUID()}", Context.MODE_PRIVATE),
+            )
+            val folderId = folders.insert(FolderEntity(title = "Mixed", cellIndex = 4, exactX = 0f, exactY = 1.5f))
+            dao.insert(WorkspaceItemEntity(packageName = "removed", className = "Main", container = "WORKSPACE",
+                cellIndex = 0, folderId = folderId, pageId = null))
+            val keptId = dao.insert(WorkspaceItemEntity(packageName = "pending", className = "Main", container = "WORKSPACE",
+                cellIndex = 1, userSerial = 10, folderId = folderId, pageId = null, restoredPending = true))
+            val kept = dao.getAll().single { it.id == keptId }
+            assertTrue(repository.removeAllForPackage("removed", 0))
+            assertEquals(kept, dao.getAll().single())
+            assertEquals(1.5f, folders.getById(folderId)?.exactY)
+            repository.confirmInstalledPackages { pkg, serial -> pkg == "pending" && serial == 10L }
+            assertTrue(repository.removeAllForPackage("pending", 10))
+            assertTrue(dao.getAll().isEmpty())
+            assertNull(folders.getById(folderId))
+        } finally {
+            db.close()
         }
     }
 
     @Test
-    fun startupPruneRollsBackPackagePinsWhenFolderDissolutionFails() = runBlocking {
-        verifyCleanupRollback { repository, packageName, survivor ->
-            repository.pruneUninstalled(setOf(survivor)) { name, serial ->
-                name == packageName && serial == 0L
-            }
+    fun liveUninstallRollsBackPackagePinsWhenFolderDissolutionFails() = runBlocking {
+        verifyCleanupRollback { repository, packageName, _ ->
+            repository.removeAllForPackage(packageName, userSerial = 10)
         }
     }
 

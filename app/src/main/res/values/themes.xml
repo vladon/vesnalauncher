@@ -47,7 +47,7 @@
     <!-- Keep Home transparent over the user's wallpaper in both palettes. -->
     <style name="Theme.Vesna" parent="Theme.Vesna.Chrome">
         <item name="android:windowShowWallpaper">true</item>
-        <item name="android:windowBackground">@color/workspace_scrim</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
         <item name="android:windowDrawsSystemBarBackgrounds">true</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
@@ -61,9 +61,8 @@
     </style>
 
     <style name="TextAppearance.Vesna.PopupMenu" parent="android:TextAppearance.Material.Body1">
-        <item name="android:fontFamily">@font/inter_medium</item>
-        <item name="android:textColor">@color/home_control_on_surface</item>
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:textColor">@color/vesna_popup_foreground</item>
         <item name="android:textSize">14sp</item>
-        <item name="android:letterSpacing">0.007143</item>
     </style>
 </resources>

@@ -90,4 +90,48 @@ class GridCanvasTest {
         assertNull(grid.cellAtPoint(10f, 10f, 0f, 0f, 0f, 100f))
         assertNull(grid.cellAtPoint(10f, 10f, 0f, 0f, 100f, -1f))
     }
+
+    @Test
+    fun `fractional rectangles keep their anchor and cover adjacent cells`() {
+        assertEquals(WorkspacePosition(0f, 1.5f), grid.position(4, 0f, 1.5f))
+        assertEquals(setOf(4, 8), grid.coveredCells(4, 0f, 1.5f))
+        assertNull(grid.position(8, 0f, 1.5f))
+        assertNull(grid.position(4, 0f, null))
+        assertNull(grid.position(4, Float.NaN, 1.5f))
+        assertNull(grid.cellForPosition(3.5f, 0f))
+    }
+
+    @Test
+    fun `subgrid drop pushes a neighboring icon by half a cell`() {
+        val existing = listOf(WorkspacePosition(2f, 0f))
+        assertEquals(listOf(WorkspacePosition(2.5f, 0f)),
+            planSubgridMove(GridCanvas(4, 4), WorkspacePosition(1.5f, 0f), existing, emptyList()))
+        assertEquals(listOf(WorkspacePosition(2f, 0f)), existing)
+    }
+
+    @Test
+    fun `subgrid moves reject widget overlap`() {
+        val existing = listOf(WorkspacePosition(2f, 0f))
+        assertNull(planSubgridMove(GridCanvas(4, 4), WorkspacePosition(0.5f, 0f), existing,
+            listOf(SubgridObstacle(0f, 0f, 1f, 1f))))
+        assertEquals(listOf(WorkspacePosition(2f, 0f)), existing)
+    }
+
+    @Test
+    fun `grid resize preserves fractions and relocates a widget conflict`() {
+        val from = GridCanvas(4, 4)
+        val to = GridCanvas(3, 4)
+        val placements = mutableListOf(GridPlacement(1, false, 0, 4, 0f, 1.5f), GridPlacement(2, true, 0, 2))
+        val reserved = IntArray(MAX_WORKSPACE_PAGES).apply { this[0] = 1 shl 2 }
+        assertEquals(1, reflowWorkspaceGrid(from, to, 1, placements, reserved))
+        val app = placements.single { it.id == 1L }
+        val folder = placements.single { it.id == 2L }
+        assertEquals(3, app.cell)
+        assertEquals(0f, app.exactX)
+        assertEquals(1.5f, app.exactY)
+        assertTrue(folder.cell != 2)
+        val a = checkNotNull(to.position(app.cell, app.exactX, app.exactY))
+        val b = checkNotNull(to.position(folder.cell, folder.exactX, folder.exactY))
+        assertFalse(workspaceRectanglesOverlap(a.x, a.y, 1f, 1f, b.x, b.y, 1f, 1f))
+    }
 }

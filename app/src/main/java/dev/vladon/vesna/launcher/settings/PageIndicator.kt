@@ -1,13 +1,15 @@
 package dev.vladon.vesna.launcher.settings
 
-/** Workspace page indicator styles (#174). Counter keeps today's dots plus the page counter. */
+/** Workspace page indicator styles (#174). COUNTER is retained for existing preferences. */
 enum class PageIndicator(val preferenceValue: String) {
-    COUNTER("counter"),
+    NONE("none"),
+    CIRCLE("circle"),
     DOT("dot"),
-    LINE("line");
+    LINE("line"),
+    COUNTER("counter");
 
     companion object {
         fun fromPreference(value: String?): PageIndicator =
-            entries.firstOrNull { it.preferenceValue == value } ?: COUNTER
+            entries.firstOrNull { it.preferenceValue == value } ?: LINE
     }
 }

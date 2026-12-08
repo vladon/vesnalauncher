@@ -61,6 +61,9 @@ class WidgetActivityResultSafetyTest {
                 val old = requireNotNull(manager.begin(provider, DEFAULT_WORKSPACE_PAGE_ID, 0, 1, 1, 0))
                 tokens.add(old.token)
                 val configuring = requireNotNull(manager.advance(old.token, WidgetPlacementPhase.BIND, WidgetPlacementPhase.CONFIGURE))
+                assertFalse(manager.startPendingConfiguration(activity, configuring.copy(token = "forged-token"), 1234))
+                assertFalse(manager.startConfiguration(activity, configuring.row().copy(ownerToken = null), 1234))
+                assertEquals(configuring, manager.pending())
                 val wrongId = ActivityResult(Activity.RESULT_OK,
                     Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, foreignId))
                 withContext(Dispatchers.Main) { activity.handleWidgetResult(old, wrongId) }

@@ -6,6 +6,10 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
 import android.content.ComponentName
 import android.content.Context
+import android.os.Build
+import android.os.Bundle
+import android.util.SizeF
+import dev.vladon.vesna.launcher.ui.PendingWidgetStore
 import android.util.AtomicFile
 import android.view.View
 import dev.vladon.vesna.launcher.data.WidgetDao
@@ -57,6 +61,20 @@ class WidgetHostManager(
         private val installLock = Any()
         private const val PENDING = "pending"
         private const val PROTECTED = "protected"
+
+        @Suppress("DEPRECATION")
+        internal fun updateSize(view: AppWidgetHostView, widthPx: Int, heightPx: Int) {
+            val density = view.resources.displayMetrics.density
+            val width = widthPx / density
+            val height = heightPx / density
+            if (Build.VERSION.SDK_INT >= 31) {
+                view.updateAppWidgetSize(Bundle(), listOf(SizeF(width, height)))
+            } else {
+                val clampedWidth = width.toInt().coerceAtLeast(((view.paddingLeft + view.paddingRight) / density).toInt())
+                val clampedHeight = height.toInt().coerceAtLeast(((view.paddingTop + view.paddingBottom) / density).toInt())
+                view.updateAppWidgetSize(null, clampedWidth, clampedHeight, clampedWidth, clampedHeight)
+            }
+        }
     }
 
     private val appContext = context.applicationContext
@@ -109,7 +127,8 @@ class WidgetHostManager(
         pending()?.takeIf { !it.token.startsWith("$installId:") }?.let {
             val protected = state.getStringSet(PROTECTED, emptySet()).orEmpty() + it.appWidgetId.toString()
             check(state.edit().putStringSet(PROTECTED, protected).remove(PENDING)
-                .remove(ownerKey(it.appWidgetId)).commit())
+                .remove(ownerKey(it.appWidgetId)).remove(providerKey(it.appWidgetId))
+                .remove(userKey(it.appWidgetId)).commit())
         }
     }
 
@@ -120,6 +139,19 @@ class WidgetHostManager(
     internal fun removeProvidersChangedListener(listener: () -> Unit) { providersChangedListeners.remove(listener) }
 
     private fun ownerKey(id: Int) = "owner:$id"
+    private fun providerKey(id: Int) = "provider:$id"
+    private fun userKey(id: Int) = "user:$id"
+
+    private fun protectLegacyPending(): Boolean {
+        val file = File(appContext.noBackupFilesDir, "pending_widget.json")
+        if (!file.exists() && !File(file.path + ".bak").exists()) return true
+        val store = PendingWidgetStore(appContext)
+        val legacy = store.read() ?: return false
+        val protected = state.getStringSet(PROTECTED, emptySet()).orEmpty() + legacy.id.toString()
+        if (!state.edit().putStringSet(PROTECTED, protected).commit()) return false
+        store.write(null)
+        return true
+    }
     internal fun owns(widget: WidgetEntity): Boolean =
         widget.ownerToken != null && widget.ownerToken.startsWith("$installId:") &&
             state.getString(ownerKey(widget.appWidgetId), null) == widget.ownerToken
@@ -147,6 +179,20 @@ class WidgetHostManager(
     }
 
     internal fun canAttach(widget: WidgetEntity): Boolean = widgetInfo(widget) != null
+
+    internal fun startConfiguration(activity: android.app.Activity, widget: WidgetEntity, requestCode: Int): Boolean {
+        if (widgetInfo(widget) == null) return false
+        host.startAppWidgetConfigureActivityForResult(activity, widget.appWidgetId, 0, requestCode, null)
+        return true
+    }
+
+    internal fun startPendingConfiguration(activity: android.app.Activity, operation: PendingWidgetPlacement, requestCode: Int): Boolean {
+        if (pending() != operation || operation.phase != WidgetPlacementPhase.CONFIGURE ||
+            !owns(operation.row()) || providerInfo(operation) == null
+        ) return false
+        host.startAppWidgetConfigureActivityForResult(activity, operation.appWidgetId, 0, requestCode, null)
+        return true
+    }
 
     internal fun createHostView(widget: WidgetEntity): View? {
         val info = widgetInfo(widget) ?: return null
@@ -236,13 +282,15 @@ class WidgetHostManager(
         replacement: WidgetEntity? = null,
         grid: GridCanvas = GridCanvas.DEFAULT,
     ): PendingWidgetPlacement? = mutex.withLock {
+        if (!protectLegacyPending()) return@withLock null
         if (state.contains(PENDING)) return@withLock null
         val id = host.allocateAppWidgetId()
         val pending = PendingWidgetPlacement(
             "$installId:${UUID.randomUUID()}", id, provider.packageName, provider.className,
             pageId, cell, spanX, spanY, userSerial, grid, WidgetPlacementPhase.BIND, replacement,
         )
-        if (!state.edit().putString(ownerKey(id), pending.token).putString(PENDING, encode(pending)).commit()) {
+        if (!state.edit().putString(ownerKey(id), pending.token).putString(PENDING, encode(pending))
+                .putString(providerKey(id), provider.flattenToString()).putLong(userKey(id), userSerial).commit()) {
             host.deleteAppWidgetId(id)
             return@withLock null
         }
@@ -252,6 +300,7 @@ class WidgetHostManager(
     internal suspend fun advance(token: String, expected: WidgetPlacementPhase, next: WidgetPlacementPhase): PendingWidgetPlacement? =
         mutex.withLock {
             val current = pending()?.takeIf { it.token == token && it.phase == expected } ?: return@withLock null
+            if (isQuarantined(current.row())) return@withLock null
             val updated = current.copy(phase = next)
             if (state.edit().putString(PENDING, encode(updated)).commit()) updated else null
         }
@@ -259,13 +308,19 @@ class WidgetHostManager(
     internal suspend fun cancel(token: String) = mutex.withLock {
         val current = pending()?.takeIf { it.token == token } ?: return@withLock
         val committed = widgetDao.all().any { it.appWidgetId == current.appWidgetId && it.ownerToken == token }
+        val quarantined = isQuarantined(current.row())
+        if (quarantined && !protectUnverified(current.row())) return@withLock
         val edit = state.edit().remove(PENDING)
-        if (!committed) edit.remove(ownerKey(current.appWidgetId))
-        if (edit.commit() && !committed) host.deleteAppWidgetId(current.appWidgetId)
+        if (!committed && !quarantined) {
+            edit.remove(ownerKey(current.appWidgetId)).remove(providerKey(current.appWidgetId))
+                .remove(userKey(current.appWidgetId))
+        }
+        if (edit.commit() && !committed && !quarantined) host.deleteAppWidgetId(current.appWidgetId)
     }
 
     internal suspend fun complete(token: String): Boolean = mutex.withLock {
         val current = pending()?.takeIf { it.token == token && it.phase == WidgetPlacementPhase.READY } ?: return@withLock false
+        if (isQuarantined(current.row())) return@withLock false
         if (widgetDao.all().any { it.appWidgetId == current.appWidgetId && it.ownerToken == token }) {
             if (repository == null) return@withLock false
             state.edit().remove(PENDING).commit()
@@ -278,7 +333,10 @@ class WidgetHostManager(
         if (committed) {
             state.edit().remove(PENDING).commit()
         } else {
-            if (state.edit().remove(PENDING).remove(ownerKey(current.appWidgetId)).commit()) {
+            if (isQuarantined(current.row())) {
+                if (protectUnverified(current.row())) state.edit().remove(PENDING).commit()
+            } else if (state.edit().remove(PENDING).remove(ownerKey(current.appWidgetId))
+                    .remove(providerKey(current.appWidgetId)).remove(userKey(current.appWidgetId)).commit()) {
                 host.deleteAppWidgetId(current.appWidgetId)
             }
         }
@@ -297,10 +355,12 @@ class WidgetHostManager(
         val info = manager.getAppWidgetInfo(widget.appWidgetId)
         if (info != null && (info.provider != ComponentName(widget.providerPackage, widget.providerClass) ||
             appContext.getSystemService(android.os.UserManager::class.java).getSerialNumberForUser(info.profile) != widget.userSerial)) return
-        if (state.edit().remove(ownerKey(widget.appWidgetId)).commit()) host.deleteAppWidgetId(widget.appWidgetId)
+        if (state.edit().remove(ownerKey(widget.appWidgetId)).remove(providerKey(widget.appWidgetId))
+                .remove(userKey(widget.appWidgetId)).commit()) host.deleteAppWidgetId(widget.appWidgetId)
     }
 
     suspend fun reconcile() = mutex.withLock {
+        if (!protectLegacyPending()) return@withLock
         val rows = widgetDao.all()
         val current = pending()
         if (state.contains(PENDING) && current == null) return@withLock
@@ -316,12 +376,23 @@ class WidgetHostManager(
         retained.addAll(pendingRemovals)
         protected.mapNotNullTo(retained) { it.toIntOrNull() }
         for (id in hostIds - retained) {
-            if (state.edit().remove(ownerKey(id)).commit()) host.deleteAppWidgetId(id)
+            val owner = state.getString(ownerKey(id), null) ?: continue
+            if (!owner.startsWith("$installId:")) continue
+            val provider = state.getString(providerKey(id), null)?.let { ComponentName.unflattenFromString(it) } ?: continue
+            if (!state.contains(userKey(id))) continue
+            val user = state.getLong(userKey(id), -1L)
+            val info = manager.getAppWidgetInfo(id)
+            if (info != null && (info.provider != provider ||
+                appContext.getSystemService(android.os.UserManager::class.java).getSerialNumberForUser(info.profile) != user)) continue
+            if (state.edit().remove(ownerKey(id)).remove(providerKey(id)).remove(userKey(id)).commit()) {
+                host.deleteAppWidgetId(id)
+            }
         }
         state.edit().putStringSet(PROTECTED, protected).commit()
         for (row in rows) {
             if (owns(row) && row.appWidgetId !in hostIds && removeConfirmed(row)) {
-                state.edit().remove(ownerKey(row.appWidgetId)).commit()
+                state.edit().remove(ownerKey(row.appWidgetId)).remove(providerKey(row.appWidgetId))
+                    .remove(userKey(row.appWidgetId)).commit()
             }
         }
     }
@@ -351,7 +422,8 @@ class WidgetHostManager(
             val info = manager.getAppWidgetInfo(row.appWidgetId)
             if (info != null && (info.provider != ComponentName(row.providerPackage, row.providerClass) ||
                 appContext.getSystemService(android.os.UserManager::class.java).getSerialNumberForUser(info.profile) != row.userSerial)) continue
-            if (removeConfirmed(row) && state.edit().remove(ownerKey(row.appWidgetId)).commit()) {
+            if (removeConfirmed(row) && state.edit().remove(ownerKey(row.appWidgetId)).remove(providerKey(row.appWidgetId))
+                    .remove(userKey(row.appWidgetId)).commit()) {
                 host.deleteAppWidgetId(row.appWidgetId)
             }
         }

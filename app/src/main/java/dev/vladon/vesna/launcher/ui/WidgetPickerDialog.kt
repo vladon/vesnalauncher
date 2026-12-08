@@ -1,43 +1,101 @@
 package dev.vladon.vesna.launcher.ui
 
 import android.appwidget.AppWidgetProviderInfo
+import android.content.pm.LauncherActivityInfo
 import android.graphics.drawable.Drawable
+import android.icu.text.ListFormatter
+import android.view.View
+import android.os.Process
 import android.widget.ImageView
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.collapse
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.expand
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.vladon.vesna.launcher.R
+import dev.vladon.vesna.launcher.settings.LauncherPalette
+import dev.vladon.vesna.launcher.settings.paletteColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
-/** One browsable catalog row (#149): the provider's widget with its size. */
-data class WidgetPickerEntry(
+internal data class WidgetCatalogProvider(
+    val packageName: String,
+    val userSerial: Long,
+    val label: String,
+    val icon: Lazy<Drawable?>,
+    val widgets: List<WidgetPickerEntry>,
+    val shortcuts: List<WidgetShortcutEntry> = emptyList(),
+)
+
+internal data class WidgetPickerEntry(
     val info: AppWidgetProviderInfo,
-    val providerLabel: String,
     val widgetLabel: String,
-    val icon: Drawable?,
-    val preview: Drawable?,
     val spanText: String,
 )
+
+internal data class WidgetShortcutEntry(val info: LauncherActivityInfo, val label: String, val icon: Lazy<Drawable?>)
 
 /**
  * Case-insensitive label containment over [query] trimmed; the empty query
@@ -57,97 +115,393 @@ internal fun <T> filterByLabels(
     }
 }
 
-internal fun filterWidgetEntries(
-    entries: List<WidgetPickerEntry>,
-    query: String,
-): List<WidgetPickerEntry> = filterByLabels(entries, query) { it.widgetLabel to it.providerLabel }
-
-/**
- * The searchable widget catalog (#149): the installed widgets grouped by
- * provider, each row showing a preview, a name, and the grid size. A query
- * filters the list; a non-matching query shows an explicit empty state.
- * Browsing binds nothing — placement is the caller's [onPick].
- */
-@Composable
-fun WidgetPickerDialog(
-    entries: List<WidgetPickerEntry>,
-    onPick: (AppWidgetProviderInfo) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var query by remember { mutableStateOf("") }
-    val visible = remember(query, entries) { filterWidgetEntries(entries, query) }
-    val grouped = remember(visible) {
-        visible.groupBy { it.providerLabel }
+internal fun filterWidgetCatalog(providers: List<WidgetCatalogProvider>, query: String): List<WidgetCatalogProvider> {
+    if (query.isBlank()) return providers
+    return providers.mapNotNull { provider ->
+        val widgets = filterByLabels(provider.widgets, query) { it.widgetLabel to provider.label }
+        val shortcuts = filterByLabels(provider.shortcuts, query) { it.label to provider.label }
+        if (widgets.isEmpty() && shortcuts.isEmpty()) null else provider.copy(widgets = widgets, shortcuts = shortcuts)
     }
+}
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.widget_picker_close)) }
-        },
-        title = { Text(stringResource(R.string.menu_add_widget)) },
-        text = {
-            Column {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text(stringResource(R.string.widget_picker_search_hint)) },
-                )
-                if (visible.isEmpty()) {
-                    Text(
-                        stringResource(R.string.widget_picker_empty),
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(vertical = 24.dp),
+@Composable
+internal fun WidgetCatalog(
+    providers: List<WidgetCatalogProvider>?,
+    expanded: Boolean,
+    onExpand: () -> Unit,
+    onPick: (AppWidgetProviderInfo) -> Unit,
+    onShortcut: (Long, LauncherActivityInfo) -> Unit,
+    selectionEnabled: Boolean = true,
+) {
+    val context = LocalContext.current
+    val colors = if (overviewUsesDarkSystemPalette(context)) context.paletteColors(LauncherPalette.SYSTEM).dark else MaterialTheme.colorScheme
+    MaterialTheme(colorScheme = colors) {
+        if (providers == null) {
+            val colors = MaterialTheme.colorScheme
+            Box(
+                Modifier.fillMaxWidth()
+                    .then(if (expanded) Modifier.fillMaxHeight() else Modifier.heightIn(min = 88.dp, max = 88.dp)
+                        .clickable(role = Role.Button, onClick = onExpand))
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(colors.surfaceContainerHighest),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.widget_picker_loading), color = colors.onSurface,
+                        style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            return@MaterialTheme
+        }
+        val personalSerial = remember(context) {
+            context.getSystemService(android.os.UserManager::class.java).getSerialNumberForUser(Process.myUserHandle())
+        }
+        val hasWorkProfile = remember(context, providers) {
+            accessibleWidgetProfiles(context).any { it != Process.myUserHandle() }
+        }
+        WidgetCatalogContent(providers, personalSerial, hasWorkProfile, expanded, onExpand, onPick, onShortcut, selectionEnabled)
+    }
+}
+
+@Composable
+internal fun WidgetCatalogContent(
+    providers: List<WidgetCatalogProvider>,
+    personalSerial: Long,
+    hasWorkProfile: Boolean,
+    expanded: Boolean,
+    onExpand: () -> Unit,
+    onPick: (AppWidgetProviderInfo) -> Unit,
+    onShortcut: (Long, LauncherActivityInfo) -> Unit,
+    selectionEnabled: Boolean = true,
+) {
+    var workTab by remember { mutableStateOf(false) }
+    var personalQuery by remember(expanded) { mutableStateOf("") }
+    var workQuery by remember(expanded) { mutableStateOf("") }
+    val query = if (workTab) workQuery else personalQuery
+    var openPackage by remember(query, workTab) { mutableStateOf<WidgetProviderKey?>(null) }
+    val visible = remember(providers, query, workTab, personalSerial) {
+        filterWidgetCatalog(filterWidgetProfile(providers, personalSerial, workTab) { it.userSerial }, query)
+    }
+    val colors = MaterialTheme.colorScheme
+    val searching = query.isNotBlank()
+
+    Column(Modifier.fillMaxWidth().then(if (expanded) Modifier.fillMaxHeight() else Modifier)) {
+        if (expanded) {
+            CatalogSearch(query) { if (workTab) workQuery = it else personalQuery = it }
+            if (hasWorkProfile && !searching) {
+                Spacer(Modifier.height(16.dp))
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp).selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    listOf(
+                        stringResource(R.string.widget_picker_tab_personal),
+                        stringResource(R.string.drawer_tab_work),
+                    ).forEachIndexed { index, label ->
+                        val selected = workTab == (index == 1)
+                        Box(
+                            Modifier.weight(1f).heightIn(min = 48.dp)
+                                .vesnaFocusRing(radius = 12.dp)
+                                .selectable(selected = selected, role = Role.Tab) { workTab = index == 1 }
+                                .padding(vertical = 6.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (selected) colors.primaryContainer else colors.surfaceContainerHighest)
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                label,
+                                color = if (selected) colors.onPrimaryContainer else colors.onSurface,
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            } else {
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+        if (expanded && workTab) {
+            Text(
+                text = stringResource(R.string.widget_picker_work_shortcuts_unavailable),
+                modifier = Modifier.padding(bottom = 8.dp).clip(RoundedCornerShape(8.dp)).background(colors.surfaceContainerHighest).padding(12.dp),
+                color = colors.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth().then(if (expanded) Modifier.weight(1f) else Modifier.heightIn(min = 88.dp, max = 88.dp)),
+        ) {
+            if (visible.isEmpty()) {
+                item(key = "empty") {
+                    Text(stringResource(R.string.widget_picker_empty), Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(colors.surfaceContainerHighest).padding(16.dp), color = colors.onSurface)
+                }
+            }
+            visible.forEachIndexed { index, provider ->
+                val providerKey = WidgetProviderKey(provider.userSerial, provider.packageName)
+                val open = expanded && openPackage == providerKey
+                val outerTop = if (!expanded || index == 0) 26.dp else 2.dp
+                val outerBottom = if (open) 0.dp else if (!expanded || index == visible.lastIndex) 26.dp else 2.dp
+                item(key = "provider:${provider.userSerial}:${provider.packageName}") {
+                    ProviderHeader(
+                        provider = provider,
+                        searching = searching,
+                        open = open,
+                        modifier = Modifier
+                            .padding(top = if (index == 0) 0.dp else 2.dp)
+                            .vesnaFocusRing(radius = outerTop)
+                            .clip(RoundedCornerShape(
+                                topStart = outerTop, topEnd = outerTop,
+                                bottomStart = outerBottom, bottomEnd = outerBottom,
+                            ))
+                            .background(colors.surfaceContainerHighest),
+                        toggle = {
+                            if (!expanded) onExpand()
+                            openPackage = if (open) null else providerKey
+                        },
                     )
-                } else {
-                    LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
-                        grouped.forEach { (providerLabel, rows) ->
-                            item(key = "header-$providerLabel") {
-                                Text(
-                                    providerLabel,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
-                                )
-                            }
-                            items(rows, key = { it.info.provider.flattenToString() }) { entry ->
-                                // The whole row places the widget: no squeezed
-                                // per-row button (it collapsed to a vertical
-                                // letter column on narrow widths).
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.fillMaxWidth()
-                                        .clickable { onPick(entry.info) }
-                                        .padding(vertical = 10.dp),
-                                ) {
-                                    AndroidView(
-                                        factory = { context ->
-                                            ImageView(context).apply {
-                                                val drawable = entry.preview ?: entry.icon
-                                                drawable?.setBounds(0, 0, 96, 96)
-                                                setImageDrawable(drawable)
-                                                scaleType = ImageView.ScaleType.FIT_CENTER
-                                            }
-                                        },
-                                        modifier = Modifier.size(40.dp),
-                                    )
-                                    Column(Modifier.padding(start = 12.dp)) {
-                                        Text(
-                                            entry.widgetLabel,
-                                            style = MaterialTheme.typography.bodyLarge,
-                                        )
-                                        Text(
-                                            entry.spanText,
-                                            style = MaterialTheme.typography.bodySmall,
-                                        )
+                }
+                if (open) {
+                    val childBottom = if (index == visible.lastIndex) 26.dp else 2.dp
+                    provider.widgets.forEachIndexed { widgetIndex, entry ->
+                        val lastChild = widgetIndex == provider.widgets.lastIndex && provider.shortcuts.isEmpty()
+                        item(key = "widget:${provider.userSerial}:${entry.info.provider.flattenToString()}") {
+                            WidgetRow(
+                                entry,
+                                provider.icon,
+                                enabled = selectionEnabled,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(
+                                        bottomStart = if (lastChild) childBottom else 0.dp,
+                                        bottomEnd = if (lastChild) childBottom else 0.dp,
+                                    ))
+                                    .background(colors.surfaceContainerHighest),
+                            ) { onPick(entry.info) }
+                        }
+                    }
+                    val shortcutRows = provider.shortcuts.chunked(2)
+                    shortcutRows.forEachIndexed { rowIndex, entries ->
+                        item(key = "shortcut:${provider.userSerial}:${entries.first().info.componentName.flattenToString()}") {
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(
+                                        bottomStart = if (rowIndex == shortcutRows.lastIndex) childBottom else 0.dp,
+                                        bottomEnd = if (rowIndex == shortcutRows.lastIndex) childBottom else 0.dp,
+                                    ))
+                                    .background(colors.surfaceContainerHighest),
+                            ) {
+                                if (entries.size == 1) Spacer(Modifier.weight(.5f))
+                                entries.forEach { entry ->
+                                    ShortcutRow(entry, provider.icon, enabled = selectionEnabled, modifier = Modifier.weight(1f)) {
+                                        onShortcut(provider.userSerial, entry.info)
                                     }
                                 }
+                                if (entries.size == 1) Spacer(Modifier.weight(.5f))
                             }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CatalogSearch(query: String, onQueryChange: (String) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val hint = stringResource(R.string.widget_picker_search_hint)
+    val focus = LocalFocusManager.current
+    val editorFocus = remember { FocusRequester() }
+    var editorFocused by remember { mutableStateOf(false) }
+    val keyboardNavigation = LocalInputModeManager.current.inputMode == InputMode.Keyboard
+    val showEditorFocus = editorFocused && keyboardNavigation && !WindowInsets.isImeVisible
+    BasicTextField(
+        value = query,
+        onValueChange = onQueryChange,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .focusRequester(editorFocus)
+            .onFocusChanged { editorFocused = it.isFocused }
+            .clip(CircleShape)
+            .background(colors.surfaceVariant)
+            .then(if (showEditorFocus) Modifier.border(2.dp, colors.onSurfaceVariant, CircleShape) else Modifier)
+            .semantics { contentDescription = hint },
+        textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
+        cursorBrush = SolidColor(colors.primary),
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
+        decorationBox = { innerTextField ->
+            Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    painterResource(R.drawable.ic_search),
+                    contentDescription = null,
+                    modifier = Modifier.padding(start = 16.dp).size(24.dp),
+                    tint = colors.onSurfaceVariant,
+                )
+                Spacer(Modifier.width(8.dp))
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (query.isEmpty()) {
+                        Text(hint, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    innerTextField()
+                }
+                if (query.isNotEmpty()) {
+                    var clearFocused by remember { mutableStateOf(false) }
+                    IconButton(
+                        onClick = {
+                            if (clearFocused) editorFocus.requestFocus()
+                            onQueryChange("")
+                        },
+                        modifier = Modifier.onFocusChanged { clearFocused = it.isFocused }
+                            .then(if (clearFocused && keyboardNavigation) Modifier.border(2.dp, colors.onSurfaceVariant, CircleShape) else Modifier),
+                    ) {
+                        Icon(
+                            painterResource(R.drawable.ic_clear_search),
+                            contentDescription = stringResource(R.string.drawer_clear_search),
+                            tint = colors.onSurfaceVariant,
+                        )
+                    }
+                } else {
+                    Spacer(Modifier.width(16.dp))
+                }
+            }
         },
+    )
+}
+
+@Composable
+private fun ProviderHeader(
+    provider: WidgetCatalogProvider,
+    searching: Boolean,
+    open: Boolean,
+    modifier: Modifier,
+    toggle: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val icon by produceState<Drawable?>(null, provider.icon) {
+        value = withContext(Dispatchers.IO) { provider.icon.value }
+    }
+    Row(
+        modifier = modifier.fillMaxWidth()
+            .clickable(role = Role.Button, onClick = toggle)
+            .semantics { if (open) collapse { toggle(); true } else expand { toggle(); true } }
+            .heightIn(min = 88.dp)
+            .padding(horizontal = 18.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CatalogImage(icon, Modifier.size(44.dp))
+        Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
+            Text(provider.label, color = colors.onSurface, style = MaterialTheme.typography.bodyLarge)
+            val subtitle = if (searching) {
+                val locale = LocalConfiguration.current.locales[0]
+                remember(provider.widgets, provider.shortcuts, locale) {
+                    ListFormatter.getInstance(locale).format(
+                        provider.widgets.map { it.widgetLabel } + provider.shortcuts.map { it.label }
+                    )
+                }
+            } else {
+                val widgetCount = provider.widgets.size
+                val shortcutCount = provider.shortcuts.size
+                val widgets = if (widgetCount > 0) pluralStringResource(R.plurals.widget_picker_count, widgetCount, widgetCount) else null
+                val shortcuts = if (shortcutCount > 0) pluralStringResource(R.plurals.widget_picker_shortcut_count, shortcutCount, shortcutCount) else null
+                if (widgets != null && shortcuts != null) stringResource(R.string.widget_picker_counts, widgets, shortcuts)
+                else widgets ?: shortcuts.orEmpty()
+            }
+            Text(subtitle, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Canvas(Modifier.size(16.dp)) {
+            val edge = size.height * (if (open) 0.65f else 0.35f)
+            val tip = size.height - edge
+            val stroke = 2.dp.toPx()
+            drawLine(colors.onSurfaceVariant, Offset(0f, edge), Offset(size.width / 2, tip), stroke, StrokeCap.Round)
+            drawLine(colors.onSurfaceVariant, Offset(size.width / 2, tip), Offset(size.width, edge), stroke, StrokeCap.Round)
+        }
+    }
+}
+
+@Composable
+private fun WidgetRow(entry: WidgetPickerEntry, providerIcon: Lazy<Drawable?>, enabled: Boolean, modifier: Modifier, onPick: () -> Unit) {
+    val context = LocalContext.current
+    val previewResult by produceState<Pair<Drawable?, Boolean>?>(null, entry, context, providerIcon) {
+        value = catalogWidgetPreview(context, entry, providerIcon)
+    }
+    val preview = previewResult?.first
+    val isPreview = previewResult?.second == true
+    val colors = MaterialTheme.colorScheme
+    Column(
+        modifier = modifier.fillMaxWidth()
+            .vesnaFocusRing(radius = 8.dp)
+            .alpha(if (enabled) 1f else 0.45f)
+            .clickable(enabled = enabled, role = Role.Button, onClick = { if (enabled) onPick() })
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 16.dp, vertical = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            val maxPreviewWidth = maxWidth.coerceAtMost(304.dp).coerceAtLeast(1.dp)
+            val imageWidth = preview?.intrinsicWidth ?: 0
+            val imageHeight = preview?.intrinsicHeight ?: 0
+            val hasSize = isPreview && imageWidth > 0 && imageHeight > 0
+            val width = if (hasSize) {
+                minOf(maxPreviewWidth, 304.dp * imageWidth.toFloat() / imageHeight.toFloat())
+            } else if (isPreview) maxPreviewWidth else minOf(maxPreviewWidth, 56.dp)
+            val height = if (hasSize) {
+                width * imageHeight.toFloat() / imageWidth.toFloat()
+            } else if (isPreview) 200.dp else width
+            if (previewResult == null) {
+                Box(Modifier.width(width).height(height), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                }
+            } else {
+                CatalogImage(preview, Modifier.width(width).height(height))
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        Text(entry.widgetLabel, Modifier.fillMaxWidth(), color = colors.onSurface,
+            style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+        Text(entry.spanText, Modifier.fillMaxWidth(), color = colors.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
+    }
+}
+
+@Composable
+private fun ShortcutRow(entry: WidgetShortcutEntry, providerIcon: Lazy<Drawable?>, enabled: Boolean, modifier: Modifier, onPick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val icon by produceState<Drawable?>(null, entry.icon, providerIcon) {
+        value = withContext(Dispatchers.IO) { entry.icon.value ?: providerIcon.value }
+    }
+    Column(
+        modifier = modifier
+            .vesnaFocusRing(radius = 8.dp)
+            .alpha(if (enabled) 1f else 0.45f)
+            .clickable(enabled = enabled, role = Role.Button, onClick = { if (enabled) onPick() })
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        CatalogImage(icon, Modifier.size(56.dp))
+        Text(entry.label, modifier = Modifier.fillMaxWidth(), color = colors.onSurface,
+            style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+        Text(stringResource(R.string.widget_picker_shortcut), modifier = Modifier.fillMaxWidth(), color = colors.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
+    }
+}
+
+@Composable
+private fun CatalogImage(drawable: Drawable?, modifier: Modifier) {
+    AndroidView(
+        factory = { ImageView(it).apply { scaleType = ImageView.ScaleType.FIT_CENTER; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO } },
+        update = { view ->
+            view.setImageDrawable(drawable?.constantState?.newDrawable(view.resources) ?: drawable)
+        },
+        modifier = modifier,
     )
 }

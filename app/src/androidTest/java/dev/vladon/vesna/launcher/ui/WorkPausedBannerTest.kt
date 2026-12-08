@@ -1,5 +1,6 @@
 package dev.vladon.vesna.launcher.ui
 
+import android.os.SystemClock
 import android.view.View
 import android.widget.Button
 import android.widget.TextView
@@ -7,6 +8,8 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.vladon.vesna.launcher.R
+import dev.vladon.vesna.launcher.data.DrawerProfileAccess
+import dev.vladon.vesna.launcher.settings.DrawerTabBarPlacement
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -38,23 +41,32 @@ class WorkPausedBannerTest {
     fun pauseShowsBannerWithTheResumeAction() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         ActivityScenario.launch(HomeActivity::class.java).use { scenario ->
+            var resumed = false
             scenario.onActivity { activity ->
                 val drawer = activity.findViewById<DrawerView>(R.id.drawer)
-                var resumed = false
+                drawer.profileAccessProvider = {
+                    DrawerProfileAccess(setOf(0L), false, setOf(0L, 11L), setOf(11L), 0L, workSerial = 11L)
+                }
+                drawer.workProfileUserSerial = 11L
+                drawer.tabBarPlacement = DrawerTabBarPlacement.TOP
+                drawer.workAppsInOwnTab = true
+                drawer.selectWorkTab(true)
                 drawer.onResumeWorkApps = { resumed = true }
-                drawer.workAppsPaused = true
+            }
+            val deadline = SystemClock.uptimeMillis() + 5_000
+            var ready = false
+            while (!ready && SystemClock.uptimeMillis() < deadline) {
+                scenario.onActivity { ready = it.findViewById<Button>(R.id.drawer_work_resume).visibility == View.VISIBLE }
+                if (!ready) SystemClock.sleep(50)
+            }
+            assertTrue("A verified quiet profile must offer resume", ready)
+            scenario.onActivity { activity ->
+                val drawer = activity.findViewById<DrawerView>(R.id.drawer)
                 assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.drawer_work_paused).visibility)
-                assertEquals(
-                    "The notice explains the paused state",
-                    instrumentation.targetContext.getString(R.string.drawer_work_paused),
-                    activity.findViewById<TextView>(R.id.drawer_work_paused_text).text,
-                )
+                assertEquals(instrumentation.targetContext.getString(R.string.drawer_work_paused),
+                    activity.findViewById<TextView>(R.id.drawer_work_paused_text).text)
                 val resume = activity.findViewById<Button>(R.id.drawer_work_resume)
-                assertEquals(
-                    "The resume action matches the acceptance wording",
-                    instrumentation.targetContext.getString(R.string.drawer_work_resume),
-                    resume.text,
-                )
+                assertEquals(instrumentation.targetContext.getString(R.string.drawer_work_resume), resume.text)
                 resume.performClick()
                 assertTrue("The resume action routes to the caller", resumed)
                 assertFalse("The banner does not change the drawer's open state", drawer.isOpen)

@@ -1,13 +1,25 @@
 package dev.vladon.vesna.launcher.ui
 
 import android.app.SearchManager
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.SharedPreferences
+import android.content.res.Configuration
+import android.graphics.Color
 import android.graphics.Rect
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
+import android.graphics.drawable.RippleDrawable
+import android.os.Build
 import android.os.Bundle
 import android.os.Parcelable
 import android.os.SystemClock
 import android.util.SparseArray
+import android.view.ContextThemeWrapper
 import android.view.KeyEvent
+import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -16,7 +28,11 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.TextView
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.graphics.toArgb
+import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.recyclerview.widget.GridLayoutManager
@@ -27,8 +43,29 @@ import androidx.test.platform.app.InstrumentationRegistry
 import dev.vladon.vesna.launcher.R
 import dev.vladon.vesna.launcher.apps.AppKey
 import dev.vladon.vesna.launcher.apps.LauncherApp
+import dev.vladon.vesna.launcher.data.DrawerProfileAccess
+import dev.vladon.vesna.launcher.settings.AppearancePreferences
+import dev.vladon.vesna.launcher.settings.DrawerBackgroundMode
+import dev.vladon.vesna.launcher.settings.DrawerGrid
+import dev.vladon.vesna.launcher.settings.DrawerLabelStyle
 import dev.vladon.vesna.launcher.settings.DrawerLayoutMode
+import dev.vladon.vesna.launcher.settings.DrawerPreferences
+import dev.vladon.vesna.launcher.settings.DrawerTabBarPlacement
+import dev.vladon.vesna.launcher.settings.LabelFont
+import dev.vladon.vesna.launcher.settings.LauncherPalette
+import dev.vladon.vesna.launcher.settings.LauncherSearchPreferences
+import dev.vladon.vesna.launcher.settings.MAX_STYLE_TEXT_CONTRAST
+import dev.vladon.vesna.launcher.settings.MIN_STYLE_TEXT_CONTRAST
+import dev.vladon.vesna.launcher.settings.ResolvedPalette
 import dev.vladon.vesna.launcher.settings.SettingsActivity
+import dev.vladon.vesna.launcher.settings.StyleColorRole
+import dev.vladon.vesna.launcher.settings.StyleSurface
+import dev.vladon.vesna.launcher.settings.SurfaceStyle
+import dev.vladon.vesna.launcher.settings.SurfaceStylePreferences
+import dev.vladon.vesna.launcher.settings.ThemeMode
+import dev.vladon.vesna.launcher.settings.installPalette
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -67,6 +104,22 @@ class DrawerSearchTest {
 
     private var scenario: ActivityScenario<SettingsActivity>? = null
     private var drawer: DrawerView? = null
+    private val targetContext = InstrumentationRegistry.getInstrumentation().targetContext
+    private val fixturePrefix = "drawer-search-${UUID.randomUUID()}"
+    private val fixtureNames = ConcurrentHashMap.newKeySet<String>()
+
+    private fun isolated(base: Context): Context = object : ContextWrapper(base) {
+        private var inflater: LayoutInflater? = null
+        override fun getSystemService(name: String): Any? = if (name == Context.LAYOUT_INFLATER_SERVICE) {
+            inflater ?: LayoutInflater.from(base).cloneInContext(this).also { inflater = it }
+        } else base.getSystemService(name)
+
+        override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+            val fixture = "$fixturePrefix-$name"
+            fixtureNames.add(fixture)
+            return base.getSharedPreferences(fixture, mode)
+        }
+    }
 
     private fun app(pkg: String, cls: String, label: String) =
         LauncherApp(key = AppKey(pkg, cls), label = label, icon = null)
@@ -77,7 +130,9 @@ class DrawerSearchTest {
         try {
             launched.onActivity { activity ->
                 val content = activity.findViewById<FrameLayout>(android.R.id.content)
-                val host = DrawerView(activity)
+                val host = DrawerView(ContextWrapper(isolated(activity)))
+                LauncherSearchPreferences(host.context).shortcutsEnabled = false
+                host.profileAccessProvider = { required -> DrawerProfileAccess(required + setOf(0L, 10L, 11L), true) }
                 host.layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -90,6 +145,7 @@ class DrawerSearchTest {
                 drawer = host
             }
             scenario = launched
+            assertVisibleLabels(fixture.map { it.label })
         } catch (t: Throwable) {
             drawer = null
             // Teardown must be safe even when setup failed mid-way.
@@ -100,9 +156,325 @@ class DrawerSearchTest {
 
     @After
     fun tearDown() {
-        drawer = null
-        runCatching { scenario?.close() }
-        scenario = null
+        try {
+            scenario?.onActivity { drawer?.close() }
+        } finally {
+            try {
+                scenario?.close()
+            } finally {
+                drawer = null
+                scenario = null
+                fixtureNames.forEach { targetContext.deleteSharedPreferences(it) }
+            }
+        }
+    }
+
+    @Test
+    fun drawerAndSearchFollowVesnaAndSelectedSystemRolesInBothThemes() {
+        for (dark in listOf(false, true)) {
+            scenario!!.onActivity { activity ->
+                val configuration = Configuration(activity.resources.configuration).apply {
+                    uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or
+                        if (dark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
+                }
+                val themed = ContextThemeWrapper(activity.createConfigurationContext(configuration), R.style.Theme_Vesna)
+                val context = isolated(themed)
+                val appearance = AppearancePreferences(context)
+                appearance.palette = LauncherPalette.VESNA
+                appearance.themeMode = if (dark) ThemeMode.DARK else ThemeMode.LIGHT
+                val host = DrawerView(context)
+                val content = activity.findViewById<FrameLayout>(android.R.id.content)
+                content.addView(host, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                try {
+                    host.open(showKeyboard = false)
+                    host.selectWorkTab(false)
+                    fun assertColors(scheme: androidx.compose.material3.ColorScheme) {
+                        val surface = scheme.surface.toArgb()
+                        val fill = (host.findViewById<View>(R.id.drawer_search_bar).background.current as GradientDrawable).color!!.defaultColor
+                        val search = host.findViewById<EditText>(R.id.drawer_search)
+                        val tab = host.findViewById<TextView>(R.id.drawer_tab_apps)
+                        val tabFill = (((tab.background as InsetDrawable).drawable as RippleDrawable).getDrawable(0).current as GradientDrawable).color!!.defaultColor
+                        val accent = SurfaceStyle().effectiveAccent(scheme.secondary.toArgb(), surface)
+                        assertEquals(surface, (host.background as ColorDrawable).color)
+                        assertEquals(scheme.surfaceContainerHigh.toArgb(), fill)
+                        assertEquals(accent, tabFill)
+                        assertTrue(ColorUtils.calculateContrast(search.currentTextColor, fill) >= 4.5)
+                        assertTrue(ColorUtils.calculateContrast(search.currentHintTextColor, fill) >= 4.5)
+                        assertTrue(ColorUtils.calculateContrast(tab.currentTextColor, tabFill) >= 4.5)
+                    }
+
+                    val vesna = if (dark) LauncherPalette.VESNA.darkScheme else LauncherPalette.VESNA.lightScheme
+                    assertColors(vesna)
+
+                    val dynamic = vesna.copy(
+                        surface = ComposeColor(if (dark) 0xFF17101F else 0xFFFFF7F2),
+                        surfaceContainerHigh = ComposeColor(if (dark) 0xFF3B283C else 0xFFF4E0CF),
+                        secondary = ComposeColor(if (dark) 0xFFD9B5C8 else 0xFF765665),
+                    )
+                    context.installPalette(ResolvedPalette(LauncherPalette.SYSTEM,
+                        if (dark) LauncherPalette.VESNA.lightScheme else dynamic,
+                        if (dark) dynamic else LauncherPalette.VESNA.darkScheme))
+                    appearance.palette = LauncherPalette.SYSTEM
+                    host.refreshSurfaceStyle()
+                    assertColors(dynamic)
+
+                    val replacement = dynamic.copy(
+                        surfaceContainerHigh = ComposeColor(if (dark) 0xFF263B35 else 0xFFDDEBDD),
+                        secondary = ComposeColor(if (dark) 0xFFA8D4C0 else 0xFF426B57),
+                    )
+                    context.installPalette(ResolvedPalette(LauncherPalette.SYSTEM,
+                        if (dark) LauncherPalette.VESNA.lightScheme else replacement,
+                        if (dark) replacement else LauncherPalette.VESNA.darkScheme))
+                    host.refreshSurfaceStyle()
+                    assertColors(replacement)
+                } finally {
+                    host.close()
+                    content.removeView(host)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun styledDrawerSearchRemainsReadableInDarkModeWithLargeText() {
+        var temporary: DrawerView? = null
+        try {
+            scenario!!.onActivity { activity ->
+                val configuration = Configuration(activity.resources.configuration).apply {
+                    uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or Configuration.UI_MODE_NIGHT_YES
+                    fontScale = 1.8f
+                }
+                val configured = activity.createConfigurationContext(configuration)
+                val base = object : ContextWrapper(activity) {
+                    private var inflater: LayoutInflater? = null
+                    override fun getResources() = configured.resources
+                    override fun getSystemService(name: String): Any? =
+                        if (name == Context.LAYOUT_INFLATER_SERVICE) {
+                            inflater ?: LayoutInflater.from(activity).cloneInContext(this).also { inflater = it }
+                        } else super.getSystemService(name)
+                }
+                val host = DrawerView(isolated(base))
+                temporary = host
+                val styles = SurfaceStylePreferences(host.context)
+                styles.set(StyleSurface.DRAWER_SEARCH, StyleColorRole.SURFACE, Color.WHITE)
+                styles.set(StyleSurface.DRAWER_SEARCH, StyleColorRole.TEXT, Color.WHITE)
+                styles.setMinimumTextContrast(StyleSurface.DRAWER_SEARCH, 70)
+                styles.setMinimumTextToneDifference(StyleSurface.DRAWER_SEARCH, 50)
+                host.profileAccessProvider = { required -> DrawerProfileAccess(required + setOf(0L, 10L, 11L), true) }
+                host.layoutDirection = View.LAYOUT_DIRECTION_RTL
+                activity.findViewById<FrameLayout>(android.R.id.content).addView(
+                    host, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+                )
+                host.submitApps(fixture)
+                host.open(showKeyboard = false)
+            }
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+            val deadline = SystemClock.uptimeMillis() + 5_000
+            var visible = false
+            var diagnostic = ""
+            while (SystemClock.uptimeMillis() < deadline) {
+                scenario!!.onActivity {
+                    val search = requireNotNull(temporary).findViewById<EditText>(R.id.drawer_search)
+                    val rect = Rect()
+                    visible = search.isAttachedToWindow && search.isShown &&
+                        search.getGlobalVisibleRect(rect) && !rect.isEmpty
+                    if (!visible) {
+                        val snapshot = mutableListOf<String>()
+                        var view: View? = search
+                        while (view != null) {
+                            val current = view
+                            val global = Rect()
+                            val hasGlobal = current.getGlobalVisibleRect(global)
+                            snapshot.add(
+                                "${current.javaClass.name} id=${current.id} visibility=${current.visibility} " +
+                                    "shown=${current.isShown} attached=${current.isAttachedToWindow} " +
+                                    "laidOut=${current.isLaidOut} width=${current.width} height=${current.height} " +
+                                    "bounds=${current.left},${current.top},${current.right},${current.bottom} " +
+                                    "translation=${current.translationX},${current.translationY} " +
+                                    "globalVisibleRect=$global hasGlobalVisibleRect=$hasGlobal",
+                            )
+                            view = current.parent as? View
+                        }
+                        diagnostic = snapshot.joinToString("\n")
+                    }
+                }
+                if (visible) break
+                SystemClock.sleep(25)
+            }
+            assertTrue("Timed out waiting for the search view to become visible:\n$diagnostic", visible)
+            scenario!!.onActivity {
+                val host = requireNotNull(temporary)
+                val search = host.findViewById<EditText>(R.id.drawer_search)
+                val bar = host.findViewById<View>(R.id.drawer_search_bar)
+                val fill = (bar.background.current as GradientDrawable).color!!.defaultColor
+                assertTrue(search.isShown)
+                assertEquals(View.LAYOUT_DIRECTION_RTL, search.layoutDirection)
+                assertEquals(Color.WHITE, fill)
+                assertTrue(ColorUtils.calculateContrast(search.currentTextColor, fill) >= 7.0)
+                assertTrue(ColorUtils.calculateContrast(search.currentHintTextColor, fill) >= 7.0)
+                assertTrue(search.height - search.paddingTop - search.paddingBottom >= search.paint.fontMetricsInt.run { bottom - top })
+                assertTrue(search.getGlobalVisibleRect(Rect()))
+                assertEquals(
+                    SurfaceStylePreferences(host.context).get(StyleSurface.DRAWER_SEARCH).readableText(Color.WHITE, fill),
+                    search.currentTextColor,
+                )
+
+                val styles = SurfaceStylePreferences(host.context)
+                val requestedText = 0xFF757575.toInt()
+                styles.set(StyleSurface.DRAWER_SEARCH, StyleColorRole.SURFACE, Color.BLACK)
+                styles.set(StyleSurface.DRAWER_SEARCH, StyleColorRole.TEXT, requestedText)
+                styles.setMinimumTextContrast(StyleSurface.DRAWER_SEARCH, 45)
+                styles.setMinimumTextToneDifference(StyleSurface.DRAWER_SEARCH, 20)
+                host.refreshSurfaceStyle()
+                assertEquals(requestedText, search.currentTextColor)
+
+                styles.setMinimumTextToneDifference(StyleSurface.DRAWER_SEARCH, 50)
+                host.refreshSurfaceStyle()
+                val style = styles.get(StyleSurface.DRAWER_SEARCH)
+                assertEquals(style.readableText(requestedText, Color.BLACK), search.currentTextColor)
+                assertNotEquals(requestedText, search.currentTextColor)
+                assertEquals(requestedText, style.text)
+            }
+        } finally {
+            scenario!!.onActivity { (temporary?.parent as? ViewGroup)?.removeView(temporary) }
+        }
+    }
+
+    @Test
+    fun drawerSearchColorsDoNotRecolorDrawerOrDisturbPausedWorkSearch() = onDrawer { host ->
+        val styles = SurfaceStylePreferences(host.context)
+        val blue = 0xFF001040.toInt()
+        styles.set(StyleSurface.DRAWER, StyleColorRole.SURFACE, Color.WHITE)
+        styles.set(StyleSurface.DRAWER, StyleColorRole.TEXT, Color.BLACK)
+        styles.set(StyleSurface.DRAWER_SEARCH, StyleColorRole.SURFACE, blue)
+        styles.set(StyleSurface.DRAWER_SEARCH, StyleColorRole.TEXT, blue)
+        styles.setMinimumTextContrast(StyleSurface.DRAWER_SEARCH, 70)
+        styles.set(StyleSurface.HOME_SEARCH, StyleColorRole.SURFACE, Color.RED)
+        styles.set(StyleSurface.FEED_SEARCH, StyleColorRole.SURFACE, Color.GREEN)
+        host.tabBarPlacement = DrawerTabBarPlacement.TOP
+        host.profileAccessProvider = { DrawerProfileAccess(setOf(0L), true, setOf(0L, 11L), setOf(11L), 0L) }
+        host.workProfileUserSerial = 11L
+        host.selectWorkTab(true)
+        host.workAppsPaused = true
+        val search = host.findViewById<EditText>(R.id.drawer_search)
+        assertTrue(search.requestFocus())
+        search.setText("unmatched")
+        search.setSelection(3)
+        host.refreshSurfaceStyle()
+        val bar = host.findViewById<View>(R.id.drawer_search_bar)
+        fun fill() = (bar.background.current as GradientDrawable).color!!.defaultColor
+        assertEquals(blue, fill())
+        assertEquals(Color.WHITE, (host.background as ColorDrawable).color)
+        assertTrue(ColorUtils.calculateContrast(search.currentTextColor, blue) >= 7.0)
+        assertTrue(ColorUtils.calculateContrast(search.currentHintTextColor, blue) >= 7.0)
+        assertTrue(host.workTabActive)
+        assertTrue(host.findViewById<View>(R.id.drawer_work_paused).isShown)
+        assertEquals("unmatched", search.text.toString())
+        assertEquals(3, search.selectionStart)
+        assertTrue(search.hasFocus())
+        for (direction in listOf(View.LAYOUT_DIRECTION_LTR, View.LAYOUT_DIRECTION_RTL)) {
+            host.layoutDirection = direction
+            assertEquals(blue, fill())
+            assertTrue(search.isFocusable)
+            val node = search.createAccessibilityNodeInfo()
+            try {
+                assertTrue(node.isEditable)
+            } finally {
+                node.recycle()
+            }
+        }
+        styles.set(StyleSurface.DRAWER_SEARCH, StyleColorRole.SURFACE, null)
+        styles.set(StyleSurface.DRAWER_SEARCH, StyleColorRole.TEXT, null)
+        styles.resetMinimumTextContrast(StyleSurface.DRAWER_SEARCH)
+        host.refreshSurfaceStyle()
+        assertNotEquals(blue, fill())
+        assertEquals(Color.RED, styles.get(StyleSurface.HOME_SEARCH).surface)
+        assertEquals(Color.GREEN, styles.get(StyleSurface.FEED_SEARCH).surface)
+    }
+
+    @Test
+    fun drawerStyleRefreshKeepsWorkSearchAndNamedBackgroundFallback() = onDrawer { host ->
+        val drawerPrefs = DrawerPreferences(host.context)
+        val stylePrefs = SurfaceStylePreferences(host.context)
+        val surface = StyleSurface.DRAWER
+        val previousNamed = drawerPrefs.background
+        val previousStyle = stylePrefs.get(surface)
+        val accent = 0xFF005A47.toInt()
+        try {
+            stylePrefs.setMinimumTextContrast(surface, MIN_STYLE_TEXT_CONTRAST)
+            stylePrefs.setMinimumAccentContrast(surface, 20)
+            drawerPrefs.background = DrawerBackgroundMode.SAGE
+            stylePrefs.set(surface, StyleColorRole.SURFACE, null)
+            stylePrefs.set(surface, StyleColorRole.TEXT, Color.WHITE)
+            stylePrefs.set(surface, StyleColorRole.ACCENT, accent)
+            val dark = (host.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+            val sage = if (dark) DrawerBackgroundMode.SAGE.darkArgb else DrawerBackgroundMode.SAGE.lightArgb
+
+            host.tabBarPlacement = DrawerTabBarPlacement.TOP
+            host.workProfileUserSerial = 11L
+            host.selectWorkTab(true)
+            val search = host.findViewById<EditText>(R.id.drawer_search)
+            assertTrue(search.requestFocus())
+            search.setText("unmatched Vesna fixture")
+            search.setSelection(2)
+            host.refreshSurfaceStyle()
+            assertEquals(sage, (host.background as ColorDrawable).color)
+
+            stylePrefs.set(surface, StyleColorRole.SURFACE, Color.WHITE)
+            host.refreshSurfaceStyle()
+            assertEquals(Color.WHITE, (host.background as ColorDrawable).color)
+            assertEquals("unmatched Vesna fixture", search.text.toString())
+            assertTrue(search.hasFocus())
+            assertEquals(2, search.selectionStart)
+            val work = host.findViewById<TextView>(R.id.drawer_tab_work)
+            assertTrue(host.workTabActive && work.isSelected)
+            assertEquals(Color.WHITE, work.currentTextColor)
+            val workRipple = (work.background as InsetDrawable).drawable as RippleDrawable
+            val workFill = workRipple.getDrawable(0).current as GradientDrawable
+            assertEquals(accent, workFill.color!!.defaultColor)
+            val requestedAccent = 0xFF999999.toInt()
+            stylePrefs.set(surface, StyleColorRole.ACCENT, requestedAccent)
+            host.refreshSurfaceStyle()
+            fun selectedFill(): Int = (((work.background as InsetDrawable).drawable as RippleDrawable).getDrawable(0).current as GradientDrawable).color!!.defaultColor
+            assertEquals(requestedAccent, selectedFill())
+            stylePrefs.setMinimumAccentContrast(surface, 50)
+            host.refreshSurfaceStyle()
+            assertEquals(stylePrefs.get(surface).effectiveAccent(requestedAccent, Color.WHITE), selectedFill())
+            assertNotEquals(requestedAccent, selectedFill())
+            assertEquals(requestedAccent, stylePrefs.get(surface).accent)
+            stylePrefs.setMinimumAccentContrast(surface, 20)
+            host.refreshSurfaceStyle()
+            assertEquals(requestedAccent, selectedFill())
+            val empty = host.findViewById<TextView>(R.id.drawer_no_results)
+            assertTrue(empty.isShown)
+            assertEquals(Color.BLACK, empty.currentTextColor)
+
+            val searchFill = (host.findViewById<View>(R.id.drawer_search_bar).background.current as GradientDrawable)
+                .color!!.defaultColor
+            assertTrue(ColorUtils.calculateContrast(search.currentTextColor, searchFill) >= 4.5)
+            assertTrue(ColorUtils.calculateContrast(search.currentHintTextColor, searchFill) >= 4.5)
+
+            val gray = 0xFF707070.toInt()
+            stylePrefs.set(surface, StyleColorRole.TEXT, gray)
+            host.refreshSurfaceStyle()
+            assertEquals(gray, empty.currentTextColor)
+
+            stylePrefs.setMinimumTextContrast(surface, MAX_STYLE_TEXT_CONTRAST)
+            host.refreshSurfaceStyle()
+            assertTrue(ColorUtils.calculateContrast(empty.currentTextColor, Color.WHITE) >= 7.0)
+
+            stylePrefs.set(surface, StyleColorRole.SURFACE, null)
+            host.refreshSurfaceStyle()
+            assertEquals(sage, (host.background as ColorDrawable).color)
+        } finally {
+            drawerPrefs.background = previousNamed
+            stylePrefs.setMinimumTextContrast(surface, previousStyle.minimumTextContrast)
+            stylePrefs.setMinimumAccentContrast(surface, previousStyle.minimumAccentContrast)
+            stylePrefs.set(surface, StyleColorRole.SURFACE, previousStyle.surface)
+            stylePrefs.set(surface, StyleColorRole.TEXT, previousStyle.text)
+            stylePrefs.set(surface, StyleColorRole.ACCENT, previousStyle.accent)
+            host.refreshSurfaceStyle()
+        }
     }
 
     @Test
@@ -141,6 +513,152 @@ class DrawerSearchTest {
         }
         assertVisibleLabels(fixture.map { it.label })
         assertNoResults(false)
+    }
+
+    @Test
+    fun fastScrollbarToggleKeepsContentAndSupportsDynamicUpdatesInEveryMode() {
+        val apps = List(100) { app("fixture.rail", ".A$it", "Alpha $it") } +
+            listOf(app("fixture.rail", ".B", "Beta"), app("fixture.rail", ".C", "Cedar"))
+        val expanded = apps + app("fixture.rail", ".Z", "Zulu")
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val automation = instrumentation.uiAutomation
+        fun rail(host: DrawerView) = host.findViewById<DrawerFastScroller>(R.id.drawer_fast_scroller)
+        fun await(message: String, condition: () -> Boolean) {
+            val deadline = SystemClock.uptimeMillis() + 5_000
+            while (SystemClock.uptimeMillis() < deadline) {
+                if (condition()) return
+                SystemClock.sleep(50)
+            }
+            throw AssertionError(message)
+        }
+        fun shown(): Boolean {
+            var result = false
+            onDrawer { result = rail(it).isShown }
+            return result
+        }
+        fun accessibleRail(): AccessibilityNodeInfo? {
+            if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
+            val description = targetContext.getString(R.string.drawer_fast_scroll)
+            fun find(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+                node ?: return null
+                if (node.isVisibleToUser && node.contentDescription?.toString() == description) return node
+                for (index in 0 until node.childCount) find(node.getChild(index))?.let { return it }
+                return null
+            }
+            return find(automation.rootInActiveWindow)
+        }
+
+        onDrawer {
+            it.layoutMode = DrawerLayoutMode.GRID
+            it.gridConfiguration = DrawerGrid(6, 3, 6, 3)
+            it.submitApps(apps)
+        }
+        assertVisibleLabels(apps.map { it.label })
+        await("Fast scrollbar did not appear", ::shown)
+        await("Fast scrollbar missing from accessibility tree") { accessibleRail() != null }
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_TAB)
+        onDrawer { host ->
+            val list = host.findViewById<RecyclerView>(R.id.drawer_list)
+            val layout = list.layoutManager as GridLayoutManager
+            val margin = (host.findViewById<HorizontalScrollView>(R.id.drawer_grid_scroll).layoutParams as ViewGroup.MarginLayoutParams).marginEnd
+            val first = layout.findFirstVisibleItemPosition()
+            assertTrue(rail(host).requestFocus())
+            host.fastScrollbar = false
+            assertTrue(host.findViewById<EditText>(R.id.drawer_search).hasFocus())
+            assertFalse(rail(host).isShown)
+            assertFalse(rail(host).isEnabled)
+            assertEquals(first, layout.findFirstVisibleItemPosition())
+            assertEquals(margin, (host.findViewById<HorizontalScrollView>(R.id.drawer_grid_scroll).layoutParams as ViewGroup.MarginLayoutParams).marginEnd)
+            assertFalse(rail(host).performAccessibilityAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, null))
+            assertFalse(rail(host).performAccessibilityAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id, Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, 1f) }))
+            assertFalse(rail(host).onKeyDown(KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_DOWN)))
+            val node = rail(host).createAccessibilityNodeInfo()
+            try {
+                assertTrue(node.actionList.none { it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id })
+            } finally {
+                node.recycle()
+            }
+            val event = MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, 1f, 1f, 0)
+            try { assertFalse(rail(host).onTouchEvent(event)) } finally { event.recycle() }
+        }
+        await("Disabled fast scrollbar remained accessible") { accessibleRail() == null }
+        onDrawer { it.submitApps(expanded) }
+        assertVisibleLabels(expanded.map { it.label })
+        assertFalse(shown())
+        setQuery("Beta")
+        assertVisibleLabels(listOf("Beta"))
+        onDrawer { assertFalse(rail(it).isShown) }
+        setQuery("")
+        assertVisibleLabels(expanded.map { it.label })
+        onDrawer { it.fastScrollbar = true }
+        await("Fast scrollbar did not return after re-enabling", ::shown)
+        await("Re-enabled fast scrollbar missing from accessibility tree") { accessibleRail() != null }
+        onDrawer { host ->
+            val scroller = rail(host)
+            scroller.performAccessibilityAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id, Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, 0f) })
+            val args = Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, 3f) }
+            assertTrue(scroller.performAccessibilityAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id, args))
+            assertEquals("Z", ViewCompat.getStateDescription(scroller))
+        }
+        await("The re-enabled scrollbar did not reach the last app") {
+            var reached = false
+            onDrawer { host ->
+                val list = host.findViewById<RecyclerView>(R.id.drawer_list)
+                reached = (list.layoutManager as GridLayoutManager).findLastVisibleItemPosition() == expanded.lastIndex
+            }
+            reached
+        }
+        onDrawer { host ->
+            val scroller = rail(host)
+            val time = SystemClock.uptimeMillis()
+            val down = MotionEvent.obtain(time, time, MotionEvent.ACTION_DOWN, scroller.width / 2f, scroller.height / 2f, 0)
+            try { assertTrue(scroller.onTouchEvent(down)) } finally { down.recycle() }
+            assertTrue(host.findViewById<View>(R.id.drawer_section_indicator).isShown)
+            host.fastScrollbar = false
+            assertFalse(host.findViewById<View>(R.id.drawer_section_indicator).isShown)
+            host.fastScrollbar = true
+        }
+        await("Fast scrollbar did not recover after an interrupted drag", ::shown)
+        onDrawer { it.layoutMode = DrawerLayoutMode.LIST }
+        await("Fast scrollbar did not appear in list mode", ::shown)
+        onDrawer { host ->
+            rail(host).performAccessibilityAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id, Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, 0f) })
+            val args = Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, 3f) }
+            assertTrue(rail(host).performAccessibilityAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id, args))
+            assertEquals("Z", ViewCompat.getStateDescription(rail(host)))
+            host.fastScrollbar = false
+            assertFalse(rail(host).isShown)
+            host.fastScrollbar = true
+        }
+        await("Fast scrollbar did not return in list mode", ::shown)
+        await("List-mode scrollbar did not reach the last app") {
+            var reached = false
+            onDrawer { host ->
+                val list = host.findViewById<RecyclerView>(R.id.drawer_list)
+                reached = (list.layoutManager as GridLayoutManager).findLastVisibleItemPosition() == expanded.lastIndex
+            }
+            reached
+        }
+        onDrawer { it.layoutMode = DrawerLayoutMode.PAGED }
+        await("Paged drawer did not retain the fixture") {
+            var ready = false
+            onDrawer { host ->
+                val pager = host.findViewById<DrawerPager>(R.id.drawer_pager)
+                ready = pager.positionOf(expanded.first().key) >= 0 && pager.positionOf(expanded.last().key) >= 0
+            }
+            ready
+        }
+        onDrawer { host ->
+            val pager = host.findViewById<DrawerPager>(R.id.drawer_pager)
+            val first = pager.positionOf(expanded.first().key)
+            val last = pager.positionOf(expanded.last().key)
+            host.fastScrollbar = false
+            assertFalse(rail(host).isShown)
+            host.fastScrollbar = true
+            assertFalse(rail(host).isShown)
+            assertEquals(first, pager.positionOf(expanded.first().key))
+            assertEquals(last, pager.positionOf(expanded.last().key))
+        }
     }
 
     @Test
@@ -196,22 +714,413 @@ class DrawerSearchTest {
     }
 
     @Test
+    fun configuredGridUsesTheCurrentResourceOrientation() {
+        fun tileHeight(orientation: Int, expectedSpans: Int): Int {
+            var temporary: DrawerView? = null
+            try {
+                scenario!!.onActivity { activity ->
+                    val configuration = Configuration(activity.resources.configuration).apply {
+                        this.orientation = orientation
+                    }
+                    val orientedResources = activity.createConfigurationContext(configuration).resources
+                    val context = object : ContextWrapper(activity) {
+                        private var inflater: LayoutInflater? = null
+                        override fun getResources() = orientedResources
+                        override fun getSystemService(name: String): Any? =
+                            if (name == Context.LAYOUT_INFLATER_SERVICE) {
+                                inflater ?: activity.layoutInflater.cloneInContext(this).also { inflater = it }
+                            } else super.getSystemService(name)
+                    }
+                    val host = DrawerView(context)
+                    temporary = host
+                    host.profileAccessProvider = { required ->
+                        DrawerProfileAccess(required + setOf(0L, 10L, 11L), true)
+                    }
+                    host.gridConfiguration = DrawerGrid(1, 2, 12, 3)
+                    activity.findViewById<FrameLayout>(android.R.id.content).addView(
+                        host,
+                        ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+                    )
+                    host.submitApps(fixture)
+                    host.open()
+                }
+                val deadline = SystemClock.uptimeMillis() + 5_000
+                while (SystemClock.uptimeMillis() < deadline) {
+                    var height = 0
+                    scenario!!.onActivity {
+                        val list = temporary!!.findViewById<RecyclerView>(R.id.drawer_list)
+                        val gridCellHeight = (list.adapter as DrawerAppsAdapter).gridCellHeight
+                        val tileHeight = list.findViewHolderForAdapterPosition(0)?.itemView?.height ?: 0
+                        if ((list.layoutManager as GridLayoutManager).spanCount == expectedSpans &&
+                            gridCellHeight > 0 && tileHeight == gridCellHeight
+                        ) {
+                            height = tileHeight
+                        }
+                    }
+                    if (height > 0) return height
+                    SystemClock.sleep(50)
+                }
+                throw AssertionError("Timed out waiting for $expectedSpans spans and a laid out tile")
+            } finally {
+                scenario!!.onActivity { (temporary?.parent as? ViewGroup)?.removeView(temporary) }
+            }
+        }
+
+        val portraitHeight = tileHeight(Configuration.ORIENTATION_PORTRAIT, 2)
+        val landscapeHeight = tileHeight(Configuration.ORIENTATION_LANDSCAPE, 3)
+        val minimum = ceil(48 * targetContext.resources.displayMetrics.density).toInt()
+        assertTrue("Portrait tile must be at least 48dp", portraitHeight >= minimum)
+        assertTrue("Landscape tile must be at least 48dp", landscapeHeight >= minimum)
+        assertTrue("The 12-row landscape tile must be shorter than the 1-row portrait tile", landscapeHeight < portraitHeight)
+    }
+
+    @Test
+    fun automaticAndDefaultGridsFitLongLabelsInBothDirections() {
+        val apps = List(24) {
+            app("fixture.long-label", ".A$it", "Very long fixture application label number $it with additional words to wrap")
+        }
+        var initialWidth = 0
+        var minimumDefaultWidth = 0
+        var widthLimit = 0
+        val deadline = SystemClock.uptimeMillis() + 5_000
+        while (SystemClock.uptimeMillis() < deadline && initialWidth <= 0) {
+            onDrawer { host ->
+                if (host.width > 0) {
+                    initialWidth = host.width
+                    val density = host.resources.displayMetrics.density
+                    widthLimit = (360 * density).toInt()
+                    val grid = DrawerGrid()
+                    val columns = grid.columns(host.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE)
+                    val list = host.findViewById<RecyclerView>(R.id.drawer_list)
+                    minimumDefaultWidth = ceil(48 * density).toInt() * columns +
+                        host.getChildAt(0).paddingLeft + host.getChildAt(0).paddingRight + list.paddingLeft + list.paddingRight
+                }
+            }
+            if (initialWidth <= 0) SystemClock.sleep(50)
+        }
+        assertTrue("Timed out waiting for a positive initial drawer width", initialWidth > 0)
+        val configurations = if (minOf(initialWidth, widthLimit) >= minimumDefaultWidth) {
+            listOf(null, DrawerGrid())
+        } else {
+            listOf(null)
+        }
+        try {
+            onDrawer { host ->
+                host.layoutParams = host.layoutParams.apply {
+                    width = minOf(initialWidth, widthLimit)
+                }
+                host.layoutMode = DrawerLayoutMode.GRID
+                host.submitApps(apps)
+            }
+            for (style in listOf(DrawerLabelStyle(), DrawerLabelStyle(true, 130, LabelFont.LIGHT, true, false))) {
+                for (direction in listOf(View.LAYOUT_DIRECTION_LTR, View.LAYOUT_DIRECTION_RTL)) {
+                    for (configuration in configurations) {
+                        onDrawer { host ->
+                            host.labelStyle = style
+                            host.layoutDirection = direction
+                            host.gridConfiguration = configuration
+                        }
+                        val deadline = SystemClock.uptimeMillis() + 5_000
+                        var ready = false
+                        var diagnostic = ""
+                        while (SystemClock.uptimeMillis() < deadline) {
+                            onDrawer { host ->
+                                val list = host.findViewById<RecyclerView>(R.id.drawer_list)
+                                val scroll = host.findViewById<HorizontalScrollView>(R.id.drawer_grid_scroll)
+                                val span = (list.layoutManager as? GridLayoutManager)?.spanCount
+                                val width = (host.width - host.getChildAt(0).paddingLeft - host.getChildAt(0).paddingRight - list.paddingLeft - list.paddingRight).coerceAtLeast(0)
+                                val expected = configuration?.columns(host.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) ?: appGridColumnCount(width, host.resources.displayMetrics.density)
+                                val count = list.adapter?.itemCount
+                                diagnostic = "direction=$direction configuration=$configuration span=$span expected=$expected listWidth=${list.width} scrollWidth=${scroll.width} hostLayoutRequested=${host.isLayoutRequested} listLayoutRequested=${list.isLayoutRequested} scrollLayoutRequested=${scroll.isLayoutRequested} adapterCount=$count"
+                                ready = list.isShown && list.isLaidOut && !host.isLayoutRequested &&
+                                    !list.isLayoutRequested && !scroll.isLayoutRequested && span == expected &&
+                                    count == apps.size && list.findViewHolderForAdapterPosition(0) != null
+                            }
+                            if (ready) break
+                            SystemClock.sleep(50)
+                        }
+                        assertTrue("Timed out: $diagnostic", ready)
+                        onDrawer { host ->
+                            val list = host.findViewById<RecyclerView>(R.id.drawer_list)
+                            val scroll = host.findViewById<HorizontalScrollView>(R.id.drawer_grid_scroll)
+                            val span = (list.layoutManager as GridLayoutManager).spanCount
+                            val viewport = scroll.width - scroll.paddingLeft - scroll.paddingRight
+                            val message = "direction=$direction configuration=$configuration span=$span listWidth=${list.width} scrollWidth=${scroll.width} viewport=$viewport"
+                            assertEquals(message, viewport, list.width)
+                            assertFalse(message, scroll.canScrollHorizontally(-1))
+                            assertFalse(message, scroll.canScrollHorizontally(1))
+                            for (position in 0 until minOf(span, apps.size)) {
+                                val tile = list.findViewHolderForAdapterPosition(position)?.itemView
+                                assertTrue("$message missing tile $position", tile != null)
+                                val visible = Rect()
+                                assertTrue("$message tile=$position width=${tile!!.width} visible=$visible",
+                                    tile.getGlobalVisibleRect(visible) && visible.width() == tile.width)
+                            }
+                        }
+                    }
+                }
+            }
+        } finally {
+            onDrawer { host ->
+                host.layoutParams = host.layoutParams.apply { width = ViewGroup.LayoutParams.MATCH_PARENT }
+                host.gridConfiguration = null
+                host.labelStyle = DrawerLabelStyle()
+                host.layoutDirection = View.LAYOUT_DIRECTION_LTR
+            }
+        }
+    }
+
+    @Test
+    fun denseGridScrollsWithoutCrushingTargetsAndListAndSearchStillWork() {
+        val apps = List(36) { app("fixture.dense", ".A$it", "Grid ${it.toString().padStart(3, '0')}") }
+        var target = 0
+        fun settled(description: String, condition: (DrawerView) -> Boolean) {
+            val deadline = SystemClock.uptimeMillis() + 5_000
+            while (SystemClock.uptimeMillis() < deadline) {
+                var ready = false
+                onDrawer { ready = condition(it) }
+                if (ready) return
+                SystemClock.sleep(50)
+            }
+            throw AssertionError("Timed out waiting for $description")
+        }
+        fun firstTile(host: DrawerView): AppIconView? =
+            host.findViewById<RecyclerView>(R.id.drawer_list)
+                .findViewHolderForAdapterPosition(0)?.itemView as? AppIconView
+        fun spans(host: DrawerView) =
+            (host.findViewById<RecyclerView>(R.id.drawer_list).layoutManager as GridLayoutManager).spanCount
+
+        try {
+            onDrawer { host ->
+                val density = host.resources.displayMetrics.density
+                target = ceil(48 * density).toInt()
+                host.layoutParams = host.layoutParams.apply { width = (180 * density).toInt() }
+                host.gridConfiguration = DrawerGrid(1, 12, 1, 12)
+                host.layoutMode = DrawerLayoutMode.GRID
+                host.submitApps(apps)
+            }
+            settled("12 spans and a laid out tile") { host ->
+                spans(host) == 12 && (firstTile(host)?.height ?: 0) > 0 &&
+                    (host.findViewById<RecyclerView>(R.id.drawer_list).adapter as DrawerAppsAdapter).gridCellHeight == firstTile(host)?.height
+            }
+            var originalHeight = 0
+            onDrawer { host ->
+                val list = host.findViewById<RecyclerView>(R.id.drawer_list)
+                val scroll = host.findViewById<HorizontalScrollView>(R.id.drawer_grid_scroll)
+                assertTrue(list.width >= 12 * target)
+                assertTrue(scroll.width < list.width)
+                originalHeight = firstTile(host)!!.height
+                host.gridConfiguration = DrawerGrid(12, 12, 12, 12)
+            }
+            settled("shorter grid tiles") { host ->
+                val height = firstTile(host)?.height ?: 0
+                height >= target && height < originalHeight
+            }
+            onDrawer { host ->
+                host.findViewById<HorizontalScrollView>(R.id.drawer_grid_scroll).fullScroll(View.FOCUS_RIGHT)
+            }
+            settled("the twelfth tile at the end of the scroller") { host ->
+                val tile = host.findViewById<RecyclerView>(R.id.drawer_list)
+                    .findViewHolderForAdapterPosition(11)?.itemView as? AppIconView
+                val visible = Rect()
+                tile != null && tile.getGlobalVisibleRect(visible) && !visible.isEmpty
+            }
+            onDrawer { host ->
+                val tile = host.findViewById<RecyclerView>(R.id.drawer_list)
+                    .findViewHolderForAdapterPosition(11)!!.itemView as AppIconView
+                assertTrue(tile.measuredWidth >= target)
+                assertTrue(tile.measuredHeight >= target)
+                assertEquals("Grid 011", tile.contentDescription.toString())
+            }
+            setQuery("Grid 011")
+            assertVisibleLabels(listOf("Grid 011"))
+            settled("the first search result at the logical beginning") { host ->
+                val scroll = host.findViewById<HorizontalScrollView>(R.id.drawer_grid_scroll)
+                val tile = firstTile(host)
+                val visible = Rect()
+                !scroll.canScrollHorizontally(if (scroll.layoutDirection == View.LAYOUT_DIRECTION_RTL) 1 else -1) &&
+                    tile != null && tile.getGlobalVisibleRect(visible) && !visible.isEmpty
+            }
+            onDrawer { host ->
+                host.findViewById<View>(R.id.drawer_clear_search).performClick()
+                host.layoutMode = DrawerLayoutMode.LIST
+            }
+            var listHeight = 0
+            settled("a laid out list row") { host ->
+                spans(host) == 1 && (firstTile(host)?.height ?: 0) > 0
+            }
+            onDrawer { host ->
+                listHeight = firstTile(host)!!.height
+                host.gridConfiguration = DrawerGrid(1, 1, 1, 1)
+            }
+            settled("the unchanged list row") { host ->
+                spans(host) == 1 && firstTile(host)?.height == listHeight
+            }
+        } finally {
+            onDrawer { host ->
+                host.layoutParams = host.layoutParams.apply { width = ViewGroup.LayoutParams.MATCH_PARENT }
+            }
+        }
+    }
+
+    @Test
+    fun switchingFromPagedToOverflowingGridShowsLogicalStartAndKeepsLaterHorizontalScroll() {
+        val apps = List(24) { app("fixture.switch-grid", ".A$it", "Switch grid ${it.toString().padStart(3, '0')}") }
+        val added = app("fixture.switch-grid", ".Extra", "Switch grid extra")
+        fun await(label: String, condition: (DrawerView) -> Boolean) {
+            val deadline = SystemClock.uptimeMillis() + 5_000
+            do {
+                var ready = false
+                onDrawer { ready = condition(it) }
+                if (ready) return
+                SystemClock.sleep(50)
+            } while (SystemClock.uptimeMillis() < deadline)
+            throw AssertionError("Timed out waiting for $label")
+        }
+        try {
+            onDrawer { host ->
+                host.layoutParams = host.layoutParams.apply {
+                    width = (180 * host.resources.displayMetrics.density).toInt()
+                }
+                host.gridConfiguration = DrawerGrid(1, 12, 1, 12)
+            }
+            for (direction in listOf(View.LAYOUT_DIRECTION_RTL, View.LAYOUT_DIRECTION_LTR)) {
+                onDrawer { host ->
+                    host.layoutDirection = direction
+                    host.layoutMode = DrawerLayoutMode.LIST
+                    host.submitApps(apps)
+                }
+                await("list in direction $direction") { host ->
+                    val list = host.findViewById<RecyclerView>(R.id.drawer_list)
+                    list.isShown && (list.layoutManager as GridLayoutManager).spanCount == 1 &&
+                        (list.adapter as DrawerAppsAdapter).currentList.size == apps.size
+                }
+                onDrawer { it.layoutMode = DrawerLayoutMode.PAGED }
+                await("paged drawer in direction $direction") { host ->
+                    val pager = host.findViewById<DrawerPager>(R.id.drawer_pager)
+                    pager.isShown && pager.positionOf(apps.first().key) >= 0
+                }
+                onDrawer { it.layoutMode = DrawerLayoutMode.GRID }
+                await("visible logical grid start in direction $direction") { host ->
+                    val list = host.findViewById<RecyclerView>(R.id.drawer_list)
+                    val scroll = host.findViewById<HorizontalScrollView>(R.id.drawer_grid_scroll)
+                    val tile = list.findViewHolderForAdapterPosition(0)?.itemView
+                    val visible = Rect()
+                    list.isShown && !host.isLayoutRequested && !list.isLayoutRequested &&
+                        list.width > scroll.width &&
+                        !scroll.canScrollHorizontally(if (direction == View.LAYOUT_DIRECTION_RTL) 1 else -1) &&
+                        tile != null && tile.getGlobalVisibleRect(visible) && visible.width() == tile.width
+                }
+                var manualOffset = -1
+                onDrawer { host ->
+                    val list = host.findViewById<RecyclerView>(R.id.drawer_list)
+                    val scroll = host.findViewById<HorizontalScrollView>(R.id.drawer_grid_scroll)
+                    val max = (list.width - scroll.width).coerceAtLeast(0)
+                    assertTrue(max > 0)
+                    scroll.scrollTo(if (direction == View.LAYOUT_DIRECTION_RTL) 0 else max, 0)
+                    manualOffset = scroll.scrollX
+                    assertTrue(scroll.canScrollHorizontally(if (direction == View.LAYOUT_DIRECTION_RTL) 1 else -1))
+                    host.submitApps(apps + added)
+                }
+                await("manual horizontal scroll after package update in direction $direction") { host ->
+                    val list = host.findViewById<RecyclerView>(R.id.drawer_list)
+                    val scroll = host.findViewById<HorizontalScrollView>(R.id.drawer_grid_scroll)
+                    !list.isLayoutRequested &&
+                        (list.adapter as DrawerAppsAdapter).currentList.filterIsInstance<DrawerEntry.App>()
+                            .any { it.app.key == added.key } && scroll.scrollX == manualOffset
+                }
+                onDrawer { host ->
+                    val saved = Bundle().also(host::saveResultViewport)
+                    val parent = host.parent as ViewGroup
+                    val params = host.layoutParams
+                    parent.removeView(host)
+                    val replacement = DrawerView(host.context)
+                    replacement.profileAccessProvider = host.profileAccessProvider
+                    replacement.gridConfiguration = DrawerGrid(1, 12, 1, 12)
+                    replacement.layoutDirection = direction
+                    replacement.layoutMode = DrawerLayoutMode.GRID
+                    parent.addView(replacement, params)
+                    replacement.submitApps(apps + added)
+                    replacement.open(showKeyboard = false)
+                    replacement.restoreResults(saved, focusedApp = null)
+                    drawer = replacement
+                }
+                await("restored horizontal scroll and fully visible tile in direction $direction") { host ->
+                    val list = host.findViewById<RecyclerView>(R.id.drawer_list)
+                    val scroll = host.findViewById<HorizontalScrollView>(R.id.drawer_grid_scroll)
+                    val tile = list.findViewHolderForAdapterPosition(11)?.itemView
+                    val visible = Rect()
+                    list.isShown && !host.isLayoutRequested && !list.isLayoutRequested &&
+                        scroll.scrollX == manualOffset && tile != null &&
+                        tile.getGlobalVisibleRect(visible) && visible.width() == tile.width
+                }
+            }
+        } finally {
+            onDrawer { host ->
+                host.layoutParams = host.layoutParams.apply { width = ViewGroup.LayoutParams.MATCH_PARENT }
+                host.gridConfiguration = null
+                host.layoutDirection = View.LAYOUT_DIRECTION_LTR
+            }
+        }
+    }
+
+    @Test
+    fun densePagedGridRevealsAndPreservesItsAnchorAcrossReflowAndSearch() {
+        val apps = List(180) { app("fixture.dense", ".A$it", "Dense ${it.toString().padStart(3, '0')}") }
+        val target = apps[131]
+        fun pager(host: DrawerView) = host.findViewById<DrawerPager>(R.id.drawer_pager)
+        fun await(description: String, condition: (DrawerView) -> Boolean) {
+            val deadline = SystemClock.uptimeMillis() + 5_000
+            while (SystemClock.uptimeMillis() < deadline) {
+                var matched = false
+                onDrawer { matched = condition(it) }
+                if (matched) return
+                SystemClock.sleep(50)
+            }
+            throw AssertionError("Timed out waiting for $description")
+        }
+
+        try {
+            onDrawer { host ->
+                host.layoutParams = host.layoutParams.apply {
+                    width = (180 * host.resources.displayMetrics.density).toInt()
+                }
+                host.gridConfiguration = DrawerGrid(12, 12, 12, 12)
+                host.layoutMode = DrawerLayoutMode.PAGED
+                host.submitApps(apps)
+            }
+            await("pager to know the target") { host ->
+                pager(host).isShown && pager(host).positionOf(target.key) >= 0
+            }
+            onDrawer { host -> pager(host).scrollToApp(pager(host).positionOf(target.key)) }
+            await("target tile to be fully visible") { host ->
+                visiblePagedTile(pager(host), target.label) != null
+            }
+            onDrawer { it.gridConfiguration = DrawerGrid(1, 1, 1, 1) }
+            await("anchor after grid reflow") { host ->
+                pager(host).identityAt(pager(host).viewportAppPosition()) == DrawerIdentity.App(target.key) &&
+                    visiblePagedTile(pager(host), target.label) != null
+            }
+            setQuery("Dense 131")
+            assertVisibleLabels(listOf(target.label))
+            onDrawer { it.findViewById<View>(R.id.drawer_clear_search).performClick() }
+            await("anchor after search") { host ->
+                pager(host).isShown && pager(host).identityAt(pager(host).viewportAppPosition()) == DrawerIdentity.App(target.key) &&
+                    visiblePagedTile(pager(host), target.label) != null
+            }
+        } finally {
+            onDrawer { host ->
+                host.layoutParams = host.layoutParams.apply { width = ViewGroup.LayoutParams.MATCH_PARENT }
+            }
+        }
+    }
+
+    @Test
     fun horizontalBrowsingPageSurvivesAnActiveSearchButNotClosingTheDrawer() {
         val apps = List(150) { app("fixture.pages", ".A$it", "Aster ${it.toString().padStart(3, '0')}") }
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         fun pager(host: DrawerView) = host.findViewById<DrawerPager>(R.id.drawer_pager)
-        fun shows(pager: DrawerPager, name: String): Boolean {
-            for (pageIndex in 0 until pager.childCount) {
-                val page = pager.getChildAt(pageIndex) as ViewGroup
-                for (tileIndex in 0 until page.childCount) {
-                    val tile = page.getChildAt(tileIndex)
-                    if (tile.isShown && tile.contentDescription == name &&
-                        page.left + tile.left >= 0 && page.left + tile.right <= pager.width
-                    ) return true
-                }
-            }
-            return false
-        }
+        fun shows(pager: DrawerPager, name: String) = visiblePagedTile(pager, name) != null
         onDrawer { host ->
             host.layoutMode = DrawerLayoutMode.PAGED
             host.submitApps(apps)
@@ -256,6 +1165,52 @@ class DrawerSearchTest {
     }
 
     @Test
+    fun pagedLabelReflowKeepsItsVisibleAnchorAcrossResize() {
+        val apps = List(150) { app("fixture.reflow", ".A$it", "Long application label ${it.toString().padStart(3, '0')}") }
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        fun pager(host: DrawerView) = host.findViewById<DrawerPager>(R.id.drawer_pager)
+        fun visibleTile(pager: DrawerPager, name: String) = visiblePagedTile(pager, name)
+        fun assertStyledTile(pager: DrawerPager, name: String) {
+            val tile = visibleTile(pager, name)
+            assertTrue("Anchor $name must remain visible", tile != null)
+            val label = tile!!.findViewById<TextView>(R.id.app_label)
+            assertEquals(2, label.maxLines)
+            assertTrue(label.shadowRadius > 0f)
+            assertEquals(name, tile.contentDescription.toString())
+        }
+
+        onDrawer { host ->
+            host.layoutMode = DrawerLayoutMode.PAGED
+            host.submitApps(apps)
+        }
+        instrumentation.waitForIdleSync()
+        onDrawer { pager(it).scrollToApp(120) }
+        instrumentation.waitForIdleSync()
+        var anchor = ""
+        var originalHeight = 0
+        onDrawer { host ->
+            anchor = apps[pager(host).viewportAppPosition()].label
+            assertTrue("Initial anchor must be visible", visibleTile(pager(host), anchor) != null)
+            originalHeight = host.layoutParams.height
+            host.labelStyle = DrawerLabelStyle(true, 130, LabelFont.LIGHT, true, false)
+        }
+        try {
+            instrumentation.waitForIdleSync()
+            onDrawer { host ->
+                assertStyledTile(pager(host), anchor)
+                anchor = apps[pager(host).viewportAppPosition()].label
+                assertTrue("Resize anchor must be visible", visibleTile(pager(host), anchor) != null)
+                host.layoutParams = host.layoutParams.apply { height = (host.height * 0.7).toInt() }
+            }
+            instrumentation.waitForIdleSync()
+            onDrawer { host -> assertStyledTile(pager(host), anchor) }
+        } finally {
+            onDrawer { host -> host.layoutParams = host.layoutParams.apply { height = originalHeight } }
+            instrumentation.waitForIdleSync()
+        }
+    }
+
+    @Test
     fun internationalQueryKeepsOriginalLabelsAndUsesTheUpdatedAppList() {
         val query = "  CAFE   READER  "
         setQuery(query)
@@ -293,6 +1248,62 @@ class DrawerSearchTest {
     }
 
     @Test
+    fun changingDrawerLabelStyleKeepsTheFilteredProfileResultsAndNames() {
+        val personal = fixture.first()
+        val work = personal.copy(key = personal.key.copy(userSerial = 10), badgedLabel = "Marigold (Work)")
+        val apps = listOf(personal, work)
+        val names = listOf("Marigold", "Marigold (Work)")
+        onDrawer { it.submitApps(apps) }
+        setQuery("Marigold")
+        assertVisibleLabels(apps.map { it.label })
+        onDrawer { host ->
+            val search = host.findViewById<EditText>(R.id.drawer_search)
+            assertTrue(search.requestFocus())
+            search.setSelection(3)
+        }
+
+        fun waitForLabels(visibility: Int) {
+            val deadline = SystemClock.uptimeMillis() + 5_000
+            while (SystemClock.uptimeMillis() < deadline) {
+                var ready = false
+                onDrawer { host ->
+                    val list = host.findViewById<RecyclerView>(R.id.drawer_list)
+                    val tiles = (0 until list.childCount).map(list::getChildAt)
+                        .filter { it is AppIconView && it.isShown }
+                    ready = tiles.size == 2 && tiles.map { it.contentDescription.toString() } == names &&
+                        tiles.all { tile ->
+                            val label = tile.findViewById<TextView>(R.id.app_label)
+                            label.visibility == visibility && label.maxLines == 2 && label.shadowRadius > 0f
+                        }
+                }
+                if (ready) return
+                SystemClock.sleep(50)
+            }
+            throw AssertionError("Filtered profile labels did not reach visibility $visibility")
+        }
+
+        onDrawer { it.labelStyle = DrawerLabelStyle(false, 130, LabelFont.LIGHT, true, false) }
+        waitForLabels(View.INVISIBLE)
+        onDrawer { host ->
+            val search = host.findViewById<EditText>(R.id.drawer_search)
+            assertEquals("Marigold", search.text.toString())
+            assertTrue(search.hasFocus())
+            assertEquals(3, search.selectionStart)
+            assertEquals(apps, host.visibleApps)
+        }
+
+        onDrawer { it.labelStyle = DrawerLabelStyle(true, 130, LabelFont.LIGHT, true, false) }
+        waitForLabels(View.VISIBLE)
+        onDrawer { host ->
+            val search = host.findViewById<EditText>(R.id.drawer_search)
+            assertEquals("Marigold", search.text.toString())
+            assertTrue(search.hasFocus())
+            assertEquals(3, search.selectionStart)
+            assertEquals(apps, host.visibleApps)
+        }
+    }
+
+    @Test
     fun typingFromDrawerControlsStartsAndContinuesSearch() {
         // A real navigation key leaves touch mode so drawer buttons can receive focus.
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_TAB)
@@ -322,7 +1333,10 @@ class DrawerSearchTest {
     @Test
     fun keyboardOnOpenMovesTheInitialFocusToSearch() {
         // Off by default: Close owns the initial focus and no keyboard is requested.
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_TAB)
         onDrawer { host ->
+            host.close()
+            host.open()
             assertTrue(host.findViewById<View>(R.id.drawer_close).hasFocus())
             host.close()
             host.keyboardOnOpen = true
@@ -578,6 +1592,7 @@ class DrawerSearchTest {
                 val params = host.layoutParams
                 content.removeView(host)
                 val replacement = DrawerView(host.context)
+                replacement.profileAccessProvider = host.profileAccessProvider
                 content.addView(replacement, params)
                 replacement.open()
                 replacement.restoreHierarchyState(viewState)
@@ -809,21 +1824,211 @@ class DrawerSearchTest {
     fun searchActionsAppearOnlyWhenEnabledOnAnEmptySearch() {
         onDrawer { host -> host.externalSearchActions = true }
         setQuery("zzz")
+        awaitSearchActions()
         onDrawer { host ->
             val actions = host.findViewById<ViewGroup>(R.id.drawer_search_actions)
             assertTrue(actions.isShown)
             assertTrue("At least the web action resolves on the device", actions.childCount >= 1)
-            assertEquals("Search the web", (actions.getChildAt(0) as TextView).text.toString())
+            assertEquals("Search with", (actions.getChildAt(0) as TextView).text.toString())
         }
 
-        // A local match replaces the empty state and hides the actions.
+        // Local matches do not hide provider actions.
         setQuery("eLd")
-        onDrawer { host -> assertEquals(View.GONE, host.findViewById<View>(R.id.drawer_search_actions).visibility) }
+        awaitSearchActions()
+        onDrawer { host -> assertTrue(host.findViewById<View>(R.id.drawer_search_actions).isShown) }
 
         // The setting keeps them out even on an empty search.
         onDrawer { host -> host.externalSearchActions = false }
         setQuery("zzz")
-        onDrawer { host -> assertEquals(View.GONE, host.findViewById<View>(R.id.drawer_search_actions).visibility) }
+        awaitNoSearchActions()
+    }
+
+    @Test
+    fun styleRefreshKeepsProviderAndCalculatorResult() {
+        val handed = mutableListOf<Intent>()
+        lateinit var stylePrefs: SurfaceStylePreferences
+        lateinit var previousStyle: dev.vladon.vesna.launcher.settings.SurfaceStyle
+        val surface = StyleSurface.DRAWER
+        onDrawer { host ->
+            stylePrefs = SurfaceStylePreferences(host.context)
+            previousStyle = stylePrefs.get(surface)
+        }
+        try {
+            onDrawer { host ->
+                stylePrefs.setMinimumTextContrast(surface, MIN_STYLE_TEXT_CONTRAST)
+                stylePrefs.set(surface, StyleColorRole.SURFACE, Color.WHITE)
+                stylePrefs.set(surface, StyleColorRole.TEXT, Color.BLACK)
+                host.refreshSurfaceStyle()
+                host.externalSearchActions = true
+                host.onSearchAction = { handed.add(it) }
+                host.findViewById<EditText>(R.id.drawer_search).setText("2+2")
+            }
+            awaitSearchActions()
+            onDrawer { host ->
+                val search = host.findViewById<EditText>(R.id.drawer_search)
+                val actions = host.findViewById<ViewGroup>(R.id.drawer_search_actions)
+                val result = actions.getChildAt(0) as TextView
+                val heading = actions.getChildAt(1) as TextView
+                val scroll = actions.getChildAt(2) as android.widget.HorizontalScrollView
+                val icons = scroll.getChildAt(0) as ViewGroup
+                val web = (0 until icons.childCount).map { icons.getChildAt(it) }
+                    .first { it.contentDescription == "Search the web" }
+                assertTrue(actions.isShown)
+                assertEquals("= 4", result.text.toString())
+                assertEquals("Search with", heading.text.toString())
+                assertEquals(Color.BLACK, result.currentTextColor)
+                assertEquals(Color.BLACK, heading.currentTextColor)
+
+                val gray = 0xFF707070.toInt()
+                stylePrefs.set(surface, StyleColorRole.TEXT, gray)
+                host.refreshSurfaceStyle()
+                assertEquals("2+2", search.text.toString())
+                assertTrue(result.isShown)
+                assertTrue(heading.isShown)
+                assertTrue(web.isShown)
+                assertEquals("= 4", result.text.toString())
+                assertEquals("Search with", heading.text.toString())
+                assertEquals(gray, result.currentTextColor)
+                assertEquals(gray, heading.currentTextColor)
+                web.performClick()
+                assertEquals(1, handed.size)
+                assertEquals("2+2", handed[0].getStringExtra(SearchManager.QUERY) ?: handed[0].data?.getQueryParameter("q"))
+            }
+        } finally {
+            onDrawer { host ->
+                host.findViewById<EditText>(R.id.drawer_search).setText("")
+                stylePrefs.setMinimumTextContrast(surface, previousStyle.minimumTextContrast)
+                stylePrefs.set(surface, StyleColorRole.SURFACE, previousStyle.surface)
+                stylePrefs.set(surface, StyleColorRole.TEXT, previousStyle.text)
+                stylePrefs.set(surface, StyleColorRole.ACCENT, previousStyle.accent)
+                host.refreshSurfaceStyle()
+            }
+        }
+    }
+
+    @Test
+    fun offscreenProviderFooterReceivesStyleChangesBeforeReattachment() {
+        lateinit var styles: SurfaceStylePreferences
+        lateinit var previous: dev.vladon.vesna.launcher.settings.SurfaceStyle
+        lateinit var actions: ViewGroup
+        lateinit var heading: TextView
+        var previousGrid: DrawerGrid? = null
+        val surface = StyleSurface.DRAWER
+        val apps = List(40) { app("dev.vladon.fixture.offscreen$it", ".Main", "Tool $it") }
+
+        fun await(description: String, condition: (DrawerView) -> Boolean) {
+            val deadline = SystemClock.uptimeMillis() + 5_000
+            while (SystemClock.uptimeMillis() < deadline) {
+                var ready = false
+                onDrawer { ready = condition(it) }
+                if (ready) return
+                SystemClock.sleep(25)
+            }
+            throw AssertionError("Timed out waiting for $description")
+        }
+
+        onDrawer { host ->
+            styles = SurfaceStylePreferences(host.context)
+            previous = styles.get(surface)
+            previousGrid = host.gridConfiguration
+        }
+        try {
+            onDrawer { host ->
+                styles.setMinimumTextContrast(surface, MIN_STYLE_TEXT_CONTRAST)
+                styles.set(surface, StyleColorRole.SURFACE, Color.WHITE)
+                styles.set(surface, StyleColorRole.TEXT, Color.BLACK)
+                host.refreshSurfaceStyle()
+                assertTrue(host.isOpen)
+                assertFalse(host.isSearchOpen)
+                host.gridConfiguration = DrawerGrid(4, 1, 4, 1)
+                host.submitApps(apps)
+                host.externalSearchActions = true
+            }
+            setQuery("tool")
+            await("all search results and the provider footer") { host ->
+                val list = host.findViewById<RecyclerView>(R.id.drawer_list)
+                val adapter = list.adapter as DrawerAppsAdapter
+                val layout = list.layoutManager as GridLayoutManager
+                list.height > 0 && layout.spanCount == 1 &&
+                    adapter.currentList.count { it is DrawerEntry.App } == apps.size &&
+                    adapter.currentList.indexOf(DrawerEntry.Actions) >= apps.size
+            }
+            onDrawer { host ->
+                val list = host.findViewById<RecyclerView>(R.id.drawer_list)
+                val adapter = list.adapter as DrawerAppsAdapter
+                actions = requireNotNull(adapter.actionsView)
+                (list.layoutManager as GridLayoutManager).scrollToPositionWithOffset(
+                    adapter.currentList.indexOf(DrawerEntry.Actions), 0,
+                )
+            }
+            await("the provider footer to be attached and visible") { host ->
+                val list = host.findViewById<RecyclerView>(R.id.drawer_list)
+                val position = (list.adapter as DrawerAppsAdapter).currentList.indexOf(DrawerEntry.Actions)
+                val holder = list.findViewHolderForAdapterPosition(position)
+                val visible = Rect()
+                position >= 0 && holder != null && actions.parent === holder.itemView &&
+                    actions.isAttachedToWindow && actions.getGlobalVisibleRect(visible) && !visible.isEmpty
+            }
+            onDrawer { host ->
+                heading = actions.getChildAt(0) as TextView
+                val visible = Rect()
+                assertTrue(heading.isShown)
+                assertTrue(heading.getGlobalVisibleRect(visible) && !visible.isEmpty)
+                assertEquals(host.context.getString(R.string.search_with), heading.text.toString())
+                assertEquals(Color.BLACK, heading.currentTextColor)
+                val list = host.findViewById<RecyclerView>(R.id.drawer_list)
+                (list.layoutManager as GridLayoutManager).scrollToPositionWithOffset(0, 0)
+            }
+            await("the provider footer to detach while the results are at the top") { host ->
+                val list = host.findViewById<RecyclerView>(R.id.drawer_list)
+                val position = (list.adapter as DrawerAppsAdapter).currentList.indexOf(DrawerEntry.Actions)
+                val layout = list.layoutManager as GridLayoutManager
+                position >= 0 && layout.findFirstVisibleItemPosition() == 0 &&
+                    layout.findLastVisibleItemPosition() < position && list.canScrollVertically(1) &&
+                    list.findViewHolderForAdapterPosition(position) == null && !actions.isAttachedToWindow
+            }
+            val gray = 0xFF707070.toInt()
+            onDrawer { host ->
+                styles.set(surface, StyleColorRole.TEXT, gray)
+                host.refreshSurfaceStyle()
+                assertFalse("The footer must stay detached while the style changes", actions.isAttachedToWindow)
+                assertEquals(gray, heading.currentTextColor)
+                assertEquals("tool", host.findViewById<EditText>(R.id.drawer_search).text.toString())
+                val list = host.findViewById<RecyclerView>(R.id.drawer_list)
+                val adapter = list.adapter as DrawerAppsAdapter
+                (list.layoutManager as GridLayoutManager).scrollToPositionWithOffset(
+                    adapter.currentList.indexOf(DrawerEntry.Actions), 0,
+                )
+            }
+            await("the same styled provider footer to reattach") { host ->
+                val list = host.findViewById<RecyclerView>(R.id.drawer_list)
+                val adapter = list.adapter as DrawerAppsAdapter
+                val position = adapter.currentList.indexOf(DrawerEntry.Actions)
+                val holder = list.findViewHolderForAdapterPosition(position)
+                val visible = Rect()
+                position >= 0 && holder != null && adapter.actionsView === actions &&
+                    actions.parent === holder.itemView && actions.isAttachedToWindow &&
+                    actions.getGlobalVisibleRect(visible) && !visible.isEmpty
+            }
+            onDrawer { host ->
+                assertTrue(host.findViewById<View>(R.id.drawer_search_actions) === actions)
+                assertTrue(actions.getChildAt(0) === heading)
+                val visible = Rect()
+                assertTrue(heading.isShown)
+                assertTrue(heading.getGlobalVisibleRect(visible) && !visible.isEmpty)
+                assertEquals(host.context.getString(R.string.search_with), heading.text.toString())
+                assertEquals(gray, heading.currentTextColor)
+            }
+        } finally {
+            onDrawer { host ->
+                host.gridConfiguration = previousGrid
+                styles.setMinimumTextContrast(surface, previous.minimumTextContrast)
+                styles.set(surface, StyleColorRole.SURFACE, previous.surface)
+                styles.set(surface, StyleColorRole.TEXT, previous.text)
+                styles.set(surface, StyleColorRole.ACCENT, previous.accent)
+                host.refreshSurfaceStyle()
+            }
+        }
     }
 
     @Test
@@ -834,14 +2039,67 @@ class DrawerSearchTest {
             host.onSearchAction = { handed.add(it) }
         }
         setQuery("golden gate bridge")
+        awaitSearchActions()
         onDrawer { host ->
             val actions = host.findViewById<ViewGroup>(R.id.drawer_search_actions)
-            val row = actions.getChildAt(0) as TextView
-            assertEquals("Search the web", row.text.toString())
-            row.performClick()
+            val icons = (actions.getChildAt(1) as android.widget.HorizontalScrollView).getChildAt(0) as ViewGroup
+            val web = (0 until icons.childCount).map { icons.getChildAt(it) }.first { it.contentDescription == "Search the web" }
+            web.performClick()
             assertEquals(1, handed.size)
-            assertEquals("golden gate bridge", handed[0].getStringExtra(SearchManager.QUERY))
+            assertEquals("golden gate bridge", handed[0].getStringExtra(SearchManager.QUERY) ?: handed[0].data?.getQueryParameter("q"))
         }
+    }
+
+    @Test
+    fun calculatorCopiesResultWithoutLaunchingSearch() {
+        val handed = mutableListOf<Intent>()
+        onDrawer { host ->
+            host.externalSearchActions = false
+            host.onSearchAction = { handed.add(it) }
+        }
+        setQuery("2*(3+4)")
+        awaitSearchActions()
+        onDrawer { host ->
+            val actions = host.findViewById<ViewGroup>(R.id.drawer_search_actions)
+            val result = actions.getChildAt(0) as TextView
+            assertEquals("= 14", result.text.toString())
+            result.performClick()
+            val clipboard = host.context.getSystemService(android.content.ClipboardManager::class.java)
+            assertEquals("14", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+            assertTrue(handed.isEmpty())
+        }
+    }
+
+    private fun awaitSearchActions() {
+        val deadline = SystemClock.uptimeMillis() + 5_000
+        while (SystemClock.uptimeMillis() < deadline) {
+            var visible = false
+            onDrawer { host ->
+                val list = host.findViewById<RecyclerView>(R.id.drawer_list)
+                val position = (list.adapter as DrawerAppsAdapter).currentList.indexOf(DrawerEntry.Actions)
+                if (position >= 0) {
+                    list.scrollToPosition(position)
+                    visible = host.findViewById<View>(R.id.drawer_search_actions)?.isShown == true
+                }
+            }
+            if (visible) return
+            SystemClock.sleep(25)
+        }
+        throw AssertionError("Search actions were not attached to the result viewport")
+    }
+
+    private fun awaitNoSearchActions() {
+        val deadline = SystemClock.uptimeMillis() + 5_000
+        while (SystemClock.uptimeMillis() < deadline) {
+            var absent = false
+            onDrawer { host ->
+                absent = (host.findViewById<RecyclerView>(R.id.drawer_list).adapter as DrawerAppsAdapter)
+                    .currentList.none { it is DrawerEntry.Actions }
+            }
+            if (absent) return
+            SystemClock.sleep(25)
+        }
+        throw AssertionError("Search actions remained in the result viewport")
     }
 
     private fun setQuery(text: String) {
@@ -862,10 +2120,7 @@ class DrawerSearchTest {
         while (SystemClock.uptimeMillis() < deadline) {
             var matched = false
             onDrawer { drawer ->
-                val list = drawer.findViewById<RecyclerView>(R.id.drawer_list)
-                val adapter =
-                    list.adapter as? androidx.recyclerview.widget.ListAdapter<LauncherApp, *>
-                lastActual = adapter?.currentList?.map { it.label } ?: emptyList()
+                lastActual = drawer.visibleApps.map { it.label }
                 matched = lastActual == expected
             }
             if (matched) return
@@ -874,6 +2129,24 @@ class DrawerSearchTest {
         throw AssertionError(
             "Drawer contents did not settle within 5s; expected=$expected actual=$lastActual",
         )
+    }
+
+    private fun visiblePagedTile(pager: DrawerPager, name: String): AppIconView? {
+        fun visit(view: View): AppIconView? {
+            if (view is AppIconView && view.isShown && view.contentDescription == name) {
+                val visible = Rect()
+                if (view.getGlobalVisibleRect(visible) && !visible.isEmpty && visible.width() == view.width) {
+                    return view
+                }
+            }
+            if (view is ViewGroup) {
+                for (index in 0 until view.childCount) {
+                    visit(view.getChildAt(index))?.let { return it }
+                }
+            }
+            return null
+        }
+        return visit(pager)
     }
 
     private fun assertNoResults(shown: Boolean) {

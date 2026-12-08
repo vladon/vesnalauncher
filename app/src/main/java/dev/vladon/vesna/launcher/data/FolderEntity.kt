@@ -1,9 +1,11 @@
 package dev.vladon.vesna.launcher.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import dev.vladon.vesna.launcher.workspace.Container
 import dev.vladon.vesna.launcher.workspace.DEFAULT_WORKSPACE_PAGE_ID
 
 /**
@@ -32,4 +34,11 @@ data class FolderEntity(
     val title: String,
     val cellIndex: Int,
     val pageId: Long? = DEFAULT_WORKSPACE_PAGE_ID,
+    @ColumnInfo(defaultValue = "'WORKSPACE'") val container: String = Container.WORKSPACE.name,
+    val exactX: Float? = null,
+    val exactY: Float? = null,
+    @ColumnInfo(defaultValue = "0") val swipeToOpen: Boolean = false,
+    val swipeUpAction: String? = null,
+    val swipeDownAction: String? = null,
+    val tapAction: String? = null,
 )

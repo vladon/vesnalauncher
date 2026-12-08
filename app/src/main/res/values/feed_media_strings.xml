@@ -1,0 +1,31 @@
+<resources>
+    <string name="feed_media_title">Media player</string>
+    <string name="feed_media_consent">Allow this card to read active media sessions and control playback? Media details stay on this device and are not saved.</string>
+    <string name="feed_media_allow">Allow media controls</string>
+    <string name="feed_media_permission">Notification access is required to show and control active media. Enable Vesna in notification access settings.</string>
+    <string name="feed_media_open_settings">Open notification access settings</string>
+    <string name="feed_media_empty">No active media session. Start playback in a media app.</string>
+    <string name="feed_media_unknown_title">Unknown title</string>
+    <string name="feed_media_play">Play</string>
+    <string name="feed_media_pause">Pause</string>
+    <string name="feed_media_previous">Previous</string>
+    <string name="feed_media_next">Next</string>
+    <string name="feed_media_seek">Playback position</string>
+    <string name="feed_media_settings">Media controls</string>
+    <string name="feed_media_feed">Feed</string>
+    <string name="feed_media_drawer">App drawer</string>
+    <string name="feed_media_show_playing">Show when media is playing</string>
+    <string name="feed_media_excluded">Disabled apps</string>
+    <string name="feed_media_excluded_detail">Don’t show the media card for these apps</string>
+    <string name="feed_media_layout">Layout</string>
+    <string name="feed_media_compact">Compact view</string>
+    <string name="feed_media_compact_detail">You can also toggle this in the card.</string>
+    <string name="feed_media_expand">Expand</string>
+    <string name="feed_media_collapse">Collapse</string>
+    <string name="feed_media_actions">Additional actions</string>
+    <string name="feed_media_search">Search</string>
+    <string name="feed_media_search_detail">Open search in the media app when supported.</string>
+    <string name="feed_media_share">Share</string>
+    <string name="feed_media_share_detail">Share a link or the title and artist of the current track.</string>
+    <string name="feed_media_action_unavailable">No app is available for this action.</string>
+</resources>

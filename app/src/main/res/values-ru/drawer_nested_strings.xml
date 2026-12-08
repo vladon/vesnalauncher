@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="drawer_nested_self">Папка не может содержать саму себя</string>
+    <string name="drawer_nested_cycle">Это создаст цикл папок</string>
+    <string name="drawer_nested_disabled">Эта папка отключена</string>
+    <string name="drawer_nested_conversion_blocked">Перед преобразованием во вкладку удалите эту папку из родительских папок.</string>
+    <string name="drawer_nested_reference_changed">Выбор папок изменился. Проверьте список и повторите попытку.</string>
+</resources>

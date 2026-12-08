@@ -20,11 +20,11 @@ interface FolderDao {
     @Update
     suspend fun update(folder: FolderEntity)
 
-    @Query("UPDATE folders SET cellIndex = :cell, pageId = :pageId WHERE id = :id")
-    suspend fun updateWorkspacePosition(id: Long, cell: Int, pageId: Long)
+    @Query("UPDATE folders SET cellIndex = :cell, pageId = :pageId, exactX = :exactX, exactY = :exactY WHERE id = :id")
+    suspend fun updateWorkspacePosition(id: Long, cell: Int, pageId: Long, exactX: Float? = null, exactY: Float? = null)
 
     @Query(
-        "UPDATE folders SET pageId = :pageId, cellIndex = :cell " +
+        "UPDATE folders SET pageId = :pageId, cellIndex = :cell, exactX = NULL, exactY = NULL " +
             "WHERE id = :id AND pageId = :sourcePage AND cellIndex = :sourceCell " +
             "AND EXISTS(SELECT 1 FROM workspace_pages WHERE id = :pageId) " +
             "AND NOT EXISTS(SELECT 1 FROM folders WHERE pageId = :pageId AND cellIndex = :cell) " +
@@ -36,7 +36,4 @@ interface FolderDao {
     @Query("DELETE FROM folders WHERE id = :id")
     suspend fun deleteById(id: Long)
 
-    /** Clears every folder; only the restore transaction may wipe the table. */
-    @Query("DELETE FROM folders")
-    suspend fun deleteAll()
 }

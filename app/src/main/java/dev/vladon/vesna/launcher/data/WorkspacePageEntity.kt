@@ -1,5 +1,6 @@
 package dev.vladon.vesna.launcher.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
@@ -14,4 +15,6 @@ import androidx.room.PrimaryKey
 data class WorkspacePageEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val rank: Int,
+    // A per-page identity also survives numeric ID reuse after a database rollback.
+    @ColumnInfo(defaultValue = "''") val pageTargetGeneration: String = "",
 )

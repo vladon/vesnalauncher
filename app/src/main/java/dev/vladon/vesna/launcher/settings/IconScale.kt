@@ -1,12 +1,17 @@
 package dev.vladon.vesna.launcher.settings
 
-import kotlin.math.abs
-
 /** Icon artwork sizes offered in Settings, as percentages of the default artwork. */
 internal object IconScale {
     const val DEFAULT = 100
-    val steps = listOf(80, 90, 100, 110, 120, 130)
+    const val MIN = 70
+    const val MAX = 200
+    const val DRAWER_MIN = 70
+    const val DRAWER_MAX = 200
+    const val DOCK_MIN = 70
+    const val DOCK_MAX = 200
+    const val FOLDER_MIN = 70
+    const val FOLDER_MAX = 200
 
-    /** The offered step closest to a stored value, so an unknown number never reaches a view. */
-    fun coerce(percent: Int): Int = steps.minByOrNull { abs(it - percent) } ?: DEFAULT
+    /** Enforces the Home minimum; stored values above the slider endpoint remain valid. */
+    fun coerce(percent: Int): Int = percent.coerceAtLeast(MIN)
 }

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_drawer_tab_bar_placement">Расположение панели вкладок</string>
+    <string name="settings_drawer_tab_bar_placement_detail">Выберите расположение вкладок в списке приложений.</string>
+    <string name="settings_drawer_tab_bar_none">Нет</string>
+    <string name="settings_drawer_tab_bar_top">Сверху</string>
+    <string name="settings_drawer_tab_bar_bottom">Снизу</string>
+</resources>

@@ -1,7 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Subtle dim over the live wallpaper so white labels stay readable. -->
-    <color name="workspace_scrim">#33000000</color>
     <color name="vesna_surface">#F9FAEF</color>
     <color name="vesna_surface_container">#EDEFE4</color>
     <color name="icon_label_color">#FFFFFF</color>
@@ -9,6 +7,11 @@
     <color name="vesna_green_dark">#2E7D32</color>
     <!-- Notification badge dot: the design system's error token (design/system/tokens.json). -->
     <color name="notification_dot">#BA1A1A</color>
+    <color name="badge_preview_dynamic">#E64A19</color>
+    <color name="badge_style_dynamic">#E91E63</color>
+    <color name="badge_preview_envelope_back">#7E8180</color>
+    <color name="badge_preview_envelope_paper">#DEDFDD</color>
+    <color name="badge_preview_envelope_flap">#B8BAB9</color>
 
     <!-- Vesna Material 3 roles shared by the wallpaper-backed launcher controls. -->
     <color name="home_control_surface">#E8E9DE</color>

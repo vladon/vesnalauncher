@@ -12,7 +12,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.vladon.vesna.launcher.apps.AppKey
 import dev.vladon.vesna.launcher.apps.LauncherApp
 import dev.vladon.vesna.launcher.data.FolderEntity
-import dev.vladon.vesna.launcher.data.LayoutSnapshotV1
+import dev.vladon.vesna.launcher.data.LayoutSnapshot
 import dev.vladon.vesna.launcher.data.LauncherDatabase
 import dev.vladon.vesna.launcher.data.PinSnapshot
 import dev.vladon.vesna.launcher.data.WidgetEntity
@@ -108,7 +108,7 @@ class PageEdgeAutoRemovalControllerTest {
         }
         val discovery = object : AppDiscovery {
             override fun discover(decodeIconsFor: Set<AppKey>?): List<LauncherApp> = apps.toList()
-            override fun isPackageInstalled(packageName: String, userSerial: Long) = true
+            override fun isPackageConfirmedInstalled(packageName: String, userSerial: Long) = true
         }
         return LauncherController(
             scope, discovery, AppLauncher(context), repo, WorkspaceIconCache(cacheContext), db.widgetDao(),
@@ -418,15 +418,21 @@ class PageEdgeAutoRemovalControllerTest {
     fun restoredFirstPageAndStaleMainAndActiveIdsRecoverWithoutAssumingIdOne() = runBlocking {
         val firstApp = app("restored-first")
         val secondApp = app("restored-second")
-        val snapshot = LayoutSnapshotV1(4, 5, true, listOf(0, 1), emptyList(), emptyList(), listOf(
+        val snapshot = LayoutSnapshot(4, 5, true, listOf(0, 1), emptyList(), emptyList(), listOf(
             PinSnapshot(firstApp.key.packageName, firstApp.key.className, 0, 1, null, null, null, null),
             PinSnapshot(secondApp.key.packageName, secondApp.key.className, 1, 2, null, null, null, null),
         ))
-        repo.applyRestore(snapshot) { true }
+        val original = pages().single()
+        val newMain = requireNotNull(repo.createPage())
+        assertTrue(repo.setMainPage(newMain))
+        assertTrue(repo.selectPage(newMain))
+        db.workspacePageDao().deleteIfEmpty(original)
+        repo.applyRestore(snapshot)
         val first = pages().first()
         val second = pages().last()
+        assertEquals(newMain, first)
         assertNotEquals(DEFAULT_WORKSPACE_PAGE_ID, first)
-        prefs.edit().putLong("workspace_active_page", 999999).putLong("workspace_main_page", 999999).apply()
+        db.workspaceStateDao().set(requireNotNull(db.workspaceStateDao().get()).copy(activePageId = 999999, mainPageId = 999999))
         WorkspacePreferences(prefs).pinNewApps = true
         val newApp = app("restored-new")
         repo.pinNewlyInstalledApp(newApp)
@@ -505,6 +511,28 @@ class PageEdgeAutoRemovalControllerTest {
         assertFalse(c.joinFolder(moving, folder, stale, first, 7))
         assertEquals(before, db.workspaceItemDao().getAll())
         assertEquals(beforePages, pages())
+        c.cancelWorkspacePagePreview()
+    }
+
+    @Test(timeout = 20_000)
+    fun groupingRejectsReplacementOfTheCapturedTargetPin() = runBlocking {
+        val first = pages().single()
+        val source = requireNotNull(repo.createPage())
+        val moving = app("target-replacement-moving")
+        val target = app("target-replacement-target")
+        val movingId = pin(moving, source, 2)
+        val targetId = pin(target, first, 4)
+        val c = controller(moving, target)
+        select(c, source)
+        preview(c, first)
+        db.workspaceItemDao().deleteById(targetId)
+        val replacementId = pin(target, first, 4)
+        assertNotEquals(targetId, replacementId)
+        val before = db.workspaceItemDao().getAll()
+        val drag = WorkspaceRepository.FolderDropSource.Workspace(2, source, movingId)
+        assertFalse(c.groupWithCell(moving, 4, "Wrong", drag, first, target.key, targetId))
+        assertEquals(before, db.workspaceItemDao().getAll())
+        assertTrue(db.folderDao().getAll().isEmpty())
         c.cancelWorkspacePagePreview()
     }
 

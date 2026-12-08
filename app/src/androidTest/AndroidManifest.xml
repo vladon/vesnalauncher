@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <permission
+        android:name="dev.vladon.vesna.launcher.permission.TEST_WALLPAPER_STATUS"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="dev.vladon.vesna.launcher.permission.TEST_WALLPAPER_STATUS" />
+
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
+    <application>
+        <activity
+            android:name="dev.vladon.vesna.launcher.ui.ShortcutCatalogFixtureActivity"
+            android:exported="true"
+            android:label="Configured fixture">
+            <intent-filter>
+                <action android:name="android.intent.action.CREATE_SHORTCUT" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name="dev.vladon.vesna.launcher.ui.SearchProviderTestActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="vesna-search.invalid" />
+            </intent-filter>
+        </activity>
+        <service
+            android:name="dev.vladon.vesna.launcher.ui.TestWallpaperService"
+            android:exported="true"
+            android:label="Vesna test wallpaper"
+            android:permission="android.permission.BIND_WALLPAPER">
+            <intent-filter>
+                <action android:name="android.service.wallpaper.WallpaperService" />
+            </intent-filter>
+            <!-- Matches the target's existing package-visibility query; this is not an activity. -->
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.wallpaper"
+                android:resource="@xml/test_wallpaper" />
+        </service>
+    </application>
+</manifest>

@@ -74,15 +74,33 @@ class AppSearchTest {
     }
 
     @Test
-    fun `hidden entry is omitted from browsing and partial search only in its own profile`() {
+    fun `hidden entries are excluded only from browsing and match ordinary searches`() {
         val personal = app("Café Reader")
         val work = personal.copy(key = personal.key.copy(userSerial = 10))
+        val differentActivity = personal.copy(key = AppKey("pkg.Café Reader", "pkg.Café Reader.OtherActivity"))
         val other = app("Cafe Notes")
-        val search = AppSearch(listOf(other, personal, work), hiddenApps = setOf(personal.key))
+        val search = AppSearch(
+            listOf(other, personal, work, differentActivity),
+            hiddenApps = setOf(personal.key, differentActivity.key),
+        )
 
+        assertEquals(listOf(other, work), search.filter(null))
         assertEquals(listOf(other, work), search.filter("  "))
-        assertEquals(listOf(other, work), search.filter("cafe"))
-        assertEquals(listOf(personal, work), search.filter("  CAFE\u00a0Reader "))
+        assertEquals(listOf(other, personal, work, differentActivity), search.filter("cafe"))
+        assertEquals(listOf(personal, work, differentActivity), search.filter("READER"))
+        assertEquals(listOf(personal, work, differentActivity), search.filter("  CAFE\u00a0Reader "))
+    }
+
+    @Test
+    fun `hidden Chrome matches prefix and full name`() {
+        val chrome = app("Chrome")
+        val camera = app("Camera")
+        val search = AppSearch(listOf(chrome, camera), hiddenApps = setOf(chrome.key))
+
+        assertEquals(listOf(camera), search.filter(""))
+        assertEquals(listOf(camera), search.filter("  "))
+        assertEquals(listOf(chrome), search.filter("Chro"))
+        assertEquals(listOf(chrome), search.filter("chrome"))
     }
 
     @Test

@@ -17,9 +17,7 @@ internal class AppSearch(
         val keys = labelKeys ?: Array(apps.size) { searchKey(apps[it].label) }.also { labelKeys = it }
         val matches = ArrayList<LauncherApp>()
         for (index in keys.indices) {
-            val label = keys[index]
-            // Hidden entries are still reachable through an explicit full-name search.
-            if (label == needle || (label.contains(needle) && apps[index].key !in hiddenApps)) {
+            if (keys[index].contains(needle)) {
                 matches.add(apps[index])
             }
         }

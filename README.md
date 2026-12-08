@@ -47,6 +47,8 @@ The Android package name is `dev.vladon.vesna.launcher`.
   and press Enter to open a single result. When a search matches nothing,
   optional **Search actions** can hand the query to the web, Maps, Play Store
   or YouTube on an explicit tap; nothing is sent while typing.
+  **Frequently used apps** shows a suggestions row by default; turn it off in
+  App drawer settings to hide the row without clearing local usage.
   In App drawer settings you can also pick a **Drawer background**:
   follow the theme, which is the default, Rose, or Sage. The fixed
   backgrounds are contrast-checked in both themes and change only the
@@ -120,9 +122,9 @@ The Android package name is `dev.vladon.vesna.launcher`.
   swipes across the first and last pages (supersedes the drawer edge on the
   first page while it is on). Pick the page indicator style: the counter,
   dots, or a line.
-- **Wallpaper scrolling.** The wallpaper shifts with the pages so the first
-  page shows its left edge and the last its right edge; turn it off to keep
-  the wallpaper centered on every page.
+- **Wallpaper scrolling.** On moves the wallpaper with the pages; Off keeps it
+  centered, and Reverse moves it in the opposite direction. Wallpaper providers
+  may ignore scrolling offsets.
 - **Home gestures.** Assign actions to the double-tap, the two-finger swipe
   up, the pinch in and out (the drawer, search, Settings, or none) in
   Settings › Gestures & input. A swipe down on an empty cell expands the

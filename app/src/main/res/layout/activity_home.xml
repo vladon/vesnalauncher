@@ -22,11 +22,13 @@
             android:layout_gravity="center"
             android:layout_marginHorizontal="16dp"
             android:layout_marginBottom="96dp"
-            android:background="@drawable/workspace_label_backing"
             android:fontFamily="@font/inter_regular"
             android:gravity="center"
             android:paddingHorizontal="12dp"
             android:paddingVertical="8dp"
+            android:shadowColor="#FF000000"
+            android:shadowDy="1"
+            android:shadowRadius="2"
             android:text="@string/workspace_empty_hint"
             android:textColor="@color/icon_label_color"
             android:textSize="14sp" />
@@ -44,17 +46,27 @@
                 android:layout_height="wrap_content" />
         </LinearLayout>
 
+        <dev.vladon.vesna.launcher.ui.WorkspacePageIndicatorOverlay
+            android:id="@+id/workspace_page_decoration"
+            android:layout_width="match_parent"
+            android:layout_height="16dp"
+            android:layout_gravity="bottom|start"
+            android:clickable="false"
+            android:focusable="false"
+            android:importantForAccessibility="no"
+            android:visibility="invisible" />
+
         <dev.vladon.vesna.launcher.ui.HomeControls
             android:id="@+id/home_controls"
             android:layout_width="wrap_content"
-            android:layout_height="@dimen/home_control_target"
+            android:layout_height="wrap_content"
             android:layout_gravity="bottom|center_horizontal"
             android:orientation="horizontal">
 
             <LinearLayout
                 android:id="@+id/workspace_page_controls"
                 android:layout_width="wrap_content"
-                android:layout_height="match_parent"
+                android:layout_height="wrap_content"
                 android:layout_marginEnd="@dimen/home_control_gap"
                 android:background="@drawable/home_control_surface"
                 android:gravity="center_vertical"
@@ -65,7 +77,7 @@
                 <ImageButton
                     android:id="@+id/workspace_previous_page"
                     android:layout_width="@dimen/home_control_target"
-                    android:layout_height="match_parent"
+                    android:layout_height="@dimen/home_control_target"
                     android:background="@drawable/home_control_states"
                     android:contentDescription="@string/workspace_previous_page"
                     android:focusable="true"
@@ -75,7 +87,7 @@
                 <dev.vladon.vesna.launcher.ui.WorkspacePageIndicator
                     android:id="@+id/workspace_page_indicator"
                     android:layout_width="wrap_content"
-                    android:layout_height="match_parent"
+                    android:layout_height="@dimen/home_control_target"
                     android:accessibilityLiveRegion="polite"
                     android:background="@drawable/home_control_states"
                     android:focusable="true"
@@ -86,7 +98,7 @@
                 <ImageButton
                     android:id="@+id/workspace_next_page"
                     android:layout_width="@dimen/home_control_target"
-                    android:layout_height="match_parent"
+                    android:layout_height="@dimen/home_control_target"
                     android:background="@drawable/home_control_states"
                     android:contentDescription="@string/workspace_next_page"
                     android:focusable="true"

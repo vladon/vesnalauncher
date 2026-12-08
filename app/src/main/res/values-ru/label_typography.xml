@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="label_typography_normal">Обычный</string>
+    <string name="label_typography_medium">Средний</string>
+    <string name="label_typography_condensed">Узкий</string>
+    <string name="label_typography_light">Тонкий</string>
+    <string name="label_typography_inter_medium">Inter Medium</string>
+    <string name="label_typography_inter_regular">Inter Regular</string>
+    <string name="label_typography_nunito">Nunito</string>
+</resources>

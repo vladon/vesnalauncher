@@ -9,13 +9,21 @@ import dev.vladon.vesna.launcher.apps.LauncherApp
  */
 object SeedPlanner {
 
-    fun plan(apps: List<LauncherApp>, grid: GridCanvas = GridCanvas.DEFAULT): List<WorkspaceItem> {
-        val dock = apps.take(GridCanvas.DOCK_CAPACITY).mapIndexed { order, app ->
-            WorkspaceItem(id = 0, key = app.key, container = Container.DOCK, cellIndex = order)
+    fun plan(
+        apps: List<LauncherApp>,
+        grid: GridCanvas = GridCanvas.DEFAULT,
+        dockCapacity: Int = DockPages.DEFAULT_CAPACITY,
+    ): List<WorkspaceItem> = buildList {
+        require(dockCapacity in DockPages.MIN_CAPACITY..DockPages.MAX_CAPACITY)
+        val dockCount = minOf(apps.size, dockCapacity)
+        val workspaceCount = minOf(apps.size - dockCount, grid.capacity)
+        repeat(dockCount) { index ->
+            val app = apps[index]
+            add(WorkspaceItem(id = 0, key = app.key, container = Container.DOCK, cellIndex = DockPages.globalSlot(0, index, dockCapacity)))
         }
-        val workspace = apps.drop(GridCanvas.DOCK_CAPACITY).take(grid.capacity).mapIndexed { cell, app ->
-            WorkspaceItem(id = 0, key = app.key, container = Container.WORKSPACE, cellIndex = cell)
+        repeat(workspaceCount) { cell ->
+            val app = apps[dockCount + cell]
+            add(WorkspaceItem(id = 0, key = app.key, container = Container.WORKSPACE, cellIndex = cell))
         }
-        return dock + workspace
     }
 }

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="folder_edit_name_hint">Edit Name</string>
+    <string name="folder_shortcut_edit_title">Edit shortcut</string>
+    <string name="folder_shortcut_app_label">App label</string>
+    <string name="folder_action_select_apps">Select apps</string>
+    <string name="folder_action_sort">Sort</string>
+    <color name="vesna_folder_menu_surface">#F3EDF7</color>
+</resources>

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="folder_edit_name_hint">Изменить название</string>
+    <string name="folder_shortcut_edit_title">Изменить ярлык</string>
+    <string name="folder_shortcut_app_label">Название приложения</string>
+    <string name="folder_action_select_apps">Выбрать приложения</string>
+    <string name="folder_action_sort">Сортировать</string>
+</resources>

@@ -5,8 +5,8 @@
 
     <ImageView
         android:id="@+id/app_icon"
-        android:layout_width="48dp"
-        android:layout_height="48dp"
+        android:layout_width="@dimen/app_icon_artwork_size"
+        android:layout_height="@dimen/app_icon_artwork_size"
         android:layout_gravity="center_horizontal"
         android:contentDescription="@null"
         android:scaleType="fitCenter" />
@@ -15,7 +15,7 @@
         android:id="@+id/app_label"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
+        android:layout_marginTop="@dimen/app_icon_label_gap"
         android:background="@drawable/workspace_label_backing"
         android:ellipsize="end"
         android:fontFamily="@font/inter_medium"

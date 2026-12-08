@@ -32,4 +32,11 @@ data class WorkspaceItem(
     val pageId: Long? = if (container == Container.WORKSPACE && folderId == null) DEFAULT_WORKSPACE_PAGE_ID else null,
     val customLabel: String? = null,
     val shortcutLabel: String? = null,
+    val exactX: Float? = null,
+    val exactY: Float? = null,
+    val swipeTarget: AppKey? = null,
+    val configuredToken: String? = null,
+    val legacyRecreate: Boolean = false,
+    val swipeDownTarget: AppKey? = null,
+    val iconOverride: String? = null,
 )

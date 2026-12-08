@@ -1,291 +1,378 @@
 package dev.vladon.vesna.launcher.data
 
+import dev.vladon.vesna.launcher.apps.AppKey
+import dev.vladon.vesna.launcher.workspace.FolderAction
+import dev.vladon.vesna.launcher.workspace.folderActionFromJson
+import dev.vladon.vesna.launcher.workspace.isValidFolderAction
+import dev.vladon.vesna.launcher.workspace.toFolderActionJson
 import dev.vladon.vesna.launcher.workspace.DockPages
 import dev.vladon.vesna.launcher.workspace.GridCanvas
 import dev.vladon.vesna.launcher.workspace.MAX_WORKSPACE_PAGES
+import dev.vladon.vesna.launcher.workspace.WorkspacePosition
+import dev.vladon.vesna.launcher.workspace.workspaceRectanglesOverlap
 import org.json.JSONArray
 import org.json.JSONObject
 
-/**
- * Versioned layout snapshot for user-controlled export and restore
- * (ADR-BACKUP-1 part 1, issue #116). The codec is the only code that knows the
- * on-disk shape; [validate] enforces the version 1 rules documented there:
- * the whole file is valid or the whole file is rejected, with no partial
- * record skipping.
- *
- * Pages are carried as a rank list in display order; pins and folders
- * reference a page by its position in that list and folder members reference
- * a folder by its position in the folder list. Restore remaps these positions
- * onto freshly inserted Room rows inside one transaction, so no auto-generated
- * id ever crosses devices. Only personal-profile rows are carried; restore
- * maps everything onto the destination's personal profile.
- */
-internal data class LayoutSnapshotV1(
+private const val MAX_RESTORED_ITEMS = 1024
+
+/** Portable layout; list positions are references, never database IDs. */
+internal data class LayoutSnapshot(
     val columns: Int,
     val rows: Int,
     val seeded: Boolean,
-    /** Page ranks in display order; position in this list is the page reference. */
     val pages: List<Int>,
-    /** Dock pins in dock order. */
-    val dock: List<DockPinSnapshot>,
-    /** Folders in (page position, cell) order; index in this list is the folder reference. */
+    val dock: List<DockSnapshot>,
     val folders: List<FolderSnapshot>,
-    /** Workspace pins, including folder members (position references). */
     val pins: List<PinSnapshot>,
+    val subgrid: Boolean = false,
+    val dockCapacity: Int? = null,
+    val dockPageCount: Int? = null,
 ) {
-    /** Every distinct package name the snapshot carries, in stable order. */
     fun packages(): List<String> =
-        (dock.map { it.packageName } + pins.map { it.packageName }).distinct()
+        (dock.filterIsInstance<DockPinSnapshot>().map { it.packageName } +
+            pins.map { it.packageName } +
+            folders.flatMap { folder ->
+                listOf(folder.swipeUpAction, folder.swipeDownAction, folder.tapAction)
+                    .filterIsInstance<FolderAction.App>()
+                    .map { it.key.packageName }
+            }).distinct()
 
     fun toJson(): String {
-        val root = JSONObject()
-        root.put(VERSION_KEY, FORMAT_VERSION)
-        root.put(COLUMNS_KEY, columns)
-        root.put(ROWS_KEY, rows)
-        root.put(SEEDED_KEY, seeded)
-        root.put(PAGES_KEY, JSONArray(pages))
-        root.put(
-            DOCK_KEY,
-            JSONArray().apply {
-                dock.forEach {
-                    put(
-                        JSONObject()
-                            .put(PACKAGE_KEY, it.packageName)
-                            .put(CLASS_KEY, it.className)
-                            .putOpt(SHORTCUT_KEY, it.shortcutId)
-                            .putOpt(CUSTOM_LABEL_KEY, it.customLabel)
-                            .putOpt(SHORTCUT_LABEL_KEY, it.shortcutLabel)
-                    )
+        validateCollisions()
+        return JSONObject().apply {
+        val hasDockGeometry = dockCapacity != null && dockPageCount != null
+        val hasSwipeTargets = dock.any { it is DockPinSnapshot && it.swipeTarget != null } || pins.any { it.swipeTarget != null }
+        val hasDownTargets = dock.any { it is DockPinSnapshot && it.swipeDownTarget != null } || pins.any { it.swipeDownTarget != null }
+        val hasLegacy = dock.any { it is DockPinSnapshot && it.legacyId != null } || pins.any { it.legacyId != null }
+        val hasFolderActions = folders.any { it.swipeToOpen || it.swipeUpAction != FolderAction.None || it.swipeDownAction != FolderAction.None || it.tapAction != FolderAction.FirstItem }
+        val hasIcons = dock.any { it is DockPinSnapshot && it.iconOverride != null } || pins.any { it.iconOverride != null }
+        val hasSnapshotPage = folders.any { folder ->
+            listOf(folder.swipeUpAction, folder.swipeDownAction, folder.tapAction).any { it is FolderAction.SnapshotPage }
+        }
+        put("version", if (hasSnapshotPage) 10 else if (hasIcons) 9 else if (hasFolderActions) 8 else if (hasDownTargets) 7 else if (hasLegacy) 6 else if (hasSwipeTargets) 5 else if (hasDockGeometry) 4 else 3)
+        if (hasDockGeometry) {
+            put("dockCapacity", dockCapacity)
+            put("dockPageCount", dockPageCount)
+        }
+        put("columns", columns)
+        put("rows", rows)
+        put("subgrid", subgrid)
+        put("seeded", seeded)
+        put("pages", JSONArray(pages))
+        put("dock", JSONArray().apply {
+            dock.forEach { entry ->
+                val json = when (entry) {
+                    is DockPinSnapshot -> appJson(entry.packageName, entry.className, entry.shortcutId, entry.customLabel, entry.shortcutLabel, entry.swipeTarget, entry.legacyId, entry.swipeDownTarget).put("type", "app").putOpt("icon", entry.iconOverride?.let(::JSONObject))
+                    is DockFolderSnapshot -> JSONObject().put("type", "folder").put("folder", entry.folderIndex)
                 }
-            },
-        )
-        root.put(
-            FOLDERS_KEY,
-            JSONArray().apply {
-                folders.forEach {
-                    put(
-                        JSONObject()
-                            .put(TITLE_KEY, it.title)
-                            .put(PAGE_KEY, it.pagePosition)
-                            .put(CELL_KEY, it.cell)
-                    )
+                if (hasDockGeometry) {
+                    val slot = entry.slot ?: throw LayoutSnapshotException("Dock entry missing slot")
+                    json.put("page", slot / DockPages.MAX_CAPACITY).put("column", slot % DockPages.MAX_CAPACITY)
                 }
-            },
-        )
-        root.put(
-            PINS_KEY,
-            JSONArray().apply {
-                pins.forEach {
-                    put(
-                        JSONObject()
-                            .put(PACKAGE_KEY, it.packageName)
-                            .put(CLASS_KEY, it.className)
-                            .put(PAGE_KEY, it.pagePosition)
-                            .put(CELL_KEY, it.cell)
-                            .putOpt(FOLDER_KEY, it.folderIndex)
-                            .putOpt(SHORTCUT_KEY, it.shortcutId)
-                            .putOpt(CUSTOM_LABEL_KEY, it.customLabel)
-                            .putOpt(SHORTCUT_LABEL_KEY, it.shortcutLabel)
-                    )
+                put(json)
+            }
+        })
+        put("folders", JSONArray().apply {
+            folders.forEach {
+                val json = JSONObject().put("title", it.title).put("page", it.pagePosition).put("cell", it.cell).putOpt("x", it.exactX).putOpt("y", it.exactY)
+                if (hasFolderActions) {
+                    json.put("swipeToOpen", it.swipeToOpen)
+                        .putOpt("swipeUpAction", it.swipeUpAction.toFolderActionJson())
+                        .putOpt("swipeDownAction", it.swipeDownAction.toFolderActionJson())
+                        .putOpt("tapAction", it.tapAction.toFolderActionJson(includeNone = true))
                 }
-            },
-        )
-        return root.toString()
+                put(json)
+            }
+        })
+        put("pins", JSONArray().apply {
+            pins.forEach {
+                put(appJson(it.packageName, it.className, it.shortcutId, it.customLabel, it.shortcutLabel, it.swipeTarget, it.legacyId, it.swipeDownTarget)
+                    .putOpt("icon", it.iconOverride?.let(::JSONObject))
+                    .put("page", it.pagePosition).put("cell", it.cell).putOpt("folder", it.folderIndex).putOpt("x", it.exactX).putOpt("y", it.exactY))
+            }
+        })
+        }.toString()
+    }
+
+    /** Validate both decoded and programmatically constructed snapshots before any restore. */
+    fun validateCollisions() {
+        if (dock.size.toLong() + folders.size + pins.size > MAX_RESTORED_ITEMS)
+            throw LayoutSnapshotException("Too many restored items")
+        if (columns !in GridCanvas.MIN_COLUMNS..GridCanvas.MAX_COLUMNS || rows !in GridCanvas.MIN_ROWS..GridCanvas.MAX_ROWS)
+            throw LayoutSnapshotException("Grid ${columns}x${rows} is out of range")
+        if (pages.isEmpty() || pages.size > MAX_WORKSPACE_PAGES || pages.any { it < 0 } || pages.distinct().size != pages.size)
+            throw LayoutSnapshotException("Invalid page ranks")
+        if (dock.size > DockPages.totalCapacity(DockPages.MAX_CAPACITY, DockPages.MAX_PAGES))
+            throw LayoutSnapshotException("Dock exceeds hard capacity")
+        if ((dockCapacity == null) != (dockPageCount == null))
+            throw LayoutSnapshotException("Incomplete dock geometry")
+        if (dockCapacity != null && dockPageCount != null &&
+            (dockCapacity !in DockPages.MIN_CAPACITY..DockPages.MAX_CAPACITY || dockPageCount !in 1..DockPages.MAX_PAGES))
+            throw LayoutSnapshotException("Invalid dock geometry")
+        var iconChars = 0L
+        fun validateIcon(icon: String?, legacyId: String?) {
+            if (icon == null) return
+            if (legacyId != null || parsePinIconOverride(icon) == null)
+                throw LayoutSnapshotException("Invalid icon override")
+            iconChars += icon.length
+            if (iconChars > PIN_ICON_MAX_TOTAL_CHARS)
+                throw LayoutSnapshotException("Icon overrides exceed the size limit")
+        }
+        val legacyIds = HashSet<String>()
+        fun validateLegacy(shortcutId: String?, label: String?, legacyId: String?) {
+            if (legacyId != null) {
+                val canonical = try {
+                    java.util.UUID.fromString(legacyId).toString() == legacyId
+                } catch (_: IllegalArgumentException) {
+                    false
+                }
+                if (shortcutId != null || label != null || !canonical || !legacyIds.add(legacyId))
+                    throw LayoutSnapshotException("Invalid legacy shortcut")
+            }
+        }
+        fun validateSwipe(target: AppKey?) {
+            if (target != null) {
+                requireApp(target.packageName, target.className)
+                if (target.userSerial != 0L || target.shortcutId != null || target.legacyId != null)
+                    throw LayoutSnapshotException("Invalid swipe target")
+            }
+        }
+        val dockSlots = HashSet<Int>()
+        val dockFolders = HashSet<Int>()
+        dock.forEach {
+            val slot = it.slot
+            if (dockCapacity == null) {
+                if (slot != null) throw LayoutSnapshotException("Dock slot without geometry")
+            } else if (slot == null || slot !in 0 until DockPages.MAX_PAGES * DockPages.MAX_CAPACITY || !dockSlots.add(slot)) {
+                throw LayoutSnapshotException("Invalid or duplicate dock slot")
+            }
+            when (it) {
+                is DockPinSnapshot -> {
+                    requireApp(it.packageName, it.className)
+                    validateLegacy(it.shortcutId, it.shortcutLabel, it.legacyId)
+                    validateIcon(it.iconOverride, it.legacyId)
+                    if (it.legacyId != null && (it.customLabel != null || it.swipeTarget != null || it.swipeDownTarget != null))
+                        throw LayoutSnapshotException("Invalid legacy shortcut")
+                    validateSwipe(it.swipeTarget)
+                    validateSwipe(it.swipeDownTarget)
+                }
+                is DockFolderSnapshot -> if (it.folderIndex !in folders.indices || !dockFolders.add(it.folderIndex))
+                    throw LayoutSnapshotException("Invalid or duplicate dock folder reference")
+            }
+        }
+        val canvas = GridCanvas(columns, rows)
+        val occupied = Array(pages.size) { mutableListOf<WorkspacePosition>() }
+        fun place(page: Int, cell: Int, x: Float?, y: Float?): Boolean {
+            if (page !in pages.indices) return false
+            val position = canvas.position(cell, x, y) ?: return false
+            if (occupied[page].any { workspaceRectanglesOverlap(it.x, it.y, 1f, 1f, position.x, position.y, 1f, 1f) }) return false
+            occupied[page].add(position)
+            return true
+        }
+        val members = HashSet<Pair<Int, Int>>()
+        folders.forEachIndexed { index, folder ->
+            listOf(folder.swipeUpAction, folder.swipeDownAction, folder.tapAction).forEach { action ->
+                if (!action.isValidFolderAction() || (action is FolderAction.App && action.key.userSerial != 0L) ||
+                    action is FolderAction.JumpToPage || (action is FolderAction.SnapshotPage && action.position !in pages.indices))
+                    throw LayoutSnapshotException("Invalid folder action")
+            }
+            if (folder.swipeUpAction == FolderAction.FirstItem || folder.swipeDownAction == FolderAction.FirstItem)
+                throw LayoutSnapshotException("Invalid folder action")
+            if (index in dockFolders) {
+                if (folder.pagePosition != -1 || folder.cell != -1 || folder.exactX != null || folder.exactY != null) throw LayoutSnapshotException("Dock folder has workspace coordinates")
+            } else {
+                if (!place(folder.pagePosition, folder.cell, folder.exactX, folder.exactY))
+                    throw LayoutSnapshotException("Invalid or overlapping workspace folder")
+            }
+        }
+        pins.forEach { pin ->
+            requireApp(pin.packageName, pin.className)
+            validateLegacy(pin.shortcutId, pin.shortcutLabel, pin.legacyId)
+            validateIcon(pin.iconOverride, pin.legacyId)
+            if (pin.legacyId != null && (pin.customLabel != null || pin.swipeTarget != null || pin.swipeDownTarget != null))
+                throw LayoutSnapshotException("Invalid legacy shortcut")
+            validateSwipe(pin.swipeTarget)
+            validateSwipe(pin.swipeDownTarget)
+            if (pin.pagePosition !in pages.indices) throw LayoutSnapshotException("Invalid pin page")
+            if (pin.folderIndex != null) {
+                if (pin.folderIndex !in folders.indices || pin.cell < 0 || pin.exactX != null || pin.exactY != null || !members.add(pin.folderIndex to pin.cell))
+                    throw LayoutSnapshotException("Invalid or overlapping folder member")
+            } else if (!place(pin.pagePosition, pin.cell, pin.exactX, pin.exactY)) {
+                throw LayoutSnapshotException("Invalid or overlapping workspace pin")
+            }
+        }
     }
 
     companion object {
-        const val FORMAT_VERSION = 1
-        private const val VERSION_KEY = "version"
-        private const val COLUMNS_KEY = "columns"
-        private const val ROWS_KEY = "rows"
-        private const val SEEDED_KEY = "seeded"
-        private const val PAGES_KEY = "pages"
-        private const val DOCK_KEY = "dock"
-        private const val FOLDERS_KEY = "folders"
-        private const val PINS_KEY = "pins"
-        private const val PACKAGE_KEY = "package"
-        private const val CLASS_KEY = "class"
-        private const val PAGE_KEY = "page"
-        private const val CELL_KEY = "cell"
-        private const val FOLDER_KEY = "folder"
-        private const val TITLE_KEY = "title"
-        private const val SHORTCUT_KEY = "shortcutId"
-        private const val CUSTOM_LABEL_KEY = "customLabel"
-        private const val SHORTCUT_LABEL_KEY = "shortcutLabel"
+        private fun appJson(pkg: String, cls: String, shortcut: String?, label: String?, shortcutLabel: String?, swipeTarget: AppKey?, legacyId: String?, downTarget: AppKey?) =
+            JSONObject().put("package", pkg).put("class", cls).putOpt("shortcutId", shortcut)
+                .putOpt("customLabel", label).putOpt("shortcutLabel", shortcutLabel)
+                .putOpt("swipeApp", swipeTarget?.let { JSONObject().put("package", it.packageName).put("class", it.className) })
+                .putOpt("swipeDownApp", downTarget?.let { JSONObject().put("package", it.packageName).put("class", it.className) })
+                .putOpt("legacyId", legacyId)
 
-        /**
-         * Parses and validates the version 1 rules. Throws
-         * [LayoutSnapshotException] on unreadable JSON, an unsupported version,
-         * or any structural violation; the caller never sees a partial model.
-         */
-        fun fromJson(text: String): LayoutSnapshotV1 {
-            val root = try {
-                JSONObject(text)
-            } catch (error: Exception) {
-                throw LayoutSnapshotException("Not a JSON object", error)
-            }
-            val version = root.optInt(VERSION_KEY, -1)
-            if (version != FORMAT_VERSION) {
-                throw LayoutSnapshotException("Unsupported snapshot version $version")
-            }
-            val columns = root.optInt(COLUMNS_KEY, -1)
-            val rows = root.optInt(ROWS_KEY, -1)
-            if (columns !in GridCanvas.MIN_COLUMNS..GridCanvas.MAX_COLUMNS ||
-                rows !in GridCanvas.MIN_ROWS..GridCanvas.MAX_ROWS
-            ) {
-                throw LayoutSnapshotException("Grid ${columns}x${rows} is out of range")
-            }
-            val cells = columns * rows
-            val pages = root.optJSONArray(PAGES_KEY)?.let { array ->
-                List(array.length()) { array.optInt(it, -1) }
-            } ?: throw LayoutSnapshotException("Missing pages array")
-            if (pages.isEmpty() || pages.any { it < 0 } || pages.distinct().size != pages.size ||
-                pages.size > MAX_WORKSPACE_PAGES
-            ) {
-                throw LayoutSnapshotException("Invalid page ranks")
-            }
+        private fun requireApp(pkg: String, cls: String) {
+            if (pkg.isBlank() || cls.isBlank()) throw LayoutSnapshotException("App missing package or class")
+        }
 
-            val dock = root.optJSONArray(DOCK_KEY)?.let { array ->
-                List(array.length()) {
-                    readAppObject(array.getJSONObject(it), DOCK_KEY)
-                }
-            } ?: throw LayoutSnapshotException("Missing dock array")
-            if (dock.size > DockPages.totalCapacity(DockPages.MAX_CAPACITY)) {
-                throw LayoutSnapshotException("Dock holds ${dock.size} pins, over the hard bound")
-            }
-
-            val foldersJson = root.optJSONArray(FOLDERS_KEY) ?: throw LayoutSnapshotException("Missing folders array")
-            val folders = List(foldersJson.length()) {
-                val folder = foldersJson.getJSONObject(it)
-                FolderSnapshot(
-                    title = folder.optString(TITLE_KEY),
-                    pagePosition = requirePageReference(folder, FOLDERS_KEY, pages),
-                    cell = requireCell(folder, FOLDERS_KEY, cells),
-                )
-            }
-
-            val pinsJson = root.optJSONArray(PINS_KEY) ?: throw LayoutSnapshotException("Missing pins array")
-            val pins = List(pinsJson.length()) {
-                val pin = pinsJson.getJSONObject(it)
-                val folderIndex = if (!pin.has(FOLDER_KEY) || pin.isNull(FOLDER_KEY)) {
-                    null
-                } else {
-                    val value = pin.opt(FOLDER_KEY)
-                    val number = value as? Number ?: throw LayoutSnapshotException("Pin references invalid folder $value")
-                    val index = number.toLong()
-                    if (number.toDouble() != index.toDouble() || index !in 0 until folders.size.toLong()) {
-                        throw LayoutSnapshotException("Pin references invalid folder $value")
+        fun fromJson(text: String): LayoutSnapshot {
+            try {
+                val root = JSONObject(text)
+                val dockJson = root.getJSONArray("dock")
+                val foldersJson = root.getJSONArray("folders")
+                val pinsJson = root.getJSONArray("pins")
+                if (dockJson.length().toLong() + foldersJson.length() + pinsJson.length() > MAX_RESTORED_ITEMS)
+                    throw LayoutSnapshotException("Too many restored items")
+                val version = root.strictInt("version")
+                if (version !in 1..10) throw LayoutSnapshotException("Unsupported snapshot version $version")
+                if (version < 3 && root.has("subgrid") && !root.isNull("subgrid"))
+                    throw LayoutSnapshotException("Subgrid requires snapshot version 3")
+                if (version < 4 && listOf("dockCapacity", "dockPageCount").any { root.has(it) && !root.isNull(it) })
+                    throw LayoutSnapshotException("Dock geometry requires snapshot version 4")
+                val hasDockGeometry = version == 4 || (version >= 5 && (root.has("dockCapacity") || root.has("dockPageCount")))
+                val dockCapacity = if (hasDockGeometry) root.strictInt("dockCapacity") else null
+                val dockPageCount = if (hasDockGeometry) root.strictInt("dockPageCount") else null
+                val pagesJson = root.getJSONArray("pages")
+                val pages = List(pagesJson.length()) { index ->
+                    when (val value = pagesJson.opt(index)) {
+                        is Int -> value
+                        is Long -> if (value in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) value.toInt()
+                            else throw LayoutSnapshotException("Invalid page rank")
+                        else -> throw LayoutSnapshotException("Invalid page rank")
                     }
-                    index.toInt()
                 }
-                PinSnapshot(
-                    packageName = requireText(pin, PACKAGE_KEY, PINS_KEY),
-                    className = requireText(pin, CLASS_KEY, PINS_KEY),
-                    pagePosition = requirePageReference(pin, PINS_KEY, pages),
-                    cell = if (folderIndex == null) requireCell(pin, PINS_KEY, cells) else requireFolderPosition(pin),
-                    folderIndex = folderIndex,
-                    shortcutId = pin.optString(SHORTCUT_KEY).takeIf { pin.has(SHORTCUT_KEY) },
-                    customLabel = pin.optString(CUSTOM_LABEL_KEY).takeIf { pin.has(CUSTOM_LABEL_KEY) },
-                    shortcutLabel = pin.optString(SHORTCUT_LABEL_KEY).takeIf { pin.has(SHORTCUT_LABEL_KEY) },
-                )
-            }
-
-            val snapshot = LayoutSnapshotV1(columns, rows, root.optBoolean(SEEDED_KEY, false), pages, dock, folders, pins)
-            snapshot.validateCollisions()
-            return snapshot
-        }
-
-        private fun readAppObject(source: JSONObject, section: String): DockPinSnapshot =
-            DockPinSnapshot(
-                packageName = requireText(source, PACKAGE_KEY, section),
-                className = requireText(source, CLASS_KEY, section),
-                shortcutId = source.optString(SHORTCUT_KEY).takeIf { source.has(SHORTCUT_KEY) },
-                customLabel = source.optString(CUSTOM_LABEL_KEY).takeIf { source.has(CUSTOM_LABEL_KEY) },
-                shortcutLabel = source.optString(SHORTCUT_LABEL_KEY).takeIf { source.has(SHORTCUT_LABEL_KEY) },
-            )
-
-        private fun requirePageReference(source: JSONObject, section: String, pages: List<Int>): Int {
-            val position = source.optInt(PAGE_KEY, -1)
-            if (position !in pages.indices) {
-                throw LayoutSnapshotException("$section references page position $position outside the file")
-            }
-            return position
-        }
-
-        private fun requireCell(source: JSONObject, section: String, cells: Int): Int {
-            val cell = source.optInt(CELL_KEY, -1)
-            if (cell !in 0 until cells) {
-                throw LayoutSnapshotException("$section carries cell $cell outside the grid")
-            }
-            return cell
-        }
-
-        private fun requireFolderPosition(source: JSONObject): Int {
-            val value = source.opt(CELL_KEY)
-            val number = value as? Number ?: throw LayoutSnapshotException("$PINS_KEY carries an invalid folder position $value")
-            val position = number.toLong()
-            if (number.toDouble() != position.toDouble() || position !in 0..Int.MAX_VALUE.toLong()) {
-                throw LayoutSnapshotException("$PINS_KEY carries an invalid folder position $value")
-            }
-            return position.toInt()
-        }
-
-        private fun requireText(source: JSONObject, key: String, section: String): String {
-            val value = source.optString(key)
-            if (value.isBlank()) {
-                throw LayoutSnapshotException("$section entry misses $key")
-            }
-            return value
-        }
-
-        private fun LayoutSnapshotV1.validateCollisions() {
-            val occupied = HashMap<Pair<Int, Int>, String>()
-            folders.forEachIndexed { index, folder ->
-                val key = folder.pagePosition to folder.cell
-                val owner = occupied.put(key, "folder $index")
-                if (owner != null) {
-                    throw LayoutSnapshotException("$owner and folder $index share cell ${folder.cell}")
+                val dock = List(dockJson.length()) { index ->
+                    val entry = dockJson.getJSONObject(index)
+                    if (version < 2 && entry.has("type") && !entry.isNull("type"))
+                        throw LayoutSnapshotException("Dock type requires snapshot version 2")
+                    if (version < 4 && listOf("page", "column").any { entry.has(it) && !entry.isNull(it) })
+                        throw LayoutSnapshotException("Dock position requires snapshot version 4")
+                    entry.rejectForbiddenLegacyKeys()
+                    if (version < 5 && entry.has("swipeApp") && !entry.isNull("swipeApp"))
+                        throw LayoutSnapshotException("Swipe target requires snapshot version 5")
+                    if (version < 6 && entry.has("legacyId") && !entry.isNull("legacyId"))
+                        throw LayoutSnapshotException("Legacy ID requires snapshot version 6")
+                    if (version < 9 && entry.has("icon"))
+                        throw LayoutSnapshotException("Icon override requires snapshot version 9")
+                    if (version < 7 && entry.has("swipeDownApp"))
+                        throw LayoutSnapshotException("Swipe down requires snapshot version 7")
+                    val slot = if (hasDockGeometry) {
+                        val page = entry.strictInt("page")
+                        val column = entry.strictInt("column")
+                        if (page !in 0 until DockPages.MAX_PAGES || column !in 0 until DockPages.MAX_CAPACITY)
+                            throw LayoutSnapshotException("Invalid dock position")
+                        page * DockPages.MAX_CAPACITY + column
+                    } else null
+                    when (if (version == 1) "app" else entry.getString("type")) {
+                        "app" -> DockPinSnapshot(entry.strictString("package"), entry.strictString("class"), entry.optional("shortcutId"), entry.optional("customLabel"), entry.optional("shortcutLabel"), slot, entry.optionalSwipeApp(),
+                            if (version >= 6) entry.optional("legacyId") else null, if (version >= 7) entry.optionalSwipeApp("swipeDownApp") else null, entry.optionalIcon())
+                        "folder" -> DockFolderSnapshot(entry.strictInt("folder"), slot)
+                        else -> throw LayoutSnapshotException("Unknown dock entry type")
+                    }
                 }
-            }
-            pins.forEachIndexed { index, pin ->
-                if (pin.folderIndex != null) return@forEachIndexed
-                val key = pin.pagePosition to pin.cell
-                val owner = occupied.put(key, "pin $index")
-                if (owner != null) {
-                    throw LayoutSnapshotException("$owner and pin $index share cell ${pin.cell}")
+                val folders = List(foldersJson.length()) { index ->
+                    val entry = foldersJson.getJSONObject(index)
+                    if (version < 3 && listOf("x", "y").any { entry.has(it) && !entry.isNull(it) })
+                        throw LayoutSnapshotException("Exact coordinates require snapshot version 3")
+                    if (version < 8 && listOf("swipeToOpen", "swipeUpAction", "swipeDownAction", "tapAction").any { entry.has(it) })
+                        throw LayoutSnapshotException("Folder actions require snapshot version 8")
+                    val swipeToOpen = if (version >= 8 && entry.has("swipeToOpen")) {
+                        entry.opt("swipeToOpen") as? Boolean ?: throw LayoutSnapshotException("Invalid swipeToOpen")
+                    } else false
+                    fun folderAction(key: String, default: FolderAction = FolderAction.None): FolderAction {
+                        if (version < 8 || !entry.has(key)) return default
+                        val json = entry.opt(key) as? JSONObject ?: throw LayoutSnapshotException("Invalid folder action")
+                        val action = folderActionFromJson(json) ?: throw LayoutSnapshotException("Invalid folder action")
+                        if (action is FolderAction.JumpToPage || (action is FolderAction.SnapshotPage && version < 10))
+                            throw LayoutSnapshotException("Invalid folder action")
+                        return action
+                    }
+                    FolderSnapshot(entry.optString("title"), entry.strictInt("page"), entry.strictInt("cell"),
+                        if (version >= 3) entry.optionalFloat("x") else null, if (version >= 3) entry.optionalFloat("y") else null,
+                        swipeToOpen = swipeToOpen, swipeUpAction = folderAction("swipeUpAction"), swipeDownAction = folderAction("swipeDownAction"),
+                        tapAction = folderAction("tapAction", FolderAction.FirstItem))
                 }
+                val pins = List(pinsJson.length()) { index ->
+                    val entry = pinsJson.getJSONObject(index)
+                    if (version < 3 && listOf("x", "y").any { entry.has(it) && !entry.isNull(it) })
+                        throw LayoutSnapshotException("Exact coordinates require snapshot version 3")
+                    entry.rejectForbiddenLegacyKeys()
+                    if (version < 5 && entry.has("swipeApp") && !entry.isNull("swipeApp"))
+                        throw LayoutSnapshotException("Swipe target requires snapshot version 5")
+                    if (version < 6 && entry.has("legacyId") && !entry.isNull("legacyId"))
+                        throw LayoutSnapshotException("Legacy ID requires snapshot version 6")
+                    if (version < 9 && entry.has("icon"))
+                        throw LayoutSnapshotException("Icon override requires snapshot version 9")
+                    if (version < 7 && entry.has("swipeDownApp"))
+                        throw LayoutSnapshotException("Swipe down requires snapshot version 7")
+                    PinSnapshot(entry.strictString("package"), entry.strictString("class"), entry.strictInt("page"), entry.strictInt("cell"),
+                        if (entry.has("folder")) entry.strictInt("folder") else null,
+                        entry.optional("shortcutId"), entry.optional("customLabel"), entry.optional("shortcutLabel"),
+                        if (version >= 3) entry.optionalFloat("x") else null, if (version >= 3) entry.optionalFloat("y") else null, entry.optionalSwipeApp(),
+                        if (version >= 6) entry.optional("legacyId") else null, if (version >= 7) entry.optionalSwipeApp("swipeDownApp") else null, entry.optionalIcon())
+                }
+                return LayoutSnapshot(root.strictInt("columns"), root.strictInt("rows"), root.optBoolean("seeded", false), pages, dock, folders, pins,
+                    subgrid = if (version >= 3 && root.has("subgrid")) root.getBoolean("subgrid") else false,
+                    dockCapacity = dockCapacity, dockPageCount = dockPageCount)
+                    .also { it.validateCollisions() }
+            } catch (error: LayoutSnapshotException) {
+                throw error
+            } catch (error: Exception) {
+                throw LayoutSnapshotException("Invalid layout snapshot", error)
             }
         }
+
+        private fun JSONObject.rejectForbiddenLegacyKeys() {
+            if (listOf("legacyIntentUri", "legacyIcon", "legacyInstallTime", "configuredToken").any { has(it) })
+                throw LayoutSnapshotException("Forbidden legacy field")
+        }
+
+        private fun JSONObject.strictInt(key: String): Int {
+            val value = opt(key)
+            return when (value) {
+                is Int -> value
+                is Long -> if (value in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) value.toInt()
+                    else throw LayoutSnapshotException("Invalid integer for $key")
+                else -> throw LayoutSnapshotException("Invalid integer for $key")
+            }
+        }
+
+        private fun JSONObject.optionalIcon(): String? {
+            if (!has("icon")) return null
+            return (opt("icon") as? JSONObject)?.toString() ?: throw LayoutSnapshotException("Invalid icon override")
+        }
+
+        private fun JSONObject.optionalSwipeApp(key: String = "swipeApp"): AppKey? {
+            if (!has(key)) return null
+            val target = opt(key) as? JSONObject
+                ?: throw LayoutSnapshotException("Invalid swipe target")
+            if (target.length() != 2 || !target.has("package") || !target.has("class"))
+                throw LayoutSnapshotException("Invalid swipe target")
+            val packageName = target.opt("package") as? String
+                ?: throw LayoutSnapshotException("Invalid swipe target")
+            val className = target.opt("class") as? String
+                ?: throw LayoutSnapshotException("Invalid swipe target")
+            return AppKey(packageName, className)
+        }
+
+        private fun JSONObject.strictString(key: String): String =
+            opt(key) as? String ?: throw LayoutSnapshotException("Invalid string for $key")
+
+        private fun JSONObject.optional(key: String): String? =
+            if (has(key) && !isNull(key)) strictString(key) else null
+
+        private fun JSONObject.optionalFloat(key: String): Float? =
+            if (has(key) && !isNull(key))
+                (opt(key) as? Number)?.toFloat() ?: throw LayoutSnapshotException("Invalid number for $key")
+            else null
     }
 }
 
-/** A dock pin in dock order. */
-internal data class DockPinSnapshot(
-    val packageName: String,
-    val className: String,
-    val shortcutId: String?,
-    val customLabel: String?,
-    val shortcutLabel: String?,
-)
-
-/** A folder occupying a workspace cell; position references resolve at restore. */
-internal data class FolderSnapshot(
-    val title: String,
-    val pagePosition: Int,
-    val cell: Int,
-)
-
-/** A workspace pin; folder members carry the folder list index and a folder position. */
-internal data class PinSnapshot(
-    val packageName: String,
-    val className: String,
-    val pagePosition: Int,
-    val cell: Int,
-    val folderIndex: Int?,
-    val shortcutId: String?,
-    val customLabel: String?,
-    val shortcutLabel: String?,
-)
-
-/** The snapshot file is corrupt or written for another format version. */
+internal sealed interface DockSnapshot { val slot: Int? }
+internal data class DockPinSnapshot(val packageName: String, val className: String, val shortcutId: String?, val customLabel: String?, val shortcutLabel: String?, override val slot: Int? = null, val swipeTarget: AppKey? = null, val legacyId: String? = null, val swipeDownTarget: AppKey? = null, val iconOverride: String? = null) : DockSnapshot
+/** A dock folder's physical position belongs to this entry, rather than its list index. */
+internal data class DockFolderSnapshot(val folderIndex: Int, override val slot: Int? = null) : DockSnapshot
+/** Dock folders use -1 for both coordinates; physical position belongs to the dock entry. */
+internal data class FolderSnapshot(val title: String, val pagePosition: Int, val cell: Int, val exactX: Float? = null, val exactY: Float? = null, val swipeToOpen: Boolean = false, val swipeUpAction: FolderAction = FolderAction.None, val swipeDownAction: FolderAction = FolderAction.None, val tapAction: FolderAction = FolderAction.FirstItem)
+internal data class PinSnapshot(val packageName: String, val className: String, val pagePosition: Int, val cell: Int, val folderIndex: Int?, val shortcutId: String?, val customLabel: String?, val shortcutLabel: String?, val exactX: Float? = null, val exactY: Float? = null, val swipeTarget: AppKey? = null, val legacyId: String? = null, val swipeDownTarget: AppKey? = null, val iconOverride: String? = null)
 internal class LayoutSnapshotException(message: String, cause: Throwable? = null) : Exception(message, cause)

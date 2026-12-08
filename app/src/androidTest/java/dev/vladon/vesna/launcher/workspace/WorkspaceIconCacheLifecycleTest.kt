@@ -265,7 +265,7 @@ class WorkspaceIconCacheLifecycleTest {
             }
         }
 
-        override fun isPackageInstalled(packageName: String, userSerial: Long) = true
+        override fun isPackageConfirmedInstalled(packageName: String, userSerial: Long) = true
     }
 
     private class CountingDrawable(private val color: Int) : Drawable() {

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item type="id" name="drawer_folder_identity" />
+    <string name="search_settings_directory_detail">Search window, results, and keyboard privacy</string>
+    <string name="search_settings_mode">Mode</string>
+    <string name="search_settings_mode_immersive">Immersive</string>
+    <string name="search_settings_mode_window">Window</string>
+    <string name="search_settings_limit_apps">Limit apps to one row</string>
+    <string name="search_settings_limit_apps_detail">Show at most one row of app results in search.</string>
+    <string name="search_settings_folders">Folders</string>
+    <string name="search_settings_folders_detail">Search for your app drawer folders.</string>
+    <string name="search_settings_microresults">Microresults</string>
+    <string name="search_settings_microresults_detail">Show on-device arithmetic results in search.</string>
+    <string name="search_settings_shortcuts">Shortcut Search</string>
+    <string name="search_settings_shortcuts_detail">Show available app shortcuts in search results.</string>
+    <string name="search_shortcuts_unavailable">Other app shortcuts are unavailable.</string>
+    <string name="search_shortcut_label">%1$s: %2$s</string>
+    <string name="search_settings_private_keyboard">Private keyboard</string>
+    <string name="search_settings_private_keyboard_detail">Request that the keyboard not use what you type for personalized learning. Some keyboards may ignore this request.</string>
+    <string name="search_settings_preview_description">%1$s search preview. Example app: %2$s. %3$s</string>
+    <string name="search_settings_preview_calculation">Example calculation: %1$s = %2$s</string>
+    <string name="search_settings_preview_calculation_off">Calculation results are off.</string>
+</resources>

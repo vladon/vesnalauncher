@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="search_settings_directory_detail">Окно поиска, результаты и приватность клавиатуры</string>
+    <string name="search_settings_mode">Режим</string>
+    <string name="search_settings_mode_immersive">На весь экран</string>
+    <string name="search_settings_mode_window">Окно</string>
+    <string name="search_settings_limit_apps">Один ряд приложений</string>
+    <string name="search_settings_limit_apps_detail">Показывать в поиске не более одного ряда приложений.</string>
+    <string name="search_settings_folders">Папки</string>
+    <string name="search_settings_folders_detail">Искать папки в меню приложений.</string>
+    <string name="search_settings_microresults">Микрорезультаты</string>
+    <string name="search_settings_microresults_detail">Показывать результаты арифметических вычислений на устройстве.</string>
+    <string name="search_settings_shortcuts">Поиск ярлыков</string>
+    <string name="search_settings_shortcuts_detail">Показывать доступные ярлыки приложений в результатах поиска.</string>
+    <string name="search_shortcuts_unavailable">Ярлыки других приложений недоступны.</string>
+    <string name="search_shortcut_label">%1$s: %2$s</string>
+    <string name="search_settings_private_keyboard">Приватная клавиатура</string>
+    <string name="search_settings_private_keyboard_detail">Попросить клавиатуру не использовать введённый текст для персонализированного обучения. Некоторые клавиатуры могут проигнорировать эту просьбу.</string>
+    <string name="search_settings_preview_description">Предпросмотр поиска: %1$s. Пример приложения: %2$s. %3$s</string>
+    <string name="search_settings_preview_calculation">Пример вычисления: %1$s = %2$s</string>
+    <string name="search_settings_preview_calculation_off">Результаты вычислений выключены.</string>
+</resources>

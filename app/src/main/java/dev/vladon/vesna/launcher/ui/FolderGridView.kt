@@ -9,7 +9,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import androidx.core.graphics.ColorUtils
-import androidx.recyclerview.widget.GridLayoutManager
+import androidx.core.view.ViewCompat
 import androidx.recyclerview.widget.RecyclerView
 import dev.vladon.vesna.launcher.R
 import dev.vladon.vesna.launcher.workspace.FolderPin
@@ -31,6 +31,8 @@ internal class FolderGridView(context: Context, attrs: AttributeSet) : RecyclerV
     /** Exact item options for a stationary hold, or one under layout lock. */
     var onMemberHoldOptions: ((FolderPin, View) -> Unit)? = null
 
+    var onMemberSwipe: ((FolderPin, Boolean) -> Unit)? = null
+
     /** A member hold armed a drag session; returning false refuses it. */
     var onMemberDragStarted: ((FolderPin) -> Boolean)? = null
 
@@ -43,7 +45,7 @@ internal class FolderGridView(context: Context, attrs: AttributeSet) : RecyclerV
     /** While true every touch is discarded (a queued drop is resolving). */
     var isMemberInputLocked: () -> Boolean = { false }
 
-    private val grid = GridLayoutManager(context, MAX_APP_GRID_COLUMNS)
+    private val pageManager = FolderPageLayoutManager(MAX_APP_GRID_COLUMNS, 1)
     private val dragSlop = ViewConfiguration.get(context).scaledTouchSlop
     private val screenLocation = IntArray(2)
     private val density = resources.displayMetrics.density
@@ -59,9 +61,12 @@ internal class FolderGridView(context: Context, attrs: AttributeSet) : RecyclerV
     private val scrollDuringReorder = Runnable {
         val direction = reorderScrollDirection
         reorderScrollDirection = 0
-        if (session != null && direction != 0 && canScrollVertically(direction)) {
-            scrollBy(0, direction * scrollStep)
-            onMemberDragMoved?.invoke(lastRawX, lastRawY)
+        if (session != null && direction != 0) {
+            val horizontal = pageManager.horizontalPaging
+            if (if (horizontal) canScrollHorizontally(direction) else canScrollVertically(direction)) {
+                if (horizontal) scrollBy(direction * scrollStep, 0) else scrollBy(0, direction * scrollStep)
+                onMemberDragMoved?.invoke(lastRawX, lastRawY)
+            }
         }
     }
 
@@ -76,55 +81,107 @@ internal class FolderGridView(context: Context, attrs: AttributeSet) : RecyclerV
     private var downY = 0f
     private var lastRawX = 0f
     private var lastRawY = 0f
+    private var swipeCandidate: FolderPin? = null
+    private var swipeClaimed = false
+    private var swipeDown = false
 
-    init {
-        layoutManager = grid
-    }
-
-    // Horizontal page mode (#133): members flow in viewport-wide pages that snap
-    // per page instead of scrolling vertically.
-    private var pagingEnabled = false
-    val isPaging: Boolean get() = pagingEnabled
-    private var pageManager: FolderPageLayoutManager? = null
+    // Both directions use the same grid membership, with one page per viewport.
+    private var viewportColumns = MAX_APP_GRID_COLUMNS
+    private var preferredRowHeight = 1
+    private var suppressPageSnap = false
     private val pageSnapListener = object : OnScrollListener() {
         override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
-            if (newState != SCROLL_STATE_IDLE) return
-            pageManager?.pageSnapTarget()?.let(::smoothScrollToPosition)
+            if (newState != SCROLL_STATE_IDLE || suppressPageSnap) return
+            pageManager.pageSnapTarget()?.let(::smoothScrollToPosition)
         }
     }
 
-    /** Switches the grid to viewport-wide horizontal pages (a persistent user preference). */
-    fun enableHorizontalPaging() {
-        pagingEnabled = true
-        val manager = FolderPageLayoutManager(density, {
-            resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
-        })
-        pageManager = manager
-        layoutManager = manager
+    private val pageFlingListener = object : OnFlingListener() {
+        override fun onFling(velocityX: Int, velocityY: Int): Boolean {
+            val horizontal = pageManager.horizontalPaging
+            val distance = pageManager.flingDistance(if (horizontal) velocityX else velocityY)
+            if (distance == 0) return false
+            startNestedScroll(if (horizontal) ViewCompat.SCROLL_AXIS_HORIZONTAL else ViewCompat.SCROLL_AXIS_VERTICAL, ViewCompat.TYPE_NON_TOUCH)
+            if (horizontal) smoothScrollBy(distance, 0) else smoothScrollBy(0, distance)
+            return true
+        }
+    }
+
+    init {
+        layoutManager = pageManager
+        onFlingListener = pageFlingListener
         addOnScrollListener(pageSnapListener)
     }
 
-    override fun fling(velocityX: Int, velocityY: Int): Boolean {
-        val manager = pageManager
-        if (manager != null && abs(velocityX) > abs(velocityY)) {
-            val rtl = layoutDirection == View.LAYOUT_DIRECTION_RTL
-            val forward = if (rtl) velocityX > 0 else velocityX < 0
-            smoothScrollToPosition(
-                FolderPaging.targetPosition(
-                    manager.currentPageStart(), manager.pageItems, forward, adapter?.itemCount ?: 0,
-                )
-            )
-            return true
-        }
-        return super.fling(velocityX, velocityY)
+    /** Changes the scroll axis without replacing the pager or its current members. */
+    fun setHorizontalPaging(enabled: Boolean) {
+        if (pageManager.horizontalPaging == enabled) return
+        clearReorderPreview()
+        stopPageScrollForGeometryChange()
+        pageManager.horizontalPaging = enabled
+        requestLayout()
     }
 
-    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        if (MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED) {
-            val availableWidth = MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight
-            grid.spanCount = appGridColumnCount(availableWidth, resources.displayMetrics.density)
+    override fun focusSearch(focused: View, direction: Int): View? {
+        if (direction != View.FOCUS_FORWARD && direction != View.FOCUS_BACKWARD) {
+            return super.focusSearch(focused, direction)
         }
-        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        val item = findContainingItemView(focused) ?: return super.focusSearch(focused, direction)
+        val position = getChildAdapterPosition(item)
+        if (position == NO_POSITION) return super.focusSearch(focused, direction)
+        val target = position + if (direction == View.FOCUS_FORWARD) 1 else -1
+        if (target !in 0 until (adapter?.itemCount ?: 0)) return super.focusSearch(focused, direction)
+        findViewHolderForAdapterPosition(target)?.itemView?.let { return it }
+        val result = super.focusSearch(focused, direction)
+        return findViewHolderForAdapterPosition(target)?.itemView ?: result
+    }
+
+    private fun stopPageScrollForGeometryChange() {
+        if (layoutManager !is FolderPageLayoutManager) return
+        suppressPageSnap = true
+        try {
+            stopScroll()
+            stopNestedScroll(ViewCompat.TYPE_NON_TOUCH)
+        } finally {
+            suppressPageSnap = false
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w != oldw || h != oldh) stopPageScrollForGeometryChange()
+    }
+
+    private var lastLayoutDirection = layoutDirection
+
+    override fun onRtlPropertiesChanged(layoutDirection: Int) {
+        super.onRtlPropertiesChanged(layoutDirection)
+        if (lastLayoutDirection != layoutDirection) {
+            lastLayoutDirection = layoutDirection
+            stopPageScrollForGeometryChange()
+        }
+    }
+
+    fun setViewport(columns: Int, rowHeight: Int) {
+        if (viewportColumns == columns && preferredRowHeight == rowHeight) return
+        stopPageScrollForGeometryChange()
+        viewportColumns = columns
+        preferredRowHeight = rowHeight
+        pageManager.apply {
+            this.viewportColumns = columns
+            this.preferredRowHeight = rowHeight
+        }
+        requestLayout()
+    }
+
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+        val pin = swipeCandidate
+        if (event.actionMasked == MotionEvent.ACTION_MOVE && session == null && pin != null) {
+            val dy = event.y - downY
+            if (abs(dy) > dragSlop && abs(dy) > abs(event.x - downX) * 2 &&
+                (if (dy > 0) pin.swipeDownTarget else pin.swipeTarget) != null) return false
+        }
+        return super.onInterceptTouchEvent(event).also { if (it) swipeCandidate = null }
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
@@ -134,15 +191,73 @@ internal class FolderGridView(context: Context, attrs: AttributeSet) : RecyclerV
             downX = event.x
             downY = event.y
             discardStream = false
+            swipeClaimed = false
+            val child = findChildViewUnder(event.x, event.y)
+            val position = child?.let { getChildAdapterPosition(it) } ?: NO_POSITION
+            swipeCandidate = (adapter as? FolderContentsAdapter)?.currentList?.getOrNull(position)
+                ?.takeIf { pin ->
+                    pin.app.key.shortcutId == null && pin.app.key.legacyId == null &&
+                        (pin.swipeTarget != null || pin.swipeDownTarget != null)
+                }
         }
-        if (event.actionMasked == MotionEvent.ACTION_MOVE && !discardStream) {
+        if (isMemberInputLocked() && !discardStream) {
+            if (session != null) {
+                cancelMemberDrag()
+            } else {
+                val cancel = MotionEvent.obtain(event)
+                cancel.action = MotionEvent.ACTION_CANCEL
+                super.dispatchTouchEvent(cancel)
+                cancel.recycle()
+                discardStream = true
+            }
         }
         if (discardStream || isMemberInputLocked()) {
+            swipeCandidate = null
+            swipeClaimed = false
             if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
                 discardStream = false
             }
             return true
         }
+        val dx = event.x - downX
+        val dy = event.y - downY
+        val swipeThreshold = maxOf(dragSlop.toFloat(), 32f * density)
+        val candidate = swipeCandidate
+        if (!swipeClaimed && session == null && candidate != null &&
+            (event.actionMasked == MotionEvent.ACTION_MOVE || event.actionMasked == MotionEvent.ACTION_UP) &&
+            abs(dy) >= swipeThreshold && abs(dx) * 2 < abs(dy) &&
+            (if (dy > 0) candidate.swipeDownTarget else candidate.swipeTarget) != null) {
+            swipeClaimed = true
+            swipeDown = dy > 0
+            val cancel = MotionEvent.obtain(event)
+            cancel.action = MotionEvent.ACTION_CANCEL
+            super.dispatchTouchEvent(cancel)
+            swipeCandidate = candidate
+            cancel.recycle()
+        }
+        if (swipeClaimed) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_UP -> {
+                    val pin = swipeCandidate
+                    if (pin != null && (adapter as? FolderContentsAdapter)?.currentList
+                            ?.any { it.id == pin.id && it.app.key == pin.app.key && it.swipeTarget == pin.swipeTarget && it.swipeDownTarget == pin.swipeDownTarget } == true &&
+                        (if (swipeDown) dy >= swipeThreshold else dy <= -swipeThreshold) &&
+                        abs(dx) * 2 < abs(dy)) {
+                        onMemberSwipe?.invoke(pin, swipeDown)
+                    }
+                    swipeCandidate = null
+                    swipeClaimed = false
+                }
+                MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
+                    swipeCandidate = null
+                    swipeClaimed = false
+                    if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) discardStream = true
+                }
+            }
+            return true
+        }
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL ||
+            event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) swipeCandidate = null
         val active = session ?: return super.dispatchTouchEvent(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_MOVE -> {
@@ -164,6 +279,7 @@ internal class FolderGridView(context: Context, attrs: AttributeSet) : RecyclerV
     /** The tile's hold fired: arm a drag session, or keep the exact menu. */
     fun onMemberHold(pin: FolderPin, anchor: View) {
         if (session != null || discardStream || isMemberInputLocked()) return
+        swipeCandidate = null
         if (!isMemberDragAllowed()) {
             onMemberHoldOptions?.invoke(pin, anchor)
             return
@@ -192,8 +308,10 @@ internal class FolderGridView(context: Context, attrs: AttributeSet) : RecyclerV
         setReorderTarget(memberViewAt(x, y)?.takeUnless { getChildViewHolder(it).itemId == source })
         setReorderScrollDirection(when {
             x < 0 || x >= width || y < 0 || y >= height -> 0
-            y < scrollZone && canScrollVertically(-1) -> -1
-            y >= height - scrollZone && canScrollVertically(1) -> 1
+            pageManager.horizontalPaging && x < scrollZone && canScrollHorizontally(-1) -> -1
+            pageManager.horizontalPaging && x >= width - scrollZone && canScrollHorizontally(1) -> 1
+            !pageManager.horizontalPaging && y < scrollZone && canScrollVertically(-1) -> -1
+            !pageManager.horizontalPaging && y >= height - scrollZone && canScrollVertically(1) -> 1
             else -> 0
         })
     }
@@ -224,7 +342,11 @@ internal class FolderGridView(context: Context, attrs: AttributeSet) : RecyclerV
         if (direction == reorderScrollDirection) return
         if (reorderScrollDirection != 0) removeCallbacks(scrollDuringReorder)
         reorderScrollDirection = direction
-        if (direction != 0) postOnAnimation(scrollDuringReorder)
+        if (direction != 0) {
+            postOnAnimation(scrollDuringReorder)
+        } else {
+            pageManager.pageSnapTarget()?.let(::smoothScrollToPosition)
+        }
     }
 
     override fun dispatchDraw(canvas: Canvas) {
@@ -250,6 +372,8 @@ internal class FolderGridView(context: Context, attrs: AttributeSet) : RecyclerV
     /** Clears the session silently; the dialog (and its window) is going away. */
     fun clearMemberDrag() {
         session = null
+        swipeCandidate = null
+        swipeClaimed = false
         discardStream = false
         clearReorderPreview()
     }

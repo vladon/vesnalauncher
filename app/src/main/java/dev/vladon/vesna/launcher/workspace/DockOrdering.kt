@@ -1,33 +1,51 @@
 package dev.vladon.vesna.launcher.workspace
 
-/**
- * Pure slot arithmetic for the dock's drag-and-drop. Dock entries are identified by
- * their ids and ordered by slot index; all functions return the desired new order as
- * a list of ids, which the repository then persists as sequential slot indexes.
- */
 object DockOrdering {
+    fun <T> insertAt(
+        slots: Map<Int, T>,
+        id: T,
+        target: Int,
+        capacity: Int,
+        pageCount: Int
+    ): Map<Int, T>? {
+        if (target < 0 || capacity !in 1..DockPages.MAX_CAPACITY || pageCount <= 0) return null
+        val page = DockPages.pageOf(target)
+        val column = DockPages.columnOf(target)
+        if (page !in 0 until pageCount || column !in 0 until capacity) return null
 
-    /**
-     * The order after removing the entry at [fromSlot] and re-inserting it at
-     * [toSlot] (0-based within the current size). Slot values are clamped to the
-     * valid range, so an out-of-range target degrades to append.
-     */
-    fun moveTo(ids: List<Long>, fromSlot: Int, toSlot: Int): List<Long> {
-        if (fromSlot !in ids.indices) return ids
-        val mutable = ids.toMutableList()
-        val id = mutable.removeAt(fromSlot)
-        mutable.add(toSlot.coerceIn(0, mutable.size), id)
-        return mutable
-    }
+        val result = slots.toMutableMap()
+        result.entries.removeAll { it.value == id }
+        if (!result.containsKey(target)) {
+            result[target] = id
+            return result
+        }
 
-    /**
-     * The order after inserting [id] at [insertSlot] (clamped to the valid range).
-     * Used when dragging an app from the workspace into the dock.
-     */
-    fun insertAt(ids: List<Long>, id: Long, insertSlot: Int): List<Long> {
-        if (id in ids) return ids
-        val mutable = ids.toMutableList()
-        mutable.add(insertSlot.coerceIn(0, mutable.size), id)
-        return mutable
+        val pageStart = target - column
+        var nearestVacancy: Int? = null
+        var nearestDistance = Int.MAX_VALUE
+        for (col in 0 until capacity) {
+            if (!result.containsKey(pageStart + col)) {
+                val distance = kotlin.math.abs(col - column)
+                if (distance < nearestDistance ||
+                    (distance == nearestDistance && col > (nearestVacancy ?: -1))
+                ) {
+                    nearestVacancy = col
+                    nearestDistance = distance
+                }
+            }
+        }
+        val vacancy = nearestVacancy ?: return null
+
+        if (vacancy > column) {
+            for (col in vacancy downTo column + 1) {
+                result[pageStart + col] = result.getValue(pageStart + col - 1)
+            }
+        } else {
+            for (col in vacancy until column) {
+                result[pageStart + col] = result.getValue(pageStart + col + 1)
+            }
+        }
+        result[target] = id
+        return result
     }
 }

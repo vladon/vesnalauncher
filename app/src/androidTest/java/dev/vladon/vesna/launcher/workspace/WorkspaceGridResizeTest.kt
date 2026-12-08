@@ -62,18 +62,87 @@ class WorkspaceGridResizeTest {
     }
 
     @Test
+    fun resizePreservesFittingFractionalPositionsAndAllRowsWhenShrinking() = withLayout { db, repo, _ ->
+        val itemId = db.workspaceItemDao().insert(dev.vladon.vesna.launcher.data.WorkspaceItemEntity(
+            packageName = "work", className = "Main", container = "WORKSPACE",
+            cellIndex = 4, userSerial = 10, pageId = DEFAULT_WORKSPACE_PAGE_ID, exactX = 0f, exactY = 1.5f,
+        ))
+        val folderId = db.folderDao().insert(dev.vladon.vesna.launcher.data.FolderEntity(
+            title = "Folder", cellIndex = 6, exactX = 2f, exactY = 1.5f,
+        ))
+        assertTrue(repo.commitWidget(dev.vladon.vesna.launcher.data.WidgetEntity(
+            appWidgetId = 1, providerPackage = "provider", providerClass = "Widget",
+            pageId = DEFAULT_WORKSPACE_PAGE_ID, cellIndex = 1, spanX = 1, spanY = 1,
+        )))
+        val widgetId = db.widgetDao().all().single().id
+        assertEquals(GridResizeResult.APPLIED, repo.resizeGrid(GridCanvas(3, 4)))
+        var item = db.workspaceItemDao().getAll().single { it.id == itemId }
+        var folder = requireNotNull(db.folderDao().getById(folderId))
+        assertEquals(1.5f, item.exactY)
+        assertEquals(1.5f, folder.exactY)
+        assertEquals(10L, item.userSerial)
+        assertEquals(widgetId, db.widgetDao().all().single().id)
+
+        assertEquals(GridResizeResult.APPLIED, repo.resizeGrid(GridCanvas(2, 2)))
+        item = db.workspaceItemDao().getAll().single { it.id == itemId }
+        folder = requireNotNull(db.folderDao().getById(folderId))
+        val widget = db.widgetDao().all().single()
+        assertEquals(widgetId, widget.id)
+        assertEquals(10L, item.userSerial)
+        val grid = GridCanvas(2, 2)
+        val a = requireNotNull(grid.position(item.cellIndex, item.exactX, item.exactY))
+        val b = requireNotNull(grid.position(folder.cellIndex, folder.exactX, folder.exactY))
+        val wx = grid.columnOf(widget.cellIndex).toFloat()
+        val wy = grid.rowOf(widget.cellIndex).toFloat()
+        assertFalse(workspaceRectanglesOverlap(a.x, a.y, 1f, 1f, b.x, b.y, 1f, 1f))
+        assertFalse(workspaceRectanglesOverlap(a.x, a.y, 1f, 1f, wx, wy, 1f, 1f))
+        assertFalse(workspaceRectanglesOverlap(b.x, b.y, 1f, 1f, wx, wy, 1f, 1f))
+    }
+
+    @Test
+    fun resizePreservesOrExplicitlyUpdatesSubgridMode() = withLayout { db, repo, prefs ->
+        repo.setSubgridEnabled(true)
+        assertEquals(GridResizeResult.APPLIED, repo.resizeGrid(GridCanvas(3, 4)))
+        assertEquals(GridCanvas(3, 4, subgrid = true), repo.savedLayout.first().grid)
+
+        assertEquals(
+            GridResizeResult.APPLIED,
+            repo.resizeGrid(GridCanvas(4, 4, subgrid = false), updateSubgrid = true),
+        )
+        assertEquals(GridCanvas(4, 4, subgrid = false), repo.savedLayout.first().grid)
+
+        val reopened = WorkspaceRepository(db.workspaceItemDao(), db, db.folderDao(), prefs)
+        assertEquals(GridCanvas(4, 4, subgrid = false), reopened.savedLayout.first().grid)
+    }
+
+    @Test
+    fun togglingSubgridNeverRoundsExistingFractionalPins() = withLayout { db, repo, prefs ->
+        assertTrue(repo.setSubgridEnabled(true))
+        assertTrue(repo.insertWorkspaceAtPosition(app(42), DEFAULT_WORKSPACE_PAGE_ID, 0.5f, 1.5f))
+        val before = db.workspaceItemDao().getAll()
+        assertTrue(repo.setSubgridEnabled(false))
+        assertEquals(before, db.workspaceItemDao().getAll())
+        val reopened = WorkspaceRepository(db.workspaceItemDao(), db, db.folderDao(), prefs)
+        assertEquals(false, reopened.grid.first().subgrid)
+        assertTrue(reopened.setSubgridEnabled(true))
+        assertEquals(before, db.workspaceItemDao().getAll())
+        assertEquals(true, reopened.exportLayout().subgrid)
+    }
+
+    @Test
     fun overCapacityAndLockedResizesLeaveEveryRowUntouched() = withLayout { db, repo, prefs ->
         val second = checkNotNull(repo.createPage())
         for (cell in 0 until 20) assertTrue(repo.insertWorkspaceAt(app(cell), cell))
         for (cell in 0 until 13) assertTrue(repo.insertWorkspaceAt(app(20 + cell), cell, second))
+        repo.setSubgridEnabled(true)
         val before = db.workspaceItemDao().getAll().associateBy { it.id }
         val pages = db.workspacePageDao().getAll()
 
-        assertEquals(GridResizeResult.TOO_MANY_ITEMS, repo.resizeGrid(GridCanvas(2, 2)))
+        assertEquals(GridResizeResult.TOO_MANY_ITEMS, repo.resizeGrid(GridCanvas(2, 2, subgrid = false), updateSubgrid = true))
         WorkspacePreferences(prefs).layoutLocked = true
         assertEquals(GridResizeResult.LOCKED, repo.resizeGrid(GridCanvas(5, 6)))
 
-        assertEquals(GridCanvas.DEFAULT, repo.grid.first())
+        assertEquals(GridCanvas.DEFAULT.copy(subgrid = true), repo.grid.first())
         assertEquals(pages, db.workspacePageDao().getAll())
         assertEquals(before, db.workspaceItemDao().getAll().associateBy { it.id })
     }

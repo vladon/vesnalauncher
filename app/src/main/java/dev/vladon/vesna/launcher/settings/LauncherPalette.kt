@@ -6,11 +6,8 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
 import dev.vladon.vesna.launcher.R
 
-/**
- * The curated launcher palettes; stored by stable name, not ordinal. Every palette ships a
- * contrast-checked Light and Dark scheme (see PaletteContrastTest). [VESNA] stays the default.
- */
-internal enum class LauncherPalette(val preferenceValue: String, val lightScheme: ColorScheme, val darkScheme: ColorScheme) {
+/** Stable stored palette sources, including the original curated palettes for existing users. */
+internal enum class LauncherPalette(val preferenceValue: String, private val fixedLightScheme: ColorScheme? = null, private val fixedDarkScheme: ColorScheme? = null) {
     VESNA(
         "vesna",
         lightColorScheme(
@@ -248,7 +245,14 @@ internal enum class LauncherPalette(val preferenceValue: String, val lightScheme
             scrim = Color.Black,
         ),
     ),
+    SYSTEM("system"),
+    WALLPAPER("wallpaper"),
+    CUSTOM("custom"),
     ;
+
+    val lightScheme: ColorScheme get() = fixedLightScheme ?: VESNA.fixedLightScheme!!
+    val darkScheme: ColorScheme get() = fixedDarkScheme ?: VESNA.fixedDarkScheme!!
+    val isLegacy: Boolean get() = this == VESNA || this == OCEAN || this == SUNSET
 
     /** The style that recolors the View-layer launcher controls; 0 keeps the Vesna defaults. */
     val overlayStyle: Int
@@ -256,5 +260,6 @@ internal enum class LauncherPalette(val preferenceValue: String, val lightScheme
             VESNA -> 0
             OCEAN -> R.style.ThemeOverlay_Vesna_Palette_Ocean
             SUNSET -> R.style.ThemeOverlay_Vesna_Palette_Sunset
+            SYSTEM, WALLPAPER, CUSTOM -> 0
         }
 }

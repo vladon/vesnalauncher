@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="icon_swipe_edit">Изменить</string>
+    <string name="icon_swipe_edit_options">Другие действия с ярлыком</string>
+    <string name="icon_swipe_up">Свайп вверх</string>
+    <string name="icon_swipe_down">Свайп вниз</string>
+    <string name="icon_swipe_none">Нет</string>
+    <string name="icon_swipe_done">Готово</string>
+    <string name="icon_swipe_choose_action">Выберите действие</string>
+    <string name="icon_swipe_close">Закрыть выбор действия</string>
+    <string name="icon_swipe_tab_actions">Vesna</string>
+    <string name="icon_swipe_tab_shortcuts">Ярлыки</string>
+    <string name="icon_swipe_no_shortcuts">Нет доступных ярлыков</string>
+    <string name="icon_swipe_loading_shortcuts">Загрузка ярлыков…</string>
+    <string name="icon_swipe_group_expanded">Развернуто</string>
+    <string name="icon_swipe_group_collapsed">Свернуто</string>
+    <string name="icon_swipe_action_drawer">Список приложений</string>
+    <string name="icon_swipe_action_search">Поиск Vesna</string>
+    <string name="icon_swipe_action_settings">Настройки Vesna</string>
+    <string name="icon_swipe_work_backup_notice">После восстановления копии Android или импорта макета действия приложений и ярлыков нужно настроить заново.</string>
+    <string name="icon_swipe_host_unavailable">Ярлыки недоступны. Проверьте, что Vesna выбрана главным приложением.</string>
+    <string name="icon_swipe_work_shortcuts_restricted">Рабочие ярлыки скрыты: проверить блокировку рабочего профиля невозможно.</string>
+    <string name="icon_swipe_group_state">%1$s, %2$s</string>
+    <plurals name="icon_swipe_group_shortcut_count">
+        <item quantity="one">%1$d ярлык</item>
+        <item quantity="few">%1$d ярлыка</item>
+        <item quantity="many">%1$d ярлыков</item>
+        <item quantity="other">%1$d ярлыка</item>
+    </plurals>
+    <string name="gesture_picker_double_tap">Двойное нажатие</string>
+    <string name="gesture_picker_two_finger_up">Свайп вверх двумя пальцами</string>
+    <string name="gesture_picker_pinch_in">Свести пальцы</string>
+    <string name="gesture_picker_pinch_out">Развести пальцы</string>
+    <string name="gesture_picker_work_apps_restricted">Приложения рабочего профиля скрыты, поскольку невозможно проверить состояние его блокировки.</string>
+</resources>

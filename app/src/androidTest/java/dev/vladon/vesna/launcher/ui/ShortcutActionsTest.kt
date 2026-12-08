@@ -97,11 +97,58 @@ class ShortcutActionsTest {
     }
 
     @Test
+    fun shortcutStripActionsAreOrderedAccessibleAndDismissTheirMenu() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val automation = instrumentation.uiAutomation
+        val expected = listOf(R.string.menu_remove, R.string.menu_app_info, R.string.icon_swipe_edit)
+        val labels = expected.map { instrumentation.targetContext.getString(it) }
+        val activated = mutableListOf<Int>()
+        var dismissals = 0
+        ActivityScenario.launch(HomeActivity::class.java).use { home ->
+            var originalDirection = View.LAYOUT_DIRECTION_INHERIT
+            home.onActivity { activity ->
+                val anchor = activity.findViewById<View>(R.id.menu_anchor)
+                originalDirection = anchor.layoutDirection
+                anchor.layoutDirection = View.LAYOUT_DIRECTION_LTR
+            }
+            try {
+                fun action(label: String) = automation.rootInActiveWindow?.findVisible {
+                    it.isClickable && it.contentDescription?.toString() == label
+                }
+                expected.forEachIndexed { index, _ ->
+                    home.onActivity { activity ->
+                        val anchor = activity.findViewById<View>(R.id.menu_anchor)
+                        VesnaPopupMenu(anchor).apply {
+                            addIconAction(R.string.icon_swipe_edit, R.drawable.ic_folder_edit) { activated += R.string.icon_swipe_edit }
+                            addIconAction(R.string.menu_app_info, R.drawable.ic_popup_info) { activated += R.string.menu_app_info }
+                            addIconAction(R.string.menu_remove, R.drawable.ic_popup_remove) { activated += R.string.menu_remove }
+                            add("Fixture publisher shortcut") {}
+                            show { dismissals++ }
+                        }
+                    }
+                    assertTrue("All strip actions must be accessible", until { labels.all { action(it) != null } })
+                    val bounds = labels.map { label -> Rect().apply { action(label)!!.getBoundsInScreen(this) } }
+                    assertTrue("Strip actions must have positive bounds", bounds.all { it.width() > 0 && it.height() > 0 })
+                    assertTrue("Strip actions must be ordered Remove, App info, Edit", bounds[0].right <= bounds[1].left && bounds[1].right <= bounds[2].left)
+                    assertTrue(action(labels[index])!!.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                    assertTrue("The shortcut menu stayed open after activation", until { action(labels[index]) == null })
+                    home.onActivity {
+                        assertEquals(expected.take(index + 1), activated)
+                        assertEquals(index + 1, dismissals)
+                    }
+                }
+            } finally {
+                home.onActivity { it.findViewById<View>(R.id.menu_anchor).layoutDirection = originalDirection }
+            }
+        }
+    }
+
+    @Test
     fun returningHomeDismissesHomeOptionsWithoutRestartingTheActivity() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val automation = instrumentation.uiAutomation
-        val settings = context.getString(R.string.menu_launcher_settings)
+        val settings = context.getString(R.string.settings_tab_settings)
         ActivityScenario.launch(HomeActivity::class.java).use { home ->
             lateinit var original: HomeActivity
             home.onActivity {
@@ -145,7 +192,7 @@ class ShortcutActionsTest {
             assertTrue("Home options did not take window focus", until { !originalHasWindowFocus() })
 
             val command = "am start -W -a android.intent.action.MAIN -c android.intent.category.HOME " +
-                "-f 0x10000000 -n ${context.packageName}/.ui.HomeActivity"
+                "-f 0x10000000 -n ${context.packageName}/${HomeActivity::class.java.name}"
             ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(command)).use {
                 val result = it.bufferedReader().readText()
                 assertTrue(result, result.contains("Status: ok"))
@@ -282,9 +329,7 @@ class ShortcutActionsTest {
     }
 
     @Test
-    fun drawerHoldOpensOptionsWithinTouchSlopAndStartsDraggingOnTheFirstMovePastIt() {
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val menu = instrumentation.targetContext.getString(R.string.menu_add_to_workspace)
+    fun changingDrawerSearchWhileTileIsHeldDisarmsTheHold() {
         ActivityScenario.launch(HomeActivity::class.java).use { home ->
             home.onActivity { it.findViewById<DrawerView>(R.id.drawer).open() }
             assertTrue("The drawer is ready for touch", until {
@@ -296,6 +341,173 @@ class ShortcutActionsTest {
                 }
                 ready
             })
+
+            home.onActivity { activity ->
+                val root = activity.findViewById<LauncherDragLayer>(R.id.launcher_root)
+                val drawer = activity.findViewById<DrawerView>(R.id.drawer)
+                val search = drawer.findViewById<EditText>(R.id.drawer_search)
+                val tile = drawer.findViewById<RecyclerView>(R.id.drawer_list).getChildAt(1)
+                val rect = Rect(0, 0, tile.width, tile.height).also { root.offsetDescendantRectToMyCoords(tile, it) }
+                val down = SystemClock.uptimeMillis()
+                val x = rect.exactCenterX()
+                val y = rect.exactCenterY()
+                val slop = ViewConfiguration.get(root.context).scaledTouchSlop
+                fun send(action: Int, atX: Float) {
+                    val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, atX, y, 0)
+                    try {
+                        event.source = InputDevice.SOURCE_TOUCHSCREEN
+                        root.dispatchTouchEvent(event)
+                    } finally {
+                        event.recycle()
+                    }
+                }
+                send(MotionEvent.ACTION_DOWN, x)
+                try {
+                    assertTrue(tile.performLongClick())
+                    assertTrue(root.isDrawerHoldArmed?.invoke() == true)
+                    search.setText("vesna_unmatched_query_${SystemClock.uptimeMillis()}")
+                    send(MotionEvent.ACTION_UP, x)
+                    assertTrue("The drawer must remain open", drawer.isOpen)
+                    assertTrue("The old hold must be disarmed", root.isDrawerHoldArmed?.invoke() == false)
+                    assertTrue("The old hold must not start a drag", root.isDragActive?.invoke() == false)
+                    send(MotionEvent.ACTION_MOVE, x + slop + 1f)
+                    assertTrue("A subsequent move must not start a stale drag", root.isDragActive?.invoke() == false)
+                    assertTrue("The drawer must remain open after the move", drawer.isOpen)
+                } finally {
+                    if (root.isDrawerHoldArmed?.invoke() == true || root.isDragActive?.invoke() == true) {
+                        send(MotionEvent.ACTION_CANCEL, x)
+                    }
+                    search.setText("")
+                }
+            }
+        }
+    }
+
+    @Test
+    fun drawerHoldIsCancelledBeforeAnAsyncListRemovalCompletes() {
+        ActivityScenario.launch(HomeActivity::class.java).use { home ->
+            home.onActivity { it.findViewById<DrawerView>(R.id.drawer).open() }
+            assertTrue("The drawer list must be laid out", until {
+                var ready = false
+                home.onActivity {
+                    val drawer = it.findViewById<DrawerView>(R.id.drawer)
+                    val list = drawer.findViewById<RecyclerView>(R.id.drawer_list)
+                    val tile = if (list.childCount > 1) list.getChildAt(1) else null
+                    val position = if (tile != null) list.getChildAdapterPosition(tile) else RecyclerView.NO_POSITION
+                    val entry = (list.adapter as? DrawerAppsAdapter)?.currentList?.getOrNull(position) as? DrawerEntry.App
+                    ready = drawer.isOpen && drawer.translationY == 0f && list.isShown &&
+                        list.hasWindowFocus() && !list.hasPendingAdapterUpdates() &&
+                        tile != null && tile.width > 0 && entry != null &&
+                        entry.app.key.userSerial in drawer.eligibleProfileSerials
+                }
+                ready
+            })
+
+            var tile: View? = null
+            lateinit var heldKey: AppKey
+            var down = 0L
+            var x = 0f
+            var y = 0f
+            try {
+                home.onActivity { activity ->
+                    val root = activity.findViewById<LauncherDragLayer>(R.id.launcher_root)
+                    val drawer = activity.findViewById<DrawerView>(R.id.drawer)
+                    val list = drawer.findViewById<RecyclerView>(R.id.drawer_list)
+                    val oldTile = list.getChildAt(1)
+                    heldKey = ((list.adapter as DrawerAppsAdapter).currentList[list.getChildAdapterPosition(oldTile)] as DrawerEntry.App).app.key
+                    tile = oldTile
+                    val rect = Rect(0, 0, oldTile.width, oldTile.height).also {
+                        root.offsetDescendantRectToMyCoords(oldTile, it)
+                    }
+                    x = rect.exactCenterX()
+                    y = rect.exactCenterY()
+                    down = SystemClock.uptimeMillis()
+                    val event = MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN, x, y, 0)
+                    try {
+                        event.source = InputDevice.SOURCE_TOUCHSCREEN
+                        root.dispatchTouchEvent(event)
+                    } finally {
+                        event.recycle()
+                    }
+                    assertTrue(oldTile.performLongClick())
+                    assertTrue(root.isDrawerHoldArmed?.invoke() == true)
+                    drawer.findViewById<EditText>(R.id.drawer_search)
+                        .setText("vesna_unmatched_query_${SystemClock.uptimeMillis()}")
+                    assertTrue("The old hold must be disarmed immediately", root.isDrawerHoldArmed?.invoke() == false)
+                }
+
+                assertTrue("The search diff must remove the old tile", until {
+                    var committed = false
+                    home.onActivity { activity ->
+                        val list = activity.findViewById<DrawerView>(R.id.drawer)
+                            .findViewById<RecyclerView>(R.id.drawer_list)
+                        committed = (tile?.parent == null || tile?.isShown == false) &&
+                            (list.adapter as? DrawerAppsAdapter)?.currentList?.none { entry ->
+                                entry is DrawerEntry.App && entry.app.key == heldKey
+                            } == true && !list.hasPendingAdapterUpdates()
+                    }
+                    committed
+                })
+                home.onActivity { activity ->
+                    val root = activity.findViewById<LauncherDragLayer>(R.id.launcher_root)
+                    val drawer = activity.findViewById<DrawerView>(R.id.drawer)
+                    assertTrue("The old hold must be disarmed", root.isDrawerHoldArmed?.invoke() == false)
+                    assertTrue("The old hold must not start a drag", root.isDragActive?.invoke() == false)
+                    fun send(action: Int, eventDown: Long, atX: Float) {
+                        val event = MotionEvent.obtain(eventDown, SystemClock.uptimeMillis(), action, atX, y, 0)
+                        try {
+                            event.source = InputDevice.SOURCE_TOUCHSCREEN
+                            root.dispatchTouchEvent(event)
+                        } finally {
+                            event.recycle()
+                        }
+                    }
+                    send(MotionEvent.ACTION_UP, down, x)
+                    val freshDown = SystemClock.uptimeMillis()
+                    send(MotionEvent.ACTION_DOWN, freshDown, x)
+                    send(MotionEvent.ACTION_MOVE, freshDown, x + ViewConfiguration.get(root.context).scaledTouchSlop + 1f)
+                    assertTrue("A fresh move must not start a stale drag", root.isDragActive?.invoke() == false)
+                    assertTrue("The drawer must remain open", drawer.isOpen)
+                    send(MotionEvent.ACTION_CANCEL, freshDown, x)
+                }
+            } finally {
+                home.onActivity { activity ->
+                    val root = activity.findViewById<LauncherDragLayer>(R.id.launcher_root)
+                    val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_CANCEL, x, y, 0)
+                    try {
+                        event.source = InputDevice.SOURCE_TOUCHSCREEN
+                        root.dispatchTouchEvent(event)
+                    } finally {
+                        event.recycle()
+                        activity.findViewById<DrawerView>(R.id.drawer)
+                            .findViewById<EditText>(R.id.drawer_search).setText("")
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun drawerHoldOpensOptionsWithinTouchSlopAndStartsDraggingOnTheFirstMovePastIt() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val menu = instrumentation.targetContext.getString(R.string.menu_add_to_workspace)
+        ActivityScenario.launch(HomeActivity::class.java).use { home ->
+            home.onActivity { it.findViewById<DrawerView>(R.id.drawer).open() }
+            fun drawerReady(): Boolean {
+                var ready = false
+                home.onActivity {
+                    val drawer = it.findViewById<DrawerView>(R.id.drawer)
+                    val list = drawer.findViewById<RecyclerView>(R.id.drawer_list)
+                    val tile = list.getChildAt(1)
+                    val position = if (tile != null) list.getChildAdapterPosition(tile) else RecyclerView.NO_POSITION
+                    val entry = (list.adapter as? DrawerAppsAdapter)?.currentList?.getOrNull(position) as? DrawerEntry.App
+                    ready = drawer.isOpen && drawer.translationY == 0f && list.isShown &&
+                        list.childCount > 1 && list.hasWindowFocus() && !list.hasPendingAdapterUpdates() &&
+                        entry != null && entry.app.key.userSerial in drawer.eligibleProfileSerials
+                }
+                return ready
+            }
+            assertTrue("The drawer is ready for touch", until(::drawerReady))
 
             fun holdAndMove(drag: Boolean) = home.onActivity { activity ->
                 val root = activity.findViewById<LauncherDragLayer>(R.id.launcher_root)
@@ -318,6 +530,7 @@ class ShortcutActionsTest {
                 send(MotionEvent.ACTION_DOWN, x)
                 try {
                     assertTrue(tile.performLongClick())
+                    assertTrue(root.isDrawerHoldArmed?.invoke() == true)
                     send(MotionEvent.ACTION_MOVE, x + slop / 2f)
                     send(MotionEvent.ACTION_MOVE, x - slop)
                     assertTrue("Touch drift must not dismiss the drawer", drawer.isOpen)
@@ -337,11 +550,7 @@ class ShortcutActionsTest {
                 instrumentation.uiAutomation.rootInActiveWindow?.hasVisibleText(menu) == true
             })
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-            assertTrue(until {
-                var focused = false
-                home.onActivity { focused = it.findViewById<DrawerView>(R.id.drawer).hasWindowFocus() }
-                focused
-            })
+            assertTrue("The drawer is ready after dismissing the menu", until(::drawerReady))
             holdAndMove(drag = true)
         }
     }
@@ -620,6 +829,72 @@ class ShortcutActionsTest {
     }
 
     @Test
+    fun secondFingerCancelsNativePopupDragWithoutDeliveringTouchRelease() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.runOnMainSync {
+            val root = LauncherDragLayer(instrumentation.targetContext)
+            val delivered = mutableListOf<Int>()
+            val child = View(root.context).apply {
+                setOnTouchListener { _, event -> delivered += event.actionMasked; true }
+            }
+            root.addView(child, FrameLayout.LayoutParams(200, 200))
+            root.measure(View.MeasureSpec.makeMeasureSpec(200, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(200, View.MeasureSpec.EXACTLY))
+            root.layout(0, 0, 200, 200)
+            var nativeDrag = true
+            var cancelled = 0
+            var rootReleases = 0
+            root.isDragActive = { nativeDrag }
+            root.isDrawerHoldArmed = { false }
+            root.cancelSystemDragOnTouch = {
+                if (nativeDrag) {
+                    nativeDrag = false
+                    cancelled++
+                    true
+                } else false
+            }
+            root.dragTouchHandler = { if (it.actionMasked == MotionEvent.ACTION_UP) rootReleases++ }
+
+            fun send(action: Int, two: Boolean = false) {
+                val count = if (two) 2 else 1
+                val pointers = Array(count) { i ->
+                    MotionEvent.PointerProperties().apply { id = i; toolType = MotionEvent.TOOL_TYPE_FINGER }
+                }
+                val coords = Array(count) {
+                    MotionEvent.PointerCoords().apply { x = 50f; y = 50f; pressure = 1f; size = 1f }
+                }
+                val now = SystemClock.uptimeMillis()
+                val event = MotionEvent.obtain(now, now, action, count, pointers, coords,
+                    0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+                try { root.dispatchTouchEvent(event) } finally { event.recycle() }
+            }
+
+            send(MotionEvent.ACTION_DOWN)
+            send(MotionEvent.ACTION_MOVE)
+            send(MotionEvent.ACTION_UP)
+            assertEquals(1, cancelled)
+            assertTrue(delivered.isEmpty())
+            assertEquals(0, rootReleases)
+
+            send(MotionEvent.ACTION_DOWN)
+            nativeDrag = true
+            val pointerIndex = 1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT
+            send(MotionEvent.ACTION_POINTER_DOWN or pointerIndex, two = true)
+            send(MotionEvent.ACTION_POINTER_UP or pointerIndex, two = true)
+            send(MotionEvent.ACTION_UP)
+            assertEquals(2, cancelled)
+            assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL), delivered)
+            assertEquals(0, rootReleases)
+
+            send(MotionEvent.ACTION_DOWN)
+            send(MotionEvent.ACTION_UP)
+            assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL,
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP), delivered)
+            assertEquals(0, rootReleases)
+        }
+    }
+
+    @Test
     fun secondFingerCancelsAFolderDragWithoutBlockingTheNextDrag() {
         ActivityScenario.launch(HomeActivity::class.java).use { home ->
             assertTrue(until {
@@ -648,7 +923,7 @@ class ShortcutActionsTest {
                 val y = origin.exactCenterY()
                 val target = x + origin.width()
                 val movedTo = mutableListOf<Int>()
-                workspace.onFolderDragReleased = { _, cell -> if (cell != null) movedTo += cell }
+                workspace.onFolderDragReleased = { _, cell, _, _, _ -> if (cell != null) movedTo += cell }
 
                 fun drag(interrupt: Boolean) {
                     val down = SystemClock.uptimeMillis()
@@ -696,6 +971,14 @@ class ShortcutActionsTest {
                 assertEquals(listOf(1), movedTo)
             }
         }
+    }
+
+    private fun AccessibilityNodeInfo.findVisible(predicate: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
+        if (isVisibleToUser && predicate(this)) return this
+        for (index in 0 until childCount) {
+            getChild(index)?.findVisible(predicate)?.let { return it }
+        }
+        return null
     }
 
     private fun AccessibilityNodeInfo.hasVisibleText(expected: String): Boolean =

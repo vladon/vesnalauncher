@@ -1,12 +1,21 @@
 package dev.vladon.vesna.launcher.settings
 
-/** Home page transition effects (#180). Instant keeps today's behaviour. */
 enum class PageTransition(val preferenceValue: String) {
-    INSTANT("instant"),
-    SLIDE("slide");
+    NONE("none"),
+    SIMPLE("simple"),
+    CUBE("cube"),
+    CARD_STACK("card_stack"),
+    TABLET("tablet"),
+    REVOLVING_DOOR("revolving_door"),
+    FLIP("flip"),
+    FLIP_VERTICAL("flip_vertical"),
+    IN_AND_OUT("in_and_out");
 
     companion object {
-        fun fromPreference(value: String?): PageTransition =
-            entries.firstOrNull { it.preferenceValue == value } ?: INSTANT
+        fun fromPreference(value: String?): PageTransition = when (value) {
+            "instant" -> NONE
+            "slide" -> SIMPLE
+            else -> entries.firstOrNull { it.preferenceValue == value } ?: SIMPLE
+        }
     }
 }

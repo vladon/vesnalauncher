@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_dock_background">Dock background</string>
+    <string name="settings_dock_background_detail">Show a dock background and customize its color, padding, navigation bar, and corners.</string>
+    <string name="settings_dock_background_options">Dock background options</string>
+    <string name="settings_dock_background_color">Dock background color</string>
+    <string name="settings_dock_background_color_detail">Choose a separate color for the dock background or use the theme default.</string>
+    <string name="settings_dock_background_navigation">Draw behind navigation bar</string>
+    <string name="settings_dock_background_navigation_detail">Dock navigation bar: extend the background behind the navigation bar.</string>
+    <string name="settings_dock_background_padding">Padding</string>
+    <string name="settings_dock_background_padding_detail">Dock padding: inset the background from the sides.</string>
+    <string name="settings_dock_corner_top_left">Dock top left corner</string>
+    <string name="settings_dock_corner_top_right">Dock top right corner</string>
+    <string name="settings_dock_corner_bottom_left">Dock bottom left corner</string>
+    <string name="settings_dock_corner_bottom_right">Dock bottom right corner</string>
+    <string name="settings_dock_corner_detail">Dock corner radius: adjust the dock background corners and choose Round, Crop, or Squircle.</string>
+    <string name="settings_dock_corner_type">%1$s corner type</string>
+    <string name="settings_dock_corner_increase">Increase %1$s corner radius</string>
+    <string name="settings_dock_corner_decrease">Decrease %1$s corner radius</string>
+</resources>

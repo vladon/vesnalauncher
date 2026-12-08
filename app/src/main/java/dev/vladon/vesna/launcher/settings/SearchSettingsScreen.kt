@@ -1,0 +1,377 @@
+package dev.vladon.vesna.launcher.settings
+
+import androidx.activity.compose.BackHandler
+import androidx.annotation.StringRes
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.vladon.vesna.launcher.R
+import dev.vladon.vesna.launcher.ui.vesnaFocusRing
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+internal fun SearchSettingsScreen(onBack: () -> Unit, searchTarget: Int? = null) {
+    var showingProviders by rememberSaveable { mutableStateOf(false) }
+    if (showingProviders) {
+        SearchProvidersScreen(onBack = { showingProviders = false })
+        return
+    }
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val preferences = remember(context) { LauncherSearchPreferences(context) }
+    val drawerPreferences = remember(context) { DrawerPreferences(context) }
+    var mode by remember(preferences) { mutableStateOf(preferences.mode) }
+    var limitApps by remember(preferences) { mutableStateOf(preferences.limitAppsToOneRow) }
+    var folders by remember(preferences) { mutableStateOf(preferences.foldersEnabled) }
+    var microresults by remember(preferences) { mutableStateOf(preferences.microresultsEnabled) }
+    var shortcuts by remember(preferences) { mutableStateOf(preferences.shortcutsEnabled) }
+    var privateKeyboard by remember(preferences) { mutableStateOf(preferences.privateKeyboard) }
+    var externalActions by remember(drawerPreferences) { mutableStateOf(drawerPreferences.externalSearchActions) }
+    var hiddenApps by remember(drawerPreferences) { mutableStateOf(drawerPreferences.hiddenApps) }
+    DisposableEffect(lifecycleOwner, preferences, drawerPreferences) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                mode = preferences.mode
+                limitApps = preferences.limitAppsToOneRow
+                folders = preferences.foldersEnabled
+                microresults = preferences.microresultsEnabled
+                shortcuts = preferences.shortcutsEnabled
+                privateKeyboard = preferences.privateKeyboard
+                externalActions = drawerPreferences.externalSearchActions
+                hiddenApps = drawerPreferences.hiddenApps
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val wallpaperActive = rememberFolderWallpaperPreview()
+    var rootPosition by remember { mutableStateOf(Offset.Zero) }
+    var previewBounds by remember { mutableStateOf<Rect?>(null) }
+    val chrome = MaterialTheme.colorScheme.surface.copy(alpha = 1f)
+    val appBarColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 1f)
+    val density = LocalDensity.current
+    val topInset = WindowInsets.safeDrawing.getTop(density).toFloat()
+    val keyboard = LocalSoftwareKeyboardController.current
+    val back = { keyboard?.hide(); onBack() }
+    BackHandler(enabled = !WindowInsets.isImeVisible, onBack = back)
+    Box(Modifier.fillMaxSize().onGloballyPositioned { rootPosition = it.positionInRoot() }.drawBehind {
+        val opening = wallpaperPreviewOpening(previewBounds, rootPosition, wallpaperActive)
+        drawWallpaperPreviewMask(chrome, opening)
+        drawRect(appBarColor, size = Size(size.width, topInset))
+    }) {
+        Scaffold(
+            modifier = Modifier.fillMaxSize().safeDrawingPadding().imePadding(),
+            containerColor = Color.Transparent,
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Text(
+                            stringResource(R.string.settings_tab_search),
+                            modifier = Modifier.semantics { heading() },
+                            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    navigationIcon = {
+                        val backLabel = stringResource(R.string.settings_back_to_root)
+                        Box(Modifier.width(60.dp), contentAlignment = Alignment.Center) {
+                            IconButton(onClick = back, modifier = Modifier.size(48.dp).vesnaFocusRing().clearAndSetSemantics { contentDescription = backLabel; role = Role.Button; onClick { back(); true } }) {
+                                Icon(painterResource(R.drawable.ic_settings_back), null)
+                            }
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = appBarColor),
+                    expandedHeight = maxOf(64.dp, with(density) { MaterialTheme.typography.headlineSmall.lineHeight.toDp() + 16.dp }),
+                )
+            },
+        ) { insets ->
+            BoxWithConstraints(Modifier.fillMaxSize().padding(insets)) {
+                val previewHeight = minOf(340.dp, maxHeight * .45f)
+                Column(Modifier.widthIn(max = 560.dp).fillMaxSize().align(Alignment.TopCenter)) {
+                    SearchSettingsPreview(mode = mode, modeLabel = stringResource(mode.label), limitApps = limitApps, folders = folders, microresults = microresults, shortcuts = shortcuts, privateKeyboard = privateKeyboard, externalActions = externalActions, hiddenApps = hiddenApps, height = previewHeight, wallpaperActive = wallpaperActive, modifier = Modifier.onGloballyPositioned { previewBounds = it.boundsInRoot() })
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
+                        Text(
+                            stringResource(R.string.settings_section_layout),
+                            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 28.dp, bottom = 4.dp).semantics { heading() },
+                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Default),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        SearchSettingsTarget(searchTarget == R.string.search_settings_mode, R.string.search_settings_mode) {
+                            SearchModeSetting(mode) { value ->
+                                preferences.mode = value
+                                mode = value
+                            }
+                        }
+                        SearchSettingsDivider()
+                        SearchSettingsTarget(searchTarget == R.string.search_settings_limit_apps, R.string.search_settings_limit_apps) {
+                            SearchToggle(R.string.search_settings_limit_apps, R.string.search_settings_limit_apps_detail, limitApps) { value ->
+                                preferences.limitAppsToOneRow = value
+                                limitApps = value
+                            }
+                        }
+                        SearchSettingsTarget(searchTarget == R.string.search_settings_microresults, R.string.search_settings_microresults) {
+                            SearchToggle(R.string.search_settings_microresults, R.string.search_settings_microresults_detail, microresults) { value ->
+                                preferences.microresultsEnabled = value
+                                microresults = value
+                            }
+                        }
+                        SearchSettingsTarget(searchTarget == R.string.search_settings_folders, R.string.search_settings_folders) {
+                            SearchToggle(R.string.search_settings_folders, R.string.search_settings_folders_detail, folders) { value ->
+                                preferences.foldersEnabled = value
+                                folders = value
+                            }
+                        }
+                        SearchSettingsTarget(searchTarget == R.string.search_settings_shortcuts, R.string.search_settings_shortcuts) {
+                            SearchToggle(R.string.search_settings_shortcuts, R.string.search_settings_shortcuts_detail, shortcuts, asSwitch = true) { value ->
+                                preferences.shortcutsEnabled = value
+                                shortcuts = value
+                            }
+                        }
+                        SearchSettingsTarget(searchTarget == R.string.search_provider_settings, R.string.search_provider_settings) {
+                            ListItem(
+                                headlineContent = { Text(stringResource(R.string.search_provider_settings), style = searchPreferenceStyle()) },
+                                supportingContent = { Text(stringResource(R.string.search_provider_settings_detail)) },
+                                trailingContent = { Icon(painterResource(R.drawable.ic_settings_forward), contentDescription = null) },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).vesnaFocusRing()
+                                    .clickable(role = Role.Button) { showingProviders = true },
+                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                            )
+                        }
+                        SearchSettingsDivider()
+                        SearchSettingsTarget(searchTarget == R.string.search_settings_private_keyboard, R.string.search_settings_private_keyboard) {
+                            SearchToggle(R.string.search_settings_private_keyboard, R.string.search_settings_private_keyboard_detail, privateKeyboard) { value ->
+                                preferences.privateKeyboard = value
+                                privateKeyboard = value
+                            }
+                        }
+                        Spacer(Modifier.height(24.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@get:StringRes
+private val LauncherSearchMode.label: Int
+    get() = when (this) {
+        LauncherSearchMode.IMMERSIVE -> R.string.search_settings_mode_immersive
+        LauncherSearchMode.WINDOW -> R.string.search_settings_mode_window
+    }
+
+@Composable
+private fun SearchModeSetting(mode: LauncherSearchMode, onChange: (LauncherSearchMode) -> Unit) {
+    val title = stringResource(R.string.search_settings_mode)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (maxWidth < 340.dp || LocalDensity.current.fontScale >= 1.4f) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                Text(title, Modifier.clearAndSetSemantics { }, style = searchPreferenceStyle())
+                SearchModeDropdown(title, mode, onChange)
+            }
+        } else {
+            ListItem(
+                headlineContent = { Text(title, Modifier.clearAndSetSemantics { }, style = searchPreferenceStyle()) },
+                trailingContent = { SearchModeDropdown(title, mode, onChange) },
+                modifier = Modifier.heightIn(min = 64.dp),
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SearchModeDropdown(title: String, mode: LauncherSearchMode, onChange: (LauncherSearchMode) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    val current = stringResource(mode.label)
+    Box {
+        OutlinedButton(
+            onClick = { expanded = true },
+            modifier = Modifier.heightIn(min = 48.dp).vesnaFocusRing(radius = 16.dp).clearAndSetSemantics { contentDescription = title; stateDescription = current; role = Role.Button; onClick { expanded = true; true } },
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(2.dp, MaterialTheme.colorScheme.primary),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        ) {
+            Text(current, style = searchPreferenceStyle(), color = MaterialTheme.colorScheme.onSurface)
+            Spacer(Modifier.width(8.dp))
+            val triangleColor = MaterialTheme.colorScheme.onSurface
+            Canvas(Modifier.size(16.dp)) {
+                val triangle = Path().apply {
+                    moveTo(size.width * .2f, size.height * .35f)
+                    lineTo(size.width * .8f, size.height * .35f)
+                    lineTo(size.width * .5f, size.height * .65f)
+                    close()
+                }
+                drawPath(triangle, triangleColor)
+            }
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            LauncherSearchMode.entries.forEach { option ->
+                val optionLabel = stringResource(option.label)
+                DropdownMenuItem(
+                    text = { Text(optionLabel) },
+                    onClick = { expanded = false; onChange(option) },
+                    modifier = Modifier.heightIn(min = 49.dp).clearAndSetSemantics {
+                        contentDescription = optionLabel
+                        role = Role.RadioButton
+                        // Compose suppresses clicks on selected radios, but this choice must also dismiss the menu.
+                        toggleableState = if (option == mode) ToggleableState.On else ToggleableState.Off
+                        onClick { expanded = false; onChange(option); true }
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun searchPreferenceStyle() = homePreferenceStyle().copy(fontFamily = FontFamily.Default, letterSpacing = 0.sp)
+
+@Composable
+private fun SearchToggle(@StringRes title: Int, @StringRes summary: Int, checked: Boolean, asSwitch: Boolean = false, onChange: (Boolean) -> Unit) {
+    val label = stringResource(title)
+    val detail = stringResource(summary)
+    val rowModifier = if (asSwitch) {
+        Modifier.vesnaFocusRing(radius = 16.dp).clip(RoundedCornerShape(16.dp))
+    } else {
+        Modifier.vesnaFocusRing()
+    }
+    ListItem(
+        headlineContent = { Text(label, style = searchPreferenceStyle()) },
+        supportingContent = { Text(detail, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Default, lineHeight = 16.sp, letterSpacing = 0.sp)) },
+        trailingContent = {
+            if (asSwitch) {
+                Switch(checked = checked, onCheckedChange = null, colors = SwitchDefaults.colors(checkedThumbColor = MaterialTheme.colorScheme.primaryContainer, checkedTrackColor = MaterialTheme.colorScheme.primary))
+            } else {
+                Checkbox(checked = checked, onCheckedChange = null)
+            }
+        },
+        modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp).then(rowModifier)
+            .toggleable(value = checked, role = if (asSwitch) Role.Switch else Role.Checkbox, onValueChange = onChange)
+            .clearAndSetSemantics { contentDescription = "$label. $detail" },
+        colors = ListItemDefaults.colors(containerColor = if (asSwitch) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent),
+    )
+}
+
+@Composable
+private fun SearchSettingsDivider() {
+    Box(Modifier.fillMaxWidth().padding(vertical = 20.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.width(128.dp).height(4.dp).background(MaterialTheme.colorScheme.outlineVariant, CircleShape))
+    }
+}
+
+@Composable
+private fun SearchSettingsTarget(highlighted: Boolean, target: Int, content: @Composable () -> Unit) {
+    if (!highlighted) {
+        content()
+        return
+    }
+    val requester = remember(target) { BringIntoViewRequester() }
+    var placed by remember(target) { mutableStateOf(false) }
+    var revealed by rememberSaveable(target) { mutableStateOf(false) }
+    LaunchedEffect(placed, target) {
+        if (placed && !revealed) {
+            requester.bringIntoView()
+            revealed = true
+        }
+    }
+    Surface(
+        modifier = Modifier.fillMaxWidth().bringIntoViewRequester(requester).onPlaced { placed = true },
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.tertiaryContainer,
+        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+    ) {
+        Column {
+            Text(stringResource(R.string.settings_search_match), Modifier.padding(start = 16.dp, top = 8.dp), style = MaterialTheme.typography.labelMedium)
+            content()
+        }
+    }
+}

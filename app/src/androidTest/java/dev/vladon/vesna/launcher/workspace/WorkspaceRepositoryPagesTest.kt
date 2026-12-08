@@ -6,7 +6,6 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.vladon.vesna.launcher.apps.AppKey
 import dev.vladon.vesna.launcher.apps.LauncherApp
-import dev.vladon.vesna.launcher.data.WorkspaceIconCache
 import dev.vladon.vesna.launcher.data.FolderEntity
 import dev.vladon.vesna.launcher.data.LauncherDatabase
 import dev.vladon.vesna.launcher.data.WidgetEntity
@@ -16,16 +15,24 @@ import dev.vladon.vesna.launcher.platform.AppDiscovery
 import dev.vladon.vesna.launcher.platform.AppLauncher
 import dev.vladon.vesna.launcher.platform.PackageEvent
 import dev.vladon.vesna.launcher.settings.WorkspacePreferences
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -35,6 +42,203 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class WorkspaceRepositoryPagesTest {
+    @Test(timeout = 15_000)
+    fun queuedPageCreationReportsCapRejectionWithoutChangingSelection(): Unit = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, LauncherDatabase::class.java)
+            .addCallback(LauncherDatabase.DEFAULT_PAGE_SEED_CALLBACK).build()
+        val prefsName = "qa_queued_page_creation_${UUID.randomUUID()}"
+        val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        try {
+            db.workspaceStateDao().set(dev.vladon.vesna.launcher.data.WorkspaceStateEntity(seeded = true, initialized = true))
+            val repository = WorkspaceRepository(
+                db.workspaceItemDao(), db, db.folderDao(),
+                context.getSharedPreferences(prefsName, Context.MODE_PRIVATE),
+            )
+            val controller = LauncherController(
+                scope, CountingDiscovery(emptyList()), AppLauncher(context), repository,
+                testWorkspaceIconCache(context), db.widgetDao(), MutableSharedFlow<PackageEvent>(),
+            )
+            val initial = withTimeout(5_000) { controller.state.first { it.pageIds.isNotEmpty() } }
+            val selected = initial.activePageId
+            scope.launch {
+                entered.countDown()
+                release.await()
+            }
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            val result = CompletableDeferred<Long?>()
+            controller.createWorkspacePage { result.complete(it) }
+            val pages = db.workspacePageDao()
+            val existing = pages.getAll()
+            var rank = existing.maxOf { it.rank } + 1
+            repeat(MAX_WORKSPACE_PAGES - existing.size) {
+                pages.insert(WorkspacePageEntity(rank = rank++))
+            }
+            assertFalse(result.isCompleted)
+            release.countDown()
+            assertNull(withTimeout(5_000) { result.await() })
+            assertEquals(MAX_WORKSPACE_PAGES, pages.getAll().size)
+            assertEquals(selected, repository.savedActivePageId())
+        } finally {
+            release.countDown()
+            scope.cancel()
+            dispatcher.close()
+            db.close()
+            context.deleteSharedPreferences(prefsName)
+        }
+    }
+
+    @Test(timeout = 15_000)
+    fun refreshCatalogueDoesNotBlockLaterPackageRefreshes(): Unit = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, LauncherDatabase::class.java)
+            .addCallback(LauncherDatabase.DEFAULT_PAGE_SEED_CALLBACK).build()
+        val prefsName = "qa_refresh_catalogue"
+        context.deleteSharedPreferences(prefsName)
+        val scope = CoroutineScope(Job() + Dispatchers.Unconfined)
+        try {
+            val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+            db.workspaceStateDao().set(dev.vladon.vesna.launcher.data.WorkspaceStateEntity(seeded = true, initialized = true))
+            val initial = listOf(LauncherApp(AppKey("qa.initial", "Main"), "Initial"))
+            val resumed = listOf(LauncherApp(AppKey("qa.resumed", "Main"), "Resumed"))
+            val changed = listOf(LauncherApp(AppKey("qa.changed", "Main"), "Changed"))
+            val calls = Channel<List<LauncherApp>>(Channel.UNLIMITED)
+            val discovery = object : AppDiscovery {
+                @Volatile var apps = initial
+
+                override fun discover(decodeIconsFor: Set<AppKey>?): List<LauncherApp> {
+                    val captured = apps
+                    calls.trySend(captured)
+                    return captured
+                }
+
+                override fun isPackageConfirmedInstalled(packageName: String, userSerial: Long) = true
+            }
+            val events = MutableSharedFlow<PackageEvent>()
+            val repository = WorkspaceRepository(db.workspaceItemDao(), db, db.folderDao(), prefs)
+            val controller = LauncherController(
+                scope, discovery, AppLauncher(context), repository, testWorkspaceIconCache(context), db.widgetDao(), events,
+            )
+            assertEquals(initial, calls.receive())
+            assertEquals(initial, calls.receive())
+            discovery.apps = resumed
+            controller.refreshCatalogue()
+            controller.state.first { it.apps == resumed }
+
+            discovery.apps = changed
+            events.subscriptionCount.first { it > 0 }
+            events.emit(PackageEvent.CatalogueChanged)
+            controller.state.first { it.apps == changed }
+        } finally {
+            scope.cancel()
+            db.close()
+            context.deleteSharedPreferences(prefsName)
+        }
+    }
+
+    @Test(timeout = 15_000)
+    fun controllerRepairsMissingAndStaleMainPageSelections() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, LauncherDatabase::class.java)
+            .addCallback(LauncherDatabase.DEFAULT_PAGE_SEED_CALLBACK).build()
+        val prefsName = "qa_controller_main_page_repair"
+        context.deleteSharedPreferences(prefsName)
+        val scope = CoroutineScope(Job() + Dispatchers.Unconfined)
+        try {
+            val pages = db.workspacePageDao()
+            db.openHelper.writableDatabase.execSQL("DELETE FROM workspace_pages")
+            val first = pages.insert(WorkspacePageEntity(rank = 0))
+            val second = pages.insert(WorkspacePageEntity(rank = 1))
+            val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+            db.workspaceStateDao().set(dev.vladon.vesna.launcher.data.WorkspaceStateEntity(seeded = true, initialized = true, activePageId = second, mainPageId = DEFAULT_WORKSPACE_PAGE_ID))
+            val repository = WorkspaceRepository(db.workspaceItemDao(), db, db.folderDao(), prefs)
+            val controller = LauncherController(
+                scope, CountingDiscovery(emptyList()), AppLauncher(context), repository,
+                testWorkspaceIconCache(context), db.widgetDao(), MutableSharedFlow<PackageEvent>(),
+            )
+            controller.state.first { it.pageIds == listOf(first, second) && it.activePageId == second }
+            assertEquals(first, db.workspaceStateDao().get()?.mainPageId)
+            assertEquals(second, db.workspaceStateDao().get()?.activePageId)
+            controller.selectWorkspacePage(first)
+            val firstState = controller.state.first { it.activePageId == first }
+            assertFalse(firstState.canRemoveActivePage)
+
+            db.workspaceStateDao().set(requireNotNull(db.workspaceStateDao().get()).copy(mainPageId = DEFAULT_WORKSPACE_PAGE_ID))
+            controller.selectWorkspacePage(second)
+            controller.state.first { it.activePageId == second }
+            controller.selectMainPage()
+            controller.state.first { it.activePageId == first }
+            assertEquals(first, db.workspaceStateDao().get()?.mainPageId)
+            assertEquals(first, db.workspaceStateDao().get()?.activePageId)
+
+            db.workspaceStateDao().set(requireNotNull(db.workspaceStateDao().get()).copy(mainPageId = second))
+            controller.selectMainPage()
+            controller.state.first { it.activePageId == second }
+            assertTrue(repository.autoRemoveIfEmptied(second))
+            val remaining = controller.state.first { it.pageIds == listOf(first) && it.activePageId == first }
+            assertEquals(first, db.workspaceStateDao().get()?.mainPageId)
+            assertEquals(first, db.workspaceStateDao().get()?.activePageId)
+            assertFalse(remaining.canRemoveActivePage)
+            assertFalse(repository.removeEmptyPage(first))
+        } finally {
+            scope.cancel()
+            db.close()
+            context.deleteSharedPreferences(prefsName)
+        }
+    }
+
+    @Test
+    fun repositoryRepairsSelectionsWithoutLayoutCollection() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, LauncherDatabase::class.java)
+            .addCallback(LauncherDatabase.DEFAULT_PAGE_SEED_CALLBACK).build()
+        val prefsName = "qa_repository_main_page_repair_without_collection"
+        context.deleteSharedPreferences(prefsName)
+        try {
+            val pages = db.workspacePageDao()
+            db.openHelper.writableDatabase.execSQL("DELETE FROM workspace_pages")
+            val first = pages.insert(WorkspacePageEntity(rank = 0))
+            val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+            suspend fun staleSelections() {
+                db.workspaceStateDao().set(dev.vladon.vesna.launcher.data.WorkspaceStateEntity(
+                    activePageId = DEFAULT_WORKSPACE_PAGE_ID,
+                    mainPageId = DEFAULT_WORKSPACE_PAGE_ID,
+                ))
+            }
+            staleSelections()
+            val repository = WorkspaceRepository(db.workspaceItemDao(), db, db.folderDao(), prefs)
+            assertEquals(first, repository.selectMainPage())
+            assertEquals(first, db.workspaceStateDao().get()?.mainPageId)
+            assertEquals(first, db.workspaceStateDao().get()?.activePageId)
+
+            staleSelections()
+            WorkspacePreferences(prefs).pinNewApps = true
+            val app = LauncherApp(AppKey("qa.newly.installed", "Main"), "New app", null)
+            repository.pinNewlyInstalledApp(app)
+            val row = db.workspaceItemDao().getAll().single { it.packageName == app.packageName }
+            assertEquals(first, row.pageId)
+            assertEquals(first, db.workspaceStateDao().get()?.mainPageId)
+            assertEquals(first, db.workspaceStateDao().get()?.activePageId)
+
+            db.workspaceItemDao().deleteById(row.id)
+            val apps = List(6) { n -> LauncherApp(AppKey("qa.seed$n", "Main"), "Seed $n", null) }
+            assertTrue(repository.seedOrAdopt(apps))
+            val items = db.workspaceItemDao().getAll().map { it.toDomain() }
+            val workspaceItems = items.filter { it.container == Container.WORKSPACE }
+            val dockItems = items.filter { it.container == Container.DOCK }
+            assertEquals(1, workspaceItems.size)
+            assertTrue(workspaceItems.all { it.pageId == first })
+            assertEquals(5, dockItems.size)
+            assertTrue(dockItems.all { it.pageId == null })
+        } finally {
+            db.close()
+            context.deleteSharedPreferences(prefsName)
+        }
+    }
+
     @Test
     fun reorderingShiftsPagesAndKeepsSelectionAndSavedContentsOnTheirOriginalIds() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -76,10 +280,15 @@ class WorkspaceRepositoryPagesTest {
             assertEquals(before, repository.savedLayout.first().items.sortedBy { it.id })
             val apps = listOf(app, other).associateBy { it.key }
             assertEquals(
-                mapOf(0 to CellContent.App(app), 1 to CellContent.App(other)),
-                WorkspaceResolver.workspaceLayout(before, apps, emptyList(), first).cells,
+                mapOf(0 to app, 1 to other),
+                WorkspaceResolver.workspaceLayout(before, apps, emptyList(), first).cells
+                    .mapValues { (_, content) -> (content as CellContent.App).app },
             )
-            assertEquals(mapOf(1 to CellContent.App(app)), WorkspaceResolver.workspaceLayout(before, apps, emptyList(), second).cells)
+            assertEquals(
+                mapOf(1 to app),
+                WorkspaceResolver.workspaceLayout(before, apps, emptyList(), second).cells
+                    .mapValues { (_, content) -> (content as CellContent.App).app },
+            )
             repository.removeFromWorkspace(app, cell = 1, pageId = second)
             assertEquals(before.filterNot { it.pageId == second }, repository.savedLayout.first().items.sortedBy { it.id })
             assertTrue(repository.reorderPage(second, destinationIndex = 1, displayedOrder = reordered))
@@ -156,8 +365,9 @@ class WorkspaceRepositoryPagesTest {
             val items = dao.getAll().map { it.toDomain() }
             val apps = listOf(target, dock, other).associateBy { it.key }
             assertEquals(
-                mapOf(0 to CellContent.App(dock), 3 to CellContent.App(target)),
-                WorkspaceResolver.workspaceLayout(items, apps, emptyList(), second).cells,
+                mapOf(0 to dock, 3 to target),
+                WorkspaceResolver.workspaceLayout(items, apps, emptyList(), second).cells
+                    .mapValues { (_, content) -> (content as CellContent.App).app },
             )
             assertEquals(DockMoveResult.MOVED, repository.moveWorkspaceToDock(dock, fromCell = 0, slot = 0, pageId = second))
             assertNull(dao.getAll().single { it.packageName == dock.packageName }.pageId)
@@ -360,15 +570,54 @@ class WorkspaceRepositoryPagesTest {
             assertEquals(listOf(0, 1), db.workspacePageDao().getAll().map { it.rank })
             val workspaceItems = db.workspaceItemDao().getAll().map { it.toDomain() }
                 .filter { it.container == Container.WORKSPACE }
-            assertEquals(listOf(DEFAULT_WORKSPACE_PAGE_ID, DEFAULT_WORKSPACE_PAGE_ID), workspaceItems.map { it.pageId })
-            assertEquals(listOf(0, 1), workspaceItems.map { it.cellIndex }.sorted())
-            assertEquals(setOf(apps[4].key, apps[5].key), workspaceItems.map { it.key }.toSet())
+            assertEquals(listOf(DEFAULT_WORKSPACE_PAGE_ID), workspaceItems.map { it.pageId })
+            assertEquals(listOf(0), workspaceItems.map { it.cellIndex }.sorted())
+            assertEquals(setOf(apps[5].key), workspaceItems.map { it.key }.toSet())
             assertTrue(db.workspaceItemDao().getAll().map { it.toDomain() }
                 .filter { it.container == Container.DOCK }.all { it.pageId == null })
             // Creating a page before seeding did not touch the selection preference.
             assertEquals(DEFAULT_WORKSPACE_PAGE_ID, repository.savedActivePageId())
         } finally {
             db.close()
+        }
+    }
+
+    @Test
+    fun seedHonorsSavedDockWidthAndFreshDefaults() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        for (width in listOf(4, 5)) {
+            val prefsName = "qa_seed_dock_width_${width}_${UUID.randomUUID()}"
+            val db = Room.inMemoryDatabaseBuilder(context, LauncherDatabase::class.java)
+                .addCallback(LauncherDatabase.DEFAULT_PAGE_SEED_CALLBACK).build()
+            try {
+                val repository = WorkspaceRepository(
+                    db.workspaceItemDao(), db, db.folderDao(),
+                    context.getSharedPreferences(prefsName, Context.MODE_PRIVATE),
+                )
+                if (width == 4) repository.setDockGeometry(capacity = 4, pageCount = 2)
+                val firstPage = db.workspacePageDao().getAll().first().id
+                val apps = List(6) { n -> LauncherApp(AppKey("qa.width$width.app$n", "Main"), "App $n", null) }
+
+                assertTrue(repository.seedOrAdopt(apps))
+                val rows = db.workspaceItemDao().getAll()
+                val items = rows.map { it.toDomain() }
+                val dock = items.filter { it.container == Container.DOCK }.sortedBy { it.cellIndex }
+                val workspace = items.filter { it.container == Container.WORKSPACE }.sortedBy { it.cellIndex }
+                assertEquals((0 until width).toList(), dock.map { it.cellIndex })
+                assertEquals(apps.take(width).map { it.key }, dock.map { it.key })
+                assertEquals(apps.drop(width).map { it.key }, workspace.map { it.key })
+                assertTrue(workspace.all { it.pageId == firstPage })
+                assertEquals(6, items.size)
+                assertEquals(apps.map { it.key }.toSet(), items.map { it.key }.toSet())
+                assertTrue(dock.all { DockPages.pageOf(it.cellIndex) == 0 })
+                assertTrue(repository.isSeeded())
+                assertEquals(true, db.workspaceStateDao().get()?.initialized)
+                assertFalse(repository.seedOrAdopt(apps))
+                assertEquals(rows.toSet(), db.workspaceItemDao().getAll().toSet())
+            } finally {
+                db.close()
+                context.deleteSharedPreferences(prefsName)
+            }
         }
     }
 
@@ -419,7 +668,7 @@ class WorkspaceRepositoryPagesTest {
                 discovery,
                 AppLauncher(context),
                 repository,
-                WorkspaceIconCache(context),
+                testWorkspaceIconCache(context),
                 db.widgetDao(),
                 MutableSharedFlow<PackageEvent>(),
             )
@@ -427,13 +676,15 @@ class WorkspaceRepositoryPagesTest {
             val seeded = controller.state.first { it.pageIds.isNotEmpty() && it.workspaceCells.isNotEmpty() }
             assertEquals(listOf(DEFAULT_WORKSPACE_PAGE_ID), seeded.pageIds)
             assertEquals(DEFAULT_WORKSPACE_PAGE_ID, seeded.activePageId)
-            assertEquals(CellContent.App(apps[4]), seeded.workspaceCells.getValue(0))
-            assertEquals(CellContent.App(apps[5]), seeded.workspaceCells.getValue(1))
+            assertEquals(apps[4], (seeded.workspaceCells.getValue(0) as CellContent.App).app)
+            assertEquals(apps[5], (seeded.workspaceCells.getValue(1) as CellContent.App).app)
 
             // Create appends after the default page and selects it in one snapshot.
-            controller.createWorkspacePage()
+            val outcome = CompletableDeferred<Long?>()
+            controller.createWorkspacePage { outcome.complete(it) }
             val second = controller.state.first { it.pageIds.size == 2 && it.activePageId == it.pageIds.last() }
             val secondPageId = second.pageIds.last()
+            assertEquals(secondPageId, withTimeout(5_000) { outcome.await() })
             assertTrue(second.workspaceCells.isEmpty())
             assertTrue(second.canRemoveActivePage)
 
@@ -441,7 +692,7 @@ class WorkspaceRepositoryPagesTest {
             controller.insertWorkspaceAt(apps[5], cell = 0, pageId = secondPageId)
             val placed = controller.state.first { it.workspaceCells.isNotEmpty() }
             assertEquals(secondPageId, placed.activePageId)
-            assertEquals(mapOf(0 to CellContent.App(apps[5])), placed.workspaceCells)
+            assertEquals(mapOf(0 to apps[5]), placed.workspaceCells.mapValues { (_, content) -> (content as CellContent.App).app })
             assertFalse(placed.canRemoveActivePage)
 
             // Selecting another page re-projects that page's own cells.
@@ -451,9 +702,9 @@ class WorkspaceRepositoryPagesTest {
             controller.selectWorkspacePage(DEFAULT_WORKSPACE_PAGE_ID)
             val backOnDefault = controller.state.first {
                 it.activePageId == DEFAULT_WORKSPACE_PAGE_ID &&
-                    it.workspaceCells.getValue(1) == CellContent.App(apps[5])
+                    (it.workspaceCells.getValue(1) as? CellContent.App)?.app == apps[5]
             }
-            assertEquals(CellContent.App(apps[4]), backOnDefault.workspaceCells.getValue(0))
+            assertEquals(apps[4], (backOnDefault.workspaceCells.getValue(0) as CellContent.App).app)
             assertEquals(callsBeforePageSwitch, discovery.calls)
 
             // Removal is scoped to the supplied page and does not discard a hidden pin.
@@ -463,8 +714,8 @@ class WorkspaceRepositoryPagesTest {
             repository.savedLayout.first { saved ->
                 saved.items.none { it.pageId == secondPageId && it.cellIndex == 0 }
             }
-            assertEquals(CellContent.App(apps[5]), controller.state.value.workspaceCells.getValue(1))
-            assertEquals(CellContent.App(apps[4]), controller.state.value.workspaceCells.getValue(0))
+            assertEquals(apps[5], (controller.state.value.workspaceCells.getValue(1) as CellContent.App).app)
+            assertEquals(apps[4], (controller.state.value.workspaceCells.getValue(0) as CellContent.App).app)
 
             // A disabled or undiscovered app still reserves its saved cell.
             controller.selectWorkspacePage(secondPageId)
@@ -516,12 +767,12 @@ class WorkspaceRepositoryPagesTest {
 
             val discovery = CountingDiscovery(listOf(work, personal))
             val events = MutableSharedFlow<PackageEvent>()
-            val controller = LauncherController(scope, discovery, AppLauncher(context), repository, WorkspaceIconCache(context), db.widgetDao(), events)
+            val controller = LauncherController(scope, discovery, AppLauncher(context), repository, testWorkspaceIconCache(context), db.widgetDao(), events)
             events.subscriptionCount.first { it > 0 }
             controller.selectWorkspacePage(second)
             val both = controller.state.first { it.activePageId == second && it.folderContents[folder]?.size == 2 }
             assertEquals(listOf(work, personal), both.apps)
-            assertEquals(CellContent.App(work), both.workspaceCells[0])
+            assertEquals(work, (both.workspaceCells[0] as CellContent.App).app)
             assertEquals(work, both.dock.pins.single().app)
             assertEquals(listOf(FolderPin(personalMemberId, personal), FolderPin(workMemberId, work)), both.folderContents[folder])
 
@@ -537,7 +788,7 @@ class WorkspaceRepositoryPagesTest {
             discovery.apps = listOf(personal, updatedWork)
             events.emit(PackageEvent.CatalogueChanged)
             val restored = controller.state.first { it.apps == discovery.apps }
-            assertEquals(CellContent.App(updatedWork), restored.workspaceCells[0])
+            assertEquals(updatedWork, (restored.workspaceCells[0] as CellContent.App).app)
             assertEquals(updatedWork, restored.dock.pins.single().app)
             assertEquals(
                 listOf(FolderPin(personalMemberId, personal), FolderPin(workMemberId, updatedWork)),
@@ -545,7 +796,7 @@ class WorkspaceRepositoryPagesTest {
             )
             controller.selectWorkspacePage(DEFAULT_WORKSPACE_PAGE_ID)
             val first = controller.state.first { it.activePageId == DEFAULT_WORKSPACE_PAGE_ID }
-            assertEquals(CellContent.App(personal), first.workspaceCells[0])
+            assertEquals(personal, (first.workspaceCells[0] as CellContent.App).app)
             assertEquals(savedItems, db.workspaceItemDao().getAll().sortedBy { it.id })
         } finally {
             scope.cancel()
@@ -574,9 +825,13 @@ class WorkspaceRepositoryPagesTest {
             assertFalse(repository.seedOrAdopt(emptyList()))
             val controller = LauncherController(
                 scope, CountingDiscovery(listOf(first, second)), AppLauncher(context),
-                repository, WorkspaceIconCache(context), db.widgetDao(), MutableSharedFlow<PackageEvent>(),
+                repository, testWorkspaceIconCache(context), db.widgetDao(), MutableSharedFlow<PackageEvent>(),
             )
-            val separate = mapOf(0 to CellContent.App(first), 1 to CellContent.App(second))
+            val inserted = db.workspaceItemDao().getAll()
+            val separate = mapOf(
+                0 to CellContent.App(first, pinId = inserted.single { it.cellIndex == 0 }.id),
+                1 to CellContent.App(second, pinId = inserted.single { it.cellIndex == 1 }.id),
+            )
             controller.state.first { it.workspaceCells == separate }
             val frames = Channel<LauncherUiState>(Channel.UNLIMITED)
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -1079,6 +1334,6 @@ class WorkspaceRepositoryPagesTest {
             return apps
         }
 
-        override fun isPackageInstalled(packageName: String, userSerial: Long) = true
+        override fun isPackageConfirmedInstalled(packageName: String, userSerial: Long) = true
     }
 }

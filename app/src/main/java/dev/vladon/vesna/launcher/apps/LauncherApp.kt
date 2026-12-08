@@ -1,6 +1,8 @@
 package dev.vladon.vesna.launcher.apps
 
+import android.content.Context
 import android.graphics.drawable.Drawable
+import dev.vladon.vesna.launcher.R
 
 /**
  * A launchable application entry shown in the drawer, workspace, and dock.
@@ -23,6 +25,9 @@ data class LauncherApp(
     val icon: Drawable? = null,
     private val badgedLabel: String? = null,
     internal val canonicalLabel: String? = null,
+    internal val isSavedActivity: Boolean = false,
+    internal val legacyReady: Boolean = false,
+    internal val pinIconOverride: String? = null,
 ) {
     val packageName: String get() = key.packageName
 
@@ -50,4 +55,13 @@ data class LauncherApp(
     internal fun withVisibleLabel(visibleLabel: String?): LauncherApp =
         if (visibleLabel == null || visibleLabel == label) this
         else copy(label = visibleLabel, canonicalLabel = canonicalLabel ?: label)
+
+    internal fun inOtherProfile(context: Context): LauncherApp {
+        val original = publisherLabel
+        return copy(
+            label = context.getString(R.string.drawer_other_profile_app_label, original),
+            badgedLabel = null,
+            canonicalLabel = original,
+        )
+    }
 }

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="drawer_nested_self">A folder cannot contain itself</string>
+    <string name="drawer_nested_cycle">This would create a folder cycle</string>
+    <string name="drawer_nested_disabled">This folder is disabled</string>
+    <string name="drawer_nested_conversion_blocked">Remove this folder from its parent folders before converting it to a tab.</string>
+    <string name="drawer_nested_reference_changed">Folder selection changed. Check the list and try again.</string>
+</resources>

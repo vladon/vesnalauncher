@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_dock_background">Фон дока</string>
+    <string name="settings_dock_background_detail">Показывать фон дока и настроить его цвет, отступы, панель навигации и углы.</string>
+    <string name="settings_dock_background_options">Настройки фона дока</string>
+    <string name="settings_dock_background_color">Цвет фона дока</string>
+    <string name="settings_dock_background_color_detail">Выберите отдельный цвет фона дока или используйте цвет темы.</string>
+    <string name="settings_dock_background_navigation">Рисовать за панелью навигации</string>
+    <string name="settings_dock_background_navigation_detail">Панель навигации дока: продлить фон за панель навигации.</string>
+    <string name="settings_dock_background_padding">Отступ</string>
+    <string name="settings_dock_background_padding_detail">Отступы дока: добавить отступы по бокам фона.</string>
+    <string name="settings_dock_corner_top_left">Верхний левый угол дока</string>
+    <string name="settings_dock_corner_top_right">Верхний правый угол дока</string>
+    <string name="settings_dock_corner_bottom_left">Нижний левый угол дока</string>
+    <string name="settings_dock_corner_bottom_right">Нижний правый угол дока</string>
+    <string name="settings_dock_corner_detail">Радиус угла дока: настройте углы фона и выберите скругление, срез или сквиркл.</string>
+    <string name="settings_dock_corner_type">Тип угла: %1$s</string>
+    <string name="settings_dock_corner_increase">Увеличить радиус угла: %1$s</string>
+    <string name="settings_dock_corner_decrease">Уменьшить радиус угла: %1$s</string>
+</resources>

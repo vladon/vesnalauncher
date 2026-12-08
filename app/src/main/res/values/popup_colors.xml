@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="vesna_popup_surface">#FEFBFF</color>
+    <color name="vesna_popup_foreground">#1C1B1F</color>
+    <color name="vesna_popup_action_strip">#E9E7EB</color>
+    <color name="vesna_popup_divider">#B9B7BA</color>
+</resources>

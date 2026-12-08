@@ -30,7 +30,7 @@ class WorkspaceResolverFolderTest {
             item(keyB, cell = 1, folderId = 7L),
         )
         val resolved = WorkspaceResolver.workspaceLayout(items, mapOf(keyA to app(keyA), keyB to app(keyB)), emptyList()).cells
-        assertEquals(mapOf(0 to CellContent.App(app(keyA))), resolved)
+        assertEquals(mapOf(0 to CellContent.App(app(keyA), pinId = 0L)), resolved)
     }
 
     @Test
@@ -88,7 +88,32 @@ class WorkspaceResolverFolderTest {
     }
 
     @Test
+    fun `folder projection keeps swipe bindings on the exact duplicate member`() {
+        val first = item(keyA, 0, folderId = 42, id = 1).copy(swipeTarget = keyB, swipeDownTarget = keyC)
+        val second = item(keyA, 1, folderId = 42, id = 2)
+        val members = requireNotNull(WorkspaceResolver.folderContents(listOf(first, second), mapOf(keyA to app(keyA)))[42])
+        assertEquals(FolderPin(1, app(keyA), keyB, keyC), members[0])
+        assertEquals(FolderPin(2, app(keyA)), members[1])
+    }
+
+    @Test
     fun `folderContents is empty without folders`() {
         assertTrue(WorkspaceResolver.folderContents(emptyList(), emptyMap()).isEmpty())
+    }
+
+    @Test
+    fun `first persisted member is independent of visible members and breaks ties by id`() {
+        val work = keyA.copy(userSerial = 10)
+        val items = listOf(
+            item(keyA, cell = 1, folderId = 7L, id = 20),
+            item(work, cell = 0, folderId = 7L, id = 12),
+            item(keyA, cell = 0, folderId = 7L, id = 19),
+            item(keyB, cell = 0, folderId = 8L, id = 30),
+        )
+        assertEquals(12L, WorkspaceResolver.firstFolderMemberIds(items).getValue(7L))
+        assertEquals(listOf(19L, 20L), WorkspaceResolver.folderContents(items, mapOf(keyA to app(keyA))).getValue(7L).map { it.id })
+        val reordered = items.map { if (it.id == 20L) it.copy(cellIndex = -1) else it }
+        assertEquals(20L, WorkspaceResolver.firstFolderMemberIds(reordered).getValue(7L))
+        assertEquals(30L, WorkspaceResolver.firstFolderMemberIds(items).getValue(8L))
     }
 }

@@ -1,11 +1,24 @@
 package dev.vladon.vesna.launcher.data
 
+import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteException
+import android.util.Xml
 import dev.vladon.vesna.launcher.workspace.DockPages
 import dev.vladon.vesna.launcher.workspace.GridCanvas
+import dev.vladon.vesna.launcher.workspace.GridPlacement
 import dev.vladon.vesna.launcher.workspace.MAX_WORKSPACE_PAGES
+import dev.vladon.vesna.launcher.workspace.reflowWorkspaceGrid
+import java.io.ByteArrayOutputStream
 import java.io.File
-import java.util.zip.ZipInputStream
+import java.io.InputStream
+import java.net.URLDecoder
+import java.nio.file.Files
+import java.util.zip.CRC32
+import java.util.zip.ZipFile
+import kotlin.math.floor
+import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserException
 
 /** One parsed `favorites` row of a Nova backup, carrying the fields the import maps. */
 internal data class NovaFavoriteRow(
@@ -17,39 +30,58 @@ internal data class NovaFavoriteRow(
     val cellY: Float,
     val title: String,
     val intent: String,
+    val profileId: Long? = -1L,
 )
 
 /**
  * Converts a Nova Launcher backup (a `.novabackup` archive with a `nova.db`
  * SQLite database and `nova.xml` preferences) into a Vesna layout snapshot
  * (#284). Imports personal-profile app pins, folders with their members, and
- * the dock order; Nova widgets, deep shortcuts, launcher actions, drawer
- * groups, and work-profile rows are skipped — the snapshot format
+ * the dock order, plus shortcuts with an explicit component and shortcut ID;
+ * Nova widgets, launcher actions, drawer groups, and work-profile rows are skipped — the snapshot format
  * (ADR-BACKUP-1) does not carry them.
  *
- * Nova's grid can exceed Vesna's 5×6 canvas (Nova goes to 7×7); the grid is
- * clamped to Vesna's bounds; coordinates are clamped and items whose cells are
- * occupied are relocated to free cells or trailing pages.
+ * Vesna keeps in-grid coordinates and reflows displaced workspace items into free cells.
  */
 internal object NovaBackupImport {
     const val DESKTOP_CONTAINER = -100
     const val HOTSEAT_CONTAINER = -101
     private const val FOLDER_ITEM_TYPE = 2
-    private const val MAX_FOLDER_MEMBERS = 32
-    private val COMPONENT_EXTRA = Regex("component=([^;]+)")
-    private val COMPONENT_SUFFIX = Regex("#-?\\d+$")
-    private val PROFILE_EXTRA = Regex("(?:l\\.profile|i\\.userid)=(\\d+)")
+    private val COMPONENT_EXTRA = Regex("(?:^|;)component=([^;]+)")
+    private val PROFILE_EXTRA = Regex("(?:^|;)(?:l\\.profile|i\\.userid)=([^;]*)")
+    private val SHORTCUT_EXTRA = Regex("(?:^|;)S\\.shortcut_id=([^;]+)")
     private val GRID_STRING = Regex("(\\d+)x(\\d+)")
+    private val SUBGRID = Regex("\\bsubgrid\\b", RegexOption.IGNORE_CASE)
 
-    /** The `pkg/class` component of a Nova intent URI, or null for non-app rows. */
+    private fun decodedComponent(intent: String): String? {
+        val components = COMPONENT_EXTRA.findAll(intent).iterator()
+        if (!components.hasNext()) return null
+        val raw = components.next().groupValues[1]
+        if (components.hasNext()) return null
+        return decodeComponent(raw)
+    }
+
+    private fun decodeComponent(raw: String): String? = try {
+        URLDecoder.decode(raw.replace("+", "%2B"), "UTF-8")
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+
+    private fun isPersonalSerial(serial: String): Boolean =
+        serial.toLongOrNull().let { it == -1L || it == 0L }
+
+    /** The `pkg/class` component of a Nova intent URI, or null for non-personal or invalid rows. */
     internal fun component(intent: String): Pair<String, String>? {
-        val raw = COMPONENT_EXTRA.find(intent)?.groupValues?.get(1)?.replace(COMPONENT_SUFFIX, "")
-            ?: return null
-        val slash = raw.indexOf('/')
+        val decoded = decodedComponent(intent) ?: return null
+        val suffix = decoded.lastIndexOf('#')
+        if (suffix >= 0 && !isPersonalSerial(decoded.substring(suffix + 1))) return null
+        val value = if (suffix >= 0) decoded.substring(0, suffix) else decoded
+        if ('#' in value) return null
+        val slash = value.indexOf('/')
         if (slash <= 0) return null
-        val pkg = raw.substring(0, slash)
-        val activity = raw.substring(slash + 1)
-        if (activity.isBlank()) return null
+        val pkg = value.substring(0, slash)
+        val activity = value.substring(slash + 1)
+        if (activity.isEmpty()) return null
         val cls = when {
             activity.startsWith(".") -> pkg + activity
             !activity.contains('.') -> "$pkg.$activity"
@@ -59,9 +91,18 @@ internal object NovaBackupImport {
         return pkg to cls
     }
 
-    /** True when the intent URI carries a non-zero work-profile user id. */
-    internal fun isWorkProfileIntent(intent: String): Boolean =
-        PROFILE_EXTRA.findAll(intent).any { match -> match.groupValues[1].any { it != '0' } }
+    /** Work and unknown profile markers must not be mapped to the personal user. */
+    internal fun isWorkProfileIntent(intent: String): Boolean {
+        if (PROFILE_EXTRA.findAll(intent).any { !isPersonalSerial(it.groupValues[1]) }) return true
+        val components = COMPONENT_EXTRA.findAll(intent).iterator()
+        if (!components.hasNext()) return false
+        val raw = components.next().groupValues[1]
+        if (components.hasNext()) return true
+        val decoded = decodeComponent(raw) ?: return true
+        val suffix = decoded.lastIndexOf('#')
+        return suffix >= 0 &&
+            (!isPersonalSerial(decoded.substring(suffix + 1)) || '#' in decoded.substring(0, suffix))
+    }
 
     /**
      * Builds the snapshot from already-read backup data. Pure over its inputs so
@@ -71,7 +112,15 @@ internal object NovaBackupImport {
         prefs: Map<String, String>,
         favorites: List<NovaFavoriteRow>,
         screenRanks: Map<Int, Int>,
-    ): LayoutSnapshotV1 {
+    ): LayoutSnapshot {
+        val dockCapacity = prefs["dock_grid_cols"]?.let {
+            it.toIntOrNull()?.takeIf { value -> value in DockPages.MIN_CAPACITY..DockPages.MAX_CAPACITY }
+                ?: throw LayoutSnapshotException("Invalid Nova dock capacity")
+        } ?: DockPages.DEFAULT_CAPACITY
+        val dockPageCount = prefs["dock_pages_count"]?.let {
+            it.toIntOrNull()?.takeIf { value -> value in 1..DockPages.MAX_PAGES }
+                ?: throw LayoutSnapshotException("Invalid Nova dock page count")
+        } ?: DockPages.DEFAULT_PAGE_COUNT
         val columns = (prefs["desktop_grid_cols"]?.toIntOrNull()
             ?: gridString(prefs, rows = false) ?: 5)
             .coerceIn(GridCanvas.MIN_COLUMNS, GridCanvas.MAX_COLUMNS)
@@ -79,126 +128,117 @@ internal object NovaBackupImport {
             ?: gridString(prefs, rows = true) ?: 5)
             .coerceIn(GridCanvas.MIN_ROWS, GridCanvas.MAX_ROWS)
 
-        val folderRows = favorites.filter {
-            it.container == DESKTOP_CONTAINER && it.itemType == FOLDER_ITEM_TYPE
-        }
-
-        val desktopApps = favorites.asSequence()
-            .filter { it.container == DESKTOP_CONTAINER && it.itemType != FOLDER_ITEM_TYPE }
-            .filter { it.itemType == 0 }
-            .mapNotNull { row -> component(row.intent)?.let { row to it } }
-            .filterNot { (row, _) -> isWorkProfileIntent(row.intent) }
-            .toList()
-
-        // Dense page positions in Nova's screen order (rank table when present, else id order).
-        val pageIds = (folderRows.map { it.screen } + desktopApps.map { it.first.screen })
+        val personalFavorites = favorites.filter { (it.profileId == -1L || it.profileId == 0L) && !isWorkProfileIntent(it.intent) }
+        val desktop = personalFavorites.filter { it.container == DESKTOP_CONTAINER }.sortedBy { it.id }
+        val folderRows = desktop.filter { it.itemType == FOLDER_ITEM_TYPE }
+        val desktopApps = desktop.mapNotNull { row -> personalApp(row)?.let { row to it } }
+        val dockRows = personalFavorites.filter { it.container == HOTSEAT_CONTAINER }
+            .filter { it.itemType == FOLDER_ITEM_TYPE || personalApp(it) != null }
+            .sortedWith(compareBy({ it.screen }, { it.cellX }, { it.id }))
+        val dockFolderRows = dockRows.filter { it.itemType == FOLDER_ITEM_TYPE }
+        val allFolderRows = folderRows + dockFolderRows
+        val pagePositions = (folderRows.asSequence().map { it.screen } + desktopApps.asSequence().map { it.first.screen })
             .distinct()
             .sortedWith(compareBy({ screenRanks[it] ?: Int.MAX_VALUE }, { it }))
-            .ifEmpty { listOf(0) }
-            .toMutableList()
-        val pagePosition = pageIds.withIndex().associate { (index, id) -> id to index }
-        val capacity = columns * rows
-        // page -> occupied cells.
-        val occupied = HashMap<Int, MutableSet<Int>>()
-
-        fun freeCellOnPage(page: Int): Int? {
-            val used = occupied.getOrPut(page) { HashSet() }
-            return (0 until capacity).firstOrNull { it !in used }
-        }
-
-        /** First free cell for an overflowed item: own page, then later pages, then a new page. */
-        fun relocate(page: Int): Pair<Int, Int> {
-            freeCellOnPage(page)?.let { return page to it }
-            for (later in page + 1 until pageIds.size) {
-                freeCellOnPage(later)?.let { return later to it }
+            .take(MAX_WORKSPACE_PAGES)
+            .withIndex()
+            .associate { (index, id) -> id to index }
+        val canvas = GridCanvas(columns, rows)
+        fun placement(row: NovaFavoriteRow, folder: Boolean): GridPlacement {
+            if (!row.cellX.isFinite() || !row.cellY.isFinite()) {
+                throw LayoutSnapshotException("Nova workspace position is not finite")
             }
-            // Every page is full: overflow onto a fresh trailing page (#289 keeps pins renderable).
-            pageIds.add(pageIds.size)
-            return pageIds.lastIndex to 0
+            val cell = canvas.cellForPosition(row.cellX, row.cellY) ?: -1
+            val fractional = cell >= 0 && (row.cellX != floor(row.cellX) || row.cellY != floor(row.cellY))
+            return GridPlacement(
+                row.id.toLong(), folder, pagePositions[row.screen] ?: -1, cell,
+                oldX = row.cellX.takeIf { fractional }, oldY = row.cellY.takeIf { fractional },
+            )
         }
 
-        val folders = ArrayList<FolderSnapshot>()
-        val folderIndices = HashMap<Int, Int>()
-        for (folder in folderRows) {
-            val page = pagePosition.getValue(folder.screen)
-            val wanted = folder.cellY.toInt().coerceIn(0, rows - 1) * columns +
-                folder.cellX.toInt().coerceIn(0, columns - 1)
-            val used = occupied.getOrPut(page) { HashSet() }
-            val (cellPage, cell) = if (wanted !in used) page to wanted else relocate(page)
-            folderIndices[folder.id] = folders.size
-            occupied.getOrPut(cellPage) { HashSet() }.add(cell)
-            folders.add(FolderSnapshot(folder.title, cellPage, cell))
-        }
+        val placements = ArrayList<GridPlacement>(folderRows.size + desktopApps.size)
+        folderRows.forEach { placements.add(placement(it, folder = true)) }
+        desktopApps.forEach { (row, _) -> placements.add(placement(row, folder = false)) }
+        val pageCount = reflowWorkspaceGrid(canvas, canvas, pagePositions.size.coerceAtLeast(1), placements)
+            ?: throw LayoutSnapshotException("Nova workspace exceeds Vesna's page capacity")
+        val byId = placements.associateBy { it.id.toInt() }
+        val folders = folderRows.map { folder ->
+            val position = byId.getValue(folder.id)
+            FolderSnapshot(folder.title, position.page, position.cell, position.exactX, position.exactY)
+        } + dockFolderRows.map { FolderSnapshot(it.title, -1, -1) }
 
+        val membersByFolder = if (allFolderRows.isEmpty()) {
+            emptyMap()
+        } else {
+            val folderIds = allFolderRows.mapTo(HashSet()) { it.id }
+            personalFavorites.asSequence().filter { it.container in folderIds }.groupBy { it.container }
+        }
         val pins = ArrayList<PinSnapshot>()
-        // Members grouped per folder, in Nova's reading order, before the top-level pass.
-        val membersByFolder = HashMap<Int, MutableList<Pair<NovaFavoriteRow, Pair<String, String>>>>()
-        for (row in favorites) {
-            if (row.container !in folderIndices) continue
-            if (row.itemType == FOLDER_ITEM_TYPE || row.itemType != 0) continue
-            val app = component(row.intent) ?: continue
-            if (isWorkProfileIntent(row.intent)) continue
-            membersByFolder.getOrPut(row.container) { ArrayList() }.add(row to app)
-        }
-        for ((folderId, members) in membersByFolder) {
-            members.sortedBy { (row, _) -> row.cellY * 16 + row.cellX }
-                .take(MAX_FOLDER_MEMBERS)
+        allFolderRows.forEachIndexed { folderIndex, folder ->
+            membersByFolder[folder.id].orEmpty()
+                .mapNotNull { row -> personalApp(row)?.let { row to it } }
+                .sortedWith(compareBy({ it.first.cellY }, { it.first.cellX }, { it.first.id }))
                 .forEachIndexed { position, (row, app) ->
-                    pins.add(PinSnapshot(app.first, app.second, 0, position, folderIndices.getValue(folderId), null, null, null))
+                    pins.add(PinSnapshot(app.first, app.second, 0, position, folderIndex, app.third, row.title.takeIf { it.isNotBlank() }, null))
                 }
         }
-        for ((row, app) in desktopApps) {
-            if (row.container != DESKTOP_CONTAINER) continue
-            if (row.itemType == FOLDER_ITEM_TYPE || row.id in folderIndices) continue
-            if (row.itemType != 0) continue
-            val page = pagePosition.getValue(row.screen)
-            val cellX = row.cellX.toInt().coerceIn(0, columns - 1)
-            val cellY = row.cellY.toInt().coerceIn(0, rows - 1)
-            val wanted = cellY * columns + cellX
-            val used = occupied.getOrPut(page) { HashSet() }
-            // In-canvas free cells keep their Nova position; everything else — an
-            // out-of-canvas coordinate, a half-cell rounding collision — re-places
-            // onto the first free cell so every converted pin renders (#289).
-            val (cellPage, cell) = if (wanted !in used) page to wanted else relocate(page)
-            occupied.getOrPut(cellPage) { HashSet() }.add(cell)
-            pins.add(PinSnapshot(app.first, app.second, cellPage, cell, null, null, null, null))
+        desktopApps.forEach { (row, app) ->
+            val position = byId.getValue(row.id)
+            pins.add(PinSnapshot(app.first, app.second, position.page, position.cell, null, app.third, row.title.takeIf { it.isNotBlank() }, null, position.exactX, position.exactY))
         }
 
-        // Pages that received nothing (their rows were widgets or overflow that
-        // landed elsewhere) never reach the layout — no empty trailing pages (#289).
-        val usedPages = (folders.map { it.pagePosition } + pins.mapNotNull { it.folderIndex?.let { _ -> null } ?: it.pagePosition })
-            .toSortedSet()
-        val remap = HashMap<Int, Int>()
-        usedPages.forEachIndexed { index, page -> remap[page] = index }
-        folders.forEachIndexed { index, folder -> folders[index] = folder.copy(pagePosition = remap.getValue(folder.pagePosition)) }
-        pins.forEachIndexed { index, pin ->
-            if (pin.folderIndex == null) pins[index] = pin.copy(pagePosition = remap.getValue(pin.pagePosition))
-        }
-        val densePages = remap.keys.sorted().map { it }
-        if (densePages.size > MAX_WORKSPACE_PAGES) {
-            throw LayoutSnapshotException("Nova backup needs more than $MAX_WORKSPACE_PAGES workspace pages")
+        val folderIndices = allFolderRows.mapIndexed { index, folder -> folder.id to index }.toMap()
+        val dock = dockRows.mapNotNull { row ->
+            if (!row.cellX.isFinite() || row.cellX != floor(row.cellX) || row.cellY != 0f ||
+                row.screen !in 0 until DockPages.MAX_PAGES ||
+                row.cellX < 0f || row.cellX >= DockPages.MAX_CAPACITY
+            ) {
+                throw LayoutSnapshotException("Invalid Nova dock position")
+            }
+            val slot = row.screen * DockPages.MAX_CAPACITY + row.cellX.toInt()
+            if (row.itemType == FOLDER_ITEM_TYPE) {
+                DockFolderSnapshot(folderIndices.getValue(row.id), slot = slot)
+            } else {
+                personalApp(row)?.let { app ->
+                    DockPinSnapshot(app.first, app.second, app.third, row.title.takeIf { it.isNotBlank() }, null, slot = slot)
+                }
+            }
         }
 
-        if (folders.isEmpty() && pins.isEmpty()) {
-            throw LayoutSnapshotException("Nova backup has no importable workspace items")
+        if (dock.size > DockPages.totalCapacity(DockPages.MAX_CAPACITY, DockPages.MAX_PAGES)) {
+            throw LayoutSnapshotException("Nova dock exceeds Vesna's dock capacity")
+        }
+        if (placements.isEmpty() && dock.isEmpty()) {
+            throw LayoutSnapshotException("Nova backup has no importable items")
         }
 
-        val dock = favorites.asSequence()
-            .filter { it.container == HOTSEAT_CONTAINER }
-            .mapNotNull { row -> component(row.intent)?.let { row to it } }
-            .filterNot { (row, _) -> isWorkProfileIntent(row.intent) }
-            .sortedBy { (row, _) -> row.cellX }
-            .map { (_, app) -> DockPinSnapshot(app.first, app.second, null, null, null) }
-            .take(DockPages.totalCapacity(DockPages.MAX_CAPACITY))
-            .toList()
-
-        return LayoutSnapshotV1(
+        return LayoutSnapshot(
             columns, rows, seeded = true,
-            pages = densePages.indices.toList(),
+            pages = (0 until pageCount).toList(),
             dock = dock,
+            dockCapacity = dockCapacity,
+            dockPageCount = dockPageCount,
             folders = folders,
             pins = pins,
-        )
+            subgrid = prefs["desktop_grid"]?.let { SUBGRID.containsMatchIn(it) } == true,
+        ).also { it.validateCollisions() }
+    }
+
+    private fun personalApp(row: NovaFavoriteRow): Triple<String, String, String?>? {
+        if (row.itemType != 0 && row.itemType != 6) return null
+        val (pkg, cls) = component(row.intent) ?: return null
+        val shortcutId = if (row.itemType == 6) {
+            val raw = SHORTCUT_EXTRA.find(row.intent)?.groupValues?.get(1) ?: return null
+            val decoded = try {
+                URLDecoder.decode(raw.replace("+", "%2B"), "UTF-8")
+            } catch (_: IllegalArgumentException) {
+                return null
+            }
+            decoded.takeIf { it.isNotBlank() } ?: return null
+        } else {
+            null
+        }
+        return Triple(pkg, cls, shortcutId)
     }
 
     private fun gridString(prefs: Map<String, String>, rows: Boolean): Int? =
@@ -213,31 +253,118 @@ internal object NovaBackupImport {
  * [LayoutSnapshotException] when the archive is not a Nova backup.
  */
 internal object NovaBackupReader {
-    fun read(bytes: ByteArray, cacheDir: File): LayoutSnapshotV1 {
-        val dbBytes = zipEntry(bytes, listOf("nova.db", "backup.db"), ".db")
-            ?: throw LayoutSnapshotException("The archive does not contain a Nova database")
-        val prefs = zipEntry(bytes, listOf("nova.xml"), ".xml")
-            ?.let { parsePreferences(it) } ?: emptyMap()
-
-        val dbFile = File.createTempFile("nova-import", ".db", cacheDir)
+    suspend fun read(
+        cacheDir: File,
+        limits: BackupReadLimits = BackupReadLimits(),
+        open: () -> InputStream?,
+    ): LayoutSnapshot = readBackup(open) { input, checkCancelled ->
         try {
-            dbFile.writeBytes(dbBytes)
-            SQLiteDatabase.openDatabase(dbFile.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
-                val favorites = readTable(db, "SELECT * FROM favorites") { text, int, float ->
+            readArchive(input, cacheDir, limits, checkCancelled)
+        } catch (error: SQLiteException) {
+            throw LayoutSnapshotException("Invalid Nova database", error)
+        } catch (error: XmlPullParserException) {
+            throw LayoutSnapshotException("Invalid Nova preferences", error)
+        }
+    }
+
+    private fun readArchive(
+        input: InputStream,
+        cacheDir: File,
+        limits: BackupReadLimits,
+        checkCancelled: () -> Unit,
+    ): LayoutSnapshot {
+        val directory = Files.createTempDirectory(cacheDir.toPath(), "nova-import-").toFile()
+        try {
+            val archive = File(directory, "archive.zip")
+            archive.outputStream().use { input.copyBounded(it, limits.archiveBytes, checkCancelled) }
+            checkCancelled()
+            checkZipDirectory(archive, limits)
+
+            var dbFile: File? = null
+            var prefs: Map<String, String> = emptyMap()
+            var foundPrefs = false
+            ZipFile(archive).use { zip ->
+                if (zip.size() > limits.entries) throw LayoutSnapshotException("Nova archive has too many entries")
+                val entries = zip.entries()
+                val names = HashSet<String>()
+                val total = BackupByteBudget(limits.totalBytes)
+                var entryCount = 0
+                while (entries.hasMoreElements()) {
+                    checkCancelled()
+                    if (++entryCount > limits.entries) throw LayoutSnapshotException("Nova archive has too many entries")
+                    val entry = entries.nextElement()
+                    val name = entry.name
+                    if (name.startsWith('/') || name.startsWith('\\') ||
+                        (name.length >= 2 && name[0].isLetter() && name[1] == ':') ||
+                        name.split('/', '\\').any { it == ".." } || !names.add(name)
+                    ) {
+                        throw LayoutSnapshotException("Invalid Nova archive entry")
+                    }
+
+                    val baseName = name.substringAfterLast('/')
+                    val isDatabase = !entry.isDirectory && dbFile == null &&
+                        (baseName == "nova.db" || baseName.endsWith(".nova.db") || baseName == "backup.db" || baseName.endsWith(".backup.db"))
+                    val isPreferences = !entry.isDirectory && !foundPrefs &&
+                        (baseName == "nova.xml" || baseName.endsWith(".nova.xml"))
+                    val entryLimit = when { isDatabase -> minOf(limits.entryBytes, limits.databaseBytes); isPreferences -> minOf(limits.entryBytes, limits.xmlBytes); else -> limits.entryBytes }
+                    if (entry.size >= 0 && (entry.size > entryLimit || entry.size > total.remaining)) {
+                        throw LayoutSnapshotException("Backup exceeds size limit")
+                    }
+
+                    val crc = CRC32()
+                    val xml = if (isPreferences) ByteArrayOutputStream() else null
+                    val size = zip.getInputStream(entry).use { entryInput ->
+                        if (isDatabase) {
+                            val file = File(directory, "database.db")
+                            dbFile = file
+                            file.outputStream().use {
+                                entryInput.copyBounded(it, entryLimit, checkCancelled, total, crc)
+                            }
+                        } else {
+                            entryInput.copyBounded(xml, entryLimit, checkCancelled, total, crc)
+                        }
+                    }
+                    if ((entry.size >= 0 && entry.size != size) || (entry.crc >= 0 && entry.crc != crc.value)) {
+                        throw LayoutSnapshotException("Invalid Nova archive")
+                    }
+                    if (xml != null) {
+                        prefs = parsePreferences(xml.toByteArray().inputStream(), checkCancelled)
+                        foundPrefs = true
+                    }
+                }
+            }
+
+            val database = dbFile ?: throw LayoutSnapshotException("The archive does not contain a Nova database")
+            checkCancelled()
+            SQLiteDatabase.openDatabase(database.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+                val favorites = readTable(db, "favorites", listOf("_id", "itemType", "container", "screen", "cellX", "cellY", "title", "intent", "profileId"), checkCancelled) { text, int, float, long ->
                     val id = int("_id") ?: return@readTable null
+                    val itemType = int("itemType") ?: 0
+                    // Null means the column is absent in older Nova schemas; a present SQL NULL
+                    // or non-integer returns the unknown-profile sentinel and remains excluded.
+                    val profileId = long("profileId") ?: -1L
+                    if (itemType != 0 && itemType != 2 && itemType != 6 ||
+                        profileId != -1L && profileId != 0L
+                    ) return@readTable null
+                    val container = int("container") ?: throw LayoutSnapshotException("Nova favorite has no container")
+                    val hotseat = container == NovaBackupImport.HOTSEAT_CONTAINER
+                    val screen = int("screen") ?: if (hotseat) throw LayoutSnapshotException("Nova dock position has no screen") else 0
+                    val cellX = float("cellX") ?: if (hotseat) throw LayoutSnapshotException("Nova dock position has no cellX") else 0f
+                    val cellY = float("cellY") ?: if (hotseat) throw LayoutSnapshotException("Nova dock position has no cellY") else 0f
                     NovaFavoriteRow(
                         id = id,
-                        itemType = int("itemType") ?: 0,
-                        container = int("container") ?: NovaBackupImport.DESKTOP_CONTAINER,
-                        screen = int("screen") ?: 0,
-                        cellX = float("cellX") ?: 0f,
-                        cellY = float("cellY") ?: 0f,
+                        itemType = itemType,
+                        container = container,
+                        screen = screen,
+                        cellX = cellX,
+                        cellY = cellY,
                         title = text("title").orEmpty(),
                         intent = text("intent").orEmpty(),
+                        profileId = profileId,
                     )
                 }
                 val screenRanks = if (hasTable(db, "workspaceScreens")) {
-                    readTable(db, "SELECT * FROM workspaceScreens") { _, int, _ ->
+                    readTable(db, "workspaceScreens", listOf("_id", "screenRank", "rank"), checkCancelled) { _, int, _, _ ->
                         val id = int("_id") ?: return@readTable null
                         val rank = int("screenRank") ?: int("rank") ?: return@readTable null
                         id to rank
@@ -245,10 +372,11 @@ internal object NovaBackupReader {
                 } else {
                     emptyMap()
                 }
+                checkCancelled()
                 return NovaBackupImport.snapshotFrom(prefs, favorites, screenRanks)
             }
         } finally {
-            dbFile.delete()
+            directory.deleteRecursively()
         }
     }
 
@@ -259,47 +387,92 @@ internal object NovaBackupReader {
     /** Reads each row through accessor lambdas that look up columns by name. */
     private fun <T> readTable(
         db: SQLiteDatabase,
-        sql: String,
-        mapRow: (text: (String) -> String?, int: (String) -> Int?, float: (String) -> Float?) -> T?,
+        table: String,
+        columns: List<String>,
+        checkCancelled: () -> Unit,
+        mapRow: (text: (String) -> String?, int: (String) -> Int?, float: (String) -> Float?, long: (String) -> Long?) -> T?,
     ): List<T> = buildList {
+        val available = mutableSetOf<String>()
+        db.rawQuery("PRAGMA table_info($table)", null).use { cursor ->
+            val nameIndex = cursor.getColumnIndexOrThrow("name")
+            while (cursor.moveToNext()) {
+                checkCancelled()
+                available.add(cursor.getString(nameIndex))
+            }
+        }
+        if (available.none { it.equals("_id", ignoreCase = true) }) throw LayoutSnapshotException("Invalid Nova database")
+        val sql = "SELECT ${columns.filter { column -> available.any { it.equals(column, ignoreCase = true) } }.joinToString(",") { "\"$it\"" }} FROM $table"
+        var rows = 0
+        var textCharacters = 0
         db.rawQuery(sql, null).use { cursor ->
             while (cursor.moveToNext()) {
-                fun text(name: String): String? =
-                    cursor.getColumnIndex(name).takeIf { it >= 0 }?.let { cursor.getString(it) }
+                checkCancelled()
+                if (++rows > 16_384) throw LayoutSnapshotException("Nova database has too many rows")
+                fun text(name: String): String? {
+                    val index = cursor.getColumnIndex(name)
+                    if (index < 0 || cursor.getType(index) == Cursor.FIELD_TYPE_NULL) return null
+                    val value = cursor.getString(index)
+                    if (value.length > 16_384 || value.length > 2_097_152 - textCharacters) {
+                        throw LayoutSnapshotException("Nova backup contains too much layout text")
+                    }
+                    textCharacters += value.length
+                    return value
+                }
                 fun int(name: String): Int? =
-                    cursor.getColumnIndex(name).takeIf { it >= 0 }?.let { cursor.getInt(it) }
+                    cursor.getColumnIndex(name).takeIf { it >= 0 }?.let { index ->
+                        if (cursor.getType(index) != Cursor.FIELD_TYPE_INTEGER) null
+                        else cursor.getLong(index).takeIf { it in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() }?.toInt()
+                    }
                 fun float(name: String): Float? =
-                    cursor.getColumnIndex(name).takeIf { it >= 0 }?.let { cursor.getFloat(it) }
-                mapRow(::text, ::int, ::float)?.let(::add)
+                    cursor.getColumnIndex(name).takeIf { it >= 0 }?.let { index ->
+                        when (cursor.getType(index)) {
+                            Cursor.FIELD_TYPE_INTEGER, Cursor.FIELD_TYPE_FLOAT -> cursor.getFloat(index)
+                            else -> null
+                        }
+                    }
+                fun long(name: String): Long? =
+                    cursor.getColumnIndex(name).takeIf { it >= 0 }?.let {
+                        // A present but invalid profile ID is unknown, not personal.
+                        if (cursor.getType(it) == Cursor.FIELD_TYPE_INTEGER) cursor.getLong(it) else Long.MIN_VALUE
+                    }
+                mapRow(::text, ::int, ::float, ::long)?.let(::add)
             }
         }
     }
 
-    /** Finds the first archive entry whose path ends with one of [names] and [suffix]. */
-    private fun zipEntry(bytes: ByteArray, names: List<String>, suffix: String): ByteArray? {
-        ZipInputStream(bytes.inputStream()).use { zip ->
-            while (true) {
-                val entry = zip.nextEntry ?: return null
-                val path = entry.name.substringAfterLast('/')
-                if (path.endsWith(suffix) && names.any { path == it || path.endsWith(".$it") }) {
-                    return zip.readBytes()
+    private fun parsePreferences(input: InputStream, checkCancelled: () -> Unit): Map<String, String> {
+        val parser = Xml.newPullParser()
+        parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false)
+        parser.setInput(input, null)
+        val result = mutableMapOf<String, String>()
+        var rootSeen = false
+        var rootClosed = false
+        while (true) {
+            checkCancelled()
+            when (parser.nextToken()) {
+                XmlPullParser.DOCDECL -> throw LayoutSnapshotException("Invalid Nova preferences")
+                XmlPullParser.START_TAG -> {
+                    if (parser.depth == 1) {
+                        if (rootSeen || parser.name != "map") throw LayoutSnapshotException("Invalid Nova preferences")
+                        rootSeen = true
+                    } else if (parser.depth == 2 &&
+                        parser.name in preferenceTags
+                    ) {
+                        val name = parser.getAttributeValue(null, "name")
+                        if (name != null && name in preferenceNames) {
+                            result[name] = parser.getAttributeValue(null, "value") ?: parser.nextText()
+                        }
+                    }
+                }
+                XmlPullParser.END_TAG -> if (parser.depth == 1 && parser.name == "map") rootClosed = true
+                XmlPullParser.END_DOCUMENT -> {
+                    if (!rootSeen || !rootClosed) throw LayoutSnapshotException("Invalid Nova preferences")
+                    return result
                 }
             }
         }
     }
 
-    /** Parses Nova preference XML entries (`<string>`, `<int>`, `<boolean>`) into a map. */
-    private fun parsePreferences(bytes: ByteArray): Map<String, String> {
-        val xml = bytes.decodeToString()
-        val result = mutableMapOf<String, String>()
-        for (match in PREFERENCE_TAG.findAll(xml)) {
-            val name = match.groupValues[2]
-            val value = match.groupValues[3].ifEmpty { match.groupValues[4] }
-            result[name] = value
-        }
-        return result
-    }
-
-    private val PREFERENCE_TAG =
-        Regex("""<(string|int|boolean|float|long)\b[^>]*\bname="([^"]*)"[^>]*(?:>([^<]*)</|\bvalue="([^"]*)")""")
+    private val preferenceTags = setOf("string", "int", "boolean", "float", "long")
+    private val preferenceNames = setOf("desktop_grid", "desktop_grid_cols", "desktop_grid_rows", "dock_grid_cols", "dock_pages_count")
 }

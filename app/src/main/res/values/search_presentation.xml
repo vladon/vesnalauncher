@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="search_history_frequent">Frequent</string>
+    <string name="search_history_recent">Recent</string>
+    <string name="search_history_new_updated">New/Updated</string>
+</resources>

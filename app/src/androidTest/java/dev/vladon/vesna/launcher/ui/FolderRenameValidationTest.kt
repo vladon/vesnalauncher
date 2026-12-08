@@ -1,8 +1,11 @@
 package dev.vladon.vesna.launcher.ui
 
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.activity.compose.setContent
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -25,8 +28,8 @@ class FolderRenameValidationTest {
         val automation = instrumentation.uiAutomation
         val error = context.getString(R.string.name_required)
         val save = context.getString(R.string.rename_save)
-        val dialogTitle = context.getString(R.string.folder_rename)
-        val nameLabel = context.getString(R.string.folder_name)
+        val dialogTitle = context.getString(R.string.menu_edit_name)
+        val nameLabel = context.getString(R.string.pin_name)
         val editor = RenameEditorState("Folder")
         val savedTitle = AtomicReference<String>()
 
@@ -76,6 +79,61 @@ class FolderRenameValidationTest {
             await { find { it.isEditable && it.error == null && it.text?.toString()?.contains("Поездки") == true } }
             clickSave()
             assertEquals("Поездки", await { savedTitle.get() })
+        }
+    }
+
+    @Test
+    fun backDiscardsAnUnconfirmedFolderRename() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val automation = instrumentation.uiAutomation
+        val dialogTitle = context.getString(R.string.menu_edit_name)
+        val dismissed = AtomicReference<Boolean>()
+        val savedTitle = AtomicReference<String>()
+        val editor = RenameEditorState("Folder")
+
+        fun sendBack() {
+            ParcelFileDescriptor.AutoCloseInputStream(
+                automation.executeShellCommand("input keyevent ${KeyEvent.KEYCODE_BACK}")
+            ).use { it.readBytes() }
+        }
+
+        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.setContent {
+                    VesnaTheme(dark = false) {
+                        VesnaRenameDialog(
+                            editor,
+                            title = dialogTitle,
+                            fieldLabel = context.getString(R.string.pin_name),
+                            errorMessage = context.getString(R.string.name_required),
+                            onDismiss = {
+                                dismissed.set(true)
+                                activity.finish()
+                            },
+                            onSave = { savedTitle.set(it) },
+                        )
+                    }
+                }
+            }
+
+            val field = await {
+                val root = automation.rootInActiveWindow ?: return@await null
+                if (root.findVisible { it.text?.toString() == dialogTitle } == null) return@await null
+                root.findVisible { it.isEditable && it.isFocused }
+            }
+            assertTrue(field.replaceText("Different name"))
+            await {
+                true.takeIf { automation.windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD } }
+            }
+            sendBack()
+            await {
+                true.takeIf { automation.windows.none { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD } }
+            }
+            assertEquals(null, dismissed.get())
+            sendBack()
+            await { dismissed.get()?.takeIf { it } }
+            assertEquals(null, savedTitle.get())
         }
     }
 

@@ -7,16 +7,24 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextUtils
 import android.util.TypedValue
+import android.content.res.Configuration
+import android.graphics.Canvas
+import android.graphics.Path
+import android.graphics.Rect
+import android.graphics.RectF
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import androidx.core.content.res.ResourcesCompat
 import dev.vladon.vesna.launcher.R
+import dev.vladon.vesna.launcher.settings.WorkspacePreferences
 
 /**
  * The workspace cell that hosts a committed app widget (ENG-102 slice 2).
@@ -28,6 +36,106 @@ class WidgetCellView(context: Context) : FrameLayout(context) {
     var spanX: Int = 2
     var spanY: Int = 2
     var widgetIdentity: Triple<Int, String?, String>? = null
+    internal var reportedWidth = -1
+    internal var reportedHeight = -1
+    internal var cornerRadiusDp = WorkspacePreferences.DEFAULT_WIDGET_CORNER_RADIUS_DP
+        set(value) {
+            val next = value.coerceIn(0, WorkspacePreferences.MAX_WIDGET_CORNER_RADIUS_DP)
+            if (field != next) {
+                field = next
+                invalidate()
+            }
+        }
+
+    private val cornerPath = Path().apply { fillType = Path.FillType.EVEN_ODD }
+    private val cornerBounds = Rect()
+    private val nextCornerBounds = Rect()
+    private val cornerRect = RectF()
+    private var cornerTarget: View? = null
+    private var cornerRadiusPx = 0f
+    private var namedBackground: View? = null
+    private var multipleBackgrounds = false
+    private val cornerPreDraw = ViewTreeObserver.OnPreDrawListener {
+        if (updateCornerClip()) invalidate()
+        true
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        viewTreeObserver.addOnPreDrawListener(cornerPreDraw)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        invalidate()
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        updateCornerClip()
+        if (cornerRadiusPx == 0f) {
+            super.dispatchDraw(canvas)
+            return
+        }
+        val save = canvas.save()
+        // Cut only the background corners so provider pixels outside it, including shadows, remain intact.
+        canvas.clipOutPath(cornerPath)
+        super.dispatchDraw(canvas)
+        canvas.restoreToCount(save)
+    }
+
+    private fun updateCornerClip(): Boolean {
+        val host = if (cornerRadiusDp == 0) null else getChildAt(0)
+        namedBackground = null
+        multipleBackgrounds = false
+        if (host != null) findNamedBackground(host)
+        val explicit = namedBackground.takeUnless { multipleBackgrounds }
+        val content = if (host is AppWidgetHostView) host.getChildAt(0) else host
+        val target = explicit ?: content?.let(::visibleBackground)
+        val optedOut = target != null && target.id == android.R.id.background && target.clipToOutline
+        nextCornerBounds.setEmpty()
+        if (target != null && !optedOut && target.visibility == View.VISIBLE) {
+            nextCornerBounds.set(0, 0, target.width, target.height)
+            offsetDescendantRectToMyCoords(target, nextCornerBounds)
+        }
+        val radius = if (nextCornerBounds.isEmpty) 0f else
+            (cornerRadiusDp * resources.displayMetrics.density)
+                .coerceAtMost(minOf(nextCornerBounds.width(), nextCornerBounds.height()) / 2f)
+        if (cornerTarget === target && cornerBounds == nextCornerBounds && cornerRadiusPx == radius) return false
+        cornerTarget = target
+        cornerBounds.set(nextCornerBounds)
+        cornerRadiusPx = radius
+        cornerPath.reset()
+        if (radius > 0f) {
+            cornerRect.set(cornerBounds)
+            cornerPath.addRect(cornerRect, Path.Direction.CW)
+            cornerPath.addRoundRect(cornerRect, radius, radius, Path.Direction.CW)
+        }
+        return true
+    }
+
+    private fun findNamedBackground(view: View) {
+        if (multipleBackgrounds) return
+        if (view.id == android.R.id.background) {
+            if (namedBackground == null) namedBackground = view else multipleBackgrounds = true
+            return
+        }
+        if (view is ViewGroup) {
+            for (index in 0 until view.childCount) findNamedBackground(view.getChildAt(index))
+        }
+    }
+
+    private fun visibleBackground(view: View): View? {
+        if (view.visibility != View.VISIBLE) return null
+        if (view.background != null || view.foreground != null || !view.willNotDraw()) return view
+        if (view !is ViewGroup) return null
+        var found: View? = null
+        for (index in 0 until view.childCount) {
+            val candidate = visibleBackground(view.getChildAt(index)) ?: continue
+            if (found != null) return view
+            found = candidate
+        }
+        return found
+    }
 
     /** Fired on a long press; taps still reach the live widget. */
     var onWidgetLongPress: (() -> Unit)? = null
@@ -104,6 +212,7 @@ class WidgetCellView(context: Context) : FrameLayout(context) {
     }
 
     override fun onDetachedFromWindow() {
+        viewTreeObserver.removeOnPreDrawListener(cornerPreDraw)
         pointerDown = false
         super.onDetachedFromWindow()
     }
@@ -130,9 +239,8 @@ class WidgetCellView(context: Context) : FrameLayout(context) {
         if (view == null && getChildAt(0) is AppWidgetHostView) return
         if (view == null && placeholder != null && getChildAt(0) === placeholder) return
         if (view != null && childCount == 1 && getChildAt(0) === view) return
-        lastReportedHost = null
-        lastReportedWidthDp = -1
-        lastReportedHeightDp = -1
+        reportedWidth = -1
+        reportedHeight = -1
         removeAllViews()
         background = if (view == null) ContextCompat.getDrawable(context, R.drawable.app_tile_states) else null
         isLongClickable = view == null
@@ -202,21 +310,4 @@ class WidgetCellView(context: Context) : FrameLayout(context) {
         )
     }
 
-    private var lastReportedHost: AppWidgetHostView? = null
-    private var lastReportedWidthDp = -1
-    private var lastReportedHeightDp = -1
-
-    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
-        super.onLayout(changed, left, top, right, bottom)
-        val host = getChildAt(0) as? AppWidgetHostView ?: return
-        if (host.width <= 0 || host.height <= 0) return
-        val density = resources.displayMetrics.density
-        val widthDp = (host.width / density).toInt()
-        val heightDp = (host.height / density).toInt()
-        if (host === lastReportedHost && widthDp == lastReportedWidthDp && heightDp == lastReportedHeightDp) return
-        host.updateAppWidgetSize(null, widthDp, heightDp, widthDp, heightDp)
-        lastReportedHost = host
-        lastReportedWidthDp = widthDp
-        lastReportedHeightDp = heightDp
-    }
 }
