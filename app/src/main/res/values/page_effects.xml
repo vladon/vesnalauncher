@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="page_effect_none">None</string>
+    <string name="page_effect_simple">Simple</string>
+    <string name="page_effect_cube">Cube</string>
+    <string name="page_effect_card_stack">Card stack</string>
+    <string name="page_effect_tablet">Tablet</string>
+    <string name="page_effect_revolving_door">Revolving door</string>
+    <string name="page_effect_flip">Flip</string>
+    <string name="page_effect_flip_vertical">Flip vertical</string>
+    <string name="page_effect_in_and_out">In and out</string>
+</resources>

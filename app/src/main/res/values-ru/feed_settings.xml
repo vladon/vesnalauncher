@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="feed_settings_title">Лента</string>
+    <string name="feed_settings_page_title">Страница ленты</string>
+    <string name="feed_settings_intro_title">Лента Vesna</string>
+    <string name="feed_settings_intro_detail">Лента Vesna объединяет приложения, ярлыки и карточки, чтобы вы могли быстро находить нужное.</string>
+    <string name="feed_settings_advanced">Дополнительно</string>
+    <string name="feed_settings_directory_detail">Открытие, рекомендации и поиск в ленте</string>
+    <string name="feed_settings_back">Назад к настройкам</string>
+    <string name="feed_settings_section_opening">Настройки</string>
+    <string name="feed_settings_before_first">Показывать перед первой страницей</string>
+    <string name="feed_settings_before_first_detail">Показывать ленту Vesna как дополнительную страницу перед первой страницей рабочего стола.</string>
+    <string name="feed_settings_edge_swipe">Открывать от края экрана</string>
+    <string name="feed_settings_edge_swipe_detail">Проведите от края экрана, чтобы открыть ленту.</string>
+    <string name="feed_settings_section_suggestions">Расположение</string>
+    <string name="feed_settings_frequent_apps">Часто используемые приложения</string>
+    <string name="feed_settings_frequent_apps_detail">Держать частые приложения в верхней части ленты для быстрого доступа.</string>
+    <string name="feed_settings_frequent_apps_options">Параметры частых приложений</string>
+    <string name="feed_settings_frequent_app_rows">Ряды приложений</string>
+    <string name="feed_settings_frequent_app_rows_detail">Выберите число рядов в параметрах частых приложений.</string>
+    <string name="feed_settings_frequent_shortcuts">Часто используемые ярлыки</string>
+    <string name="feed_settings_frequent_shortcuts_detail">Держать частые ярлыки в верхней части ленты для быстрого доступа.</string>
+    <string name="feed_settings_suggested_rows">Ряды рекомендуемых ярлыков</string>
+    <string name="feed_settings_suggested_rows_detail">Выберите число рядов рекомендуемых ярлыков.</string>
+    <string name="feed_settings_decrease_app_rows">Уменьшить число рядов приложений</string>
+    <string name="feed_settings_increase_app_rows">Увеличить число рядов приложений</string>
+    <string name="feed_settings_decrease_shortcut_rows">Уменьшить число рядов рекомендуемых ярлыков</string>
+    <string name="feed_settings_increase_shortcut_rows">Увеличить число рядов рекомендуемых ярлыков</string>
+    <string name="feed_settings_keyboard">Показывать клавиатуру при открытии</string>
+    <string name="feed_settings_keyboard_label">Показывать клавиатуру</string>
+    <string name="feed_settings_keyboard_detail">Сразу показывать клавиатуру при открытии ленты Vesna.</string>
+    <string name="feed_settings_search_style">Оформление строки поиска</string>
+    <string name="feed_settings_search_bar_label">Строка поиска</string>
+    <string name="feed_settings_search_style_detail">Настроить оформление строки поиска в ленте Vesna.</string>
+    <string name="feed_settings_preview_label">Предпросмотр размещения</string>
+    <string name="feed_settings_preview_description">Предпросмотр: %1$s, %2$s</string>
+    <plurals name="feed_settings_rows">
+        <item quantity="one">%d ряд</item>
+        <item quantity="few">%d ряда</item>
+        <item quantity="many">%d рядов</item>
+        <item quantity="other">%d ряда</item>
+    </plurals>
+    <plurals name="feed_settings_columns">
+        <item quantity="one">%d столбец</item>
+        <item quantity="few">%d столбца</item>
+        <item quantity="many">%d столбцов</item>
+        <item quantity="other">%d столбца</item>
+    </plurals>
+</resources>

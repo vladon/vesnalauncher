@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="icon_swipe_edit">Edit</string>
+    <string name="icon_swipe_edit_options">More shortcut edit options</string>
+    <string name="icon_swipe_up">Swipe up</string>
+    <string name="icon_swipe_down">Swipe down</string>
+    <string name="icon_swipe_none">None</string>
+    <string name="icon_swipe_done">Done</string>
+    <string name="icon_swipe_work_backup_notice">App and shortcut actions must be set up again after restoring an Android backup or importing a layout.</string>
+    <string name="icon_swipe_work_shortcuts_restricted">Work-profile shortcuts are hidden because their lock state cannot be verified.</string>
+    <string name="icon_swipe_choose_action">Choose action</string>
+    <string name="icon_swipe_close">Close action picker</string>
+    <string name="icon_swipe_tab_actions">Vesna</string>
+    <string name="icon_swipe_tab_shortcuts">Shortcuts</string>
+    <string name="icon_swipe_no_shortcuts">No shortcuts available</string>
+    <string name="icon_swipe_host_unavailable">App shortcuts are unavailable. Check that Vesna is your default Home app.</string>
+    <string name="icon_swipe_loading_shortcuts">Loading shortcuts…</string>
+    <string name="icon_swipe_group_expanded">Expanded</string>
+    <string name="icon_swipe_group_collapsed">Collapsed</string>
+    <string name="icon_swipe_group_state">%1$s, %2$s</string>
+    <plurals name="icon_swipe_group_shortcut_count">
+        <item quantity="one">%1$d shortcut</item>
+        <item quantity="other">%1$d shortcuts</item>
+    </plurals>
+    <string name="icon_swipe_action_drawer">App drawer</string>
+    <string name="icon_swipe_action_search">Vesna Search</string>
+    <string name="icon_swipe_action_settings">Vesna Settings</string>
+    <string name="gesture_picker_double_tap">Double tap</string>
+    <string name="gesture_picker_two_finger_up">Two-finger swipe up</string>
+    <string name="gesture_picker_pinch_in">Pinch in</string>
+    <string name="gesture_picker_pinch_out">Pinch out</string>
+    <string name="gesture_picker_work_apps_restricted">Work-profile apps are hidden because their lock state cannot be verified.</string>
+</resources>

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_badge_corner_radius">Corner radius</string>
+    <string name="settings_badge_corner_radius_value">%1$d%%</string>
+    <string name="settings_badge_corner_radius_decrease">Decrease corner radius</string>
+    <string name="settings_badge_corner_radius_increase">Increase corner radius</string>
+    <string name="settings_badge_outline">Outline</string>
+</resources>

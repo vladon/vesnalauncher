@@ -1,30 +1,44 @@
 package dev.vladon.vesna.launcher.ui
 
 import android.content.Context
+import android.content.res.ColorStateList
+import android.graphics.Rect
 import android.util.AttributeSet
-import android.util.TypedValue
+import android.view.MotionEvent
+import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.ScrollView
 import androidx.core.view.doOnPreDraw
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.PagerSnapHelper
 import androidx.recyclerview.widget.RecyclerView
 import dev.vladon.vesna.launcher.apps.AppKey
-import dev.vladon.vesna.launcher.apps.LauncherApp
+import dev.vladon.vesna.launcher.settings.DrawerLabelStyle
 import kotlin.math.ceil
 
-/** Each RecyclerView item is a viewport-sized page; the app catalogue stays flat. */
+/** Each RecyclerView item is a viewport-sized page of drawer entries. */
 internal class DrawerPager(context: Context, attrs: AttributeSet) : RecyclerView(context, attrs) {
     private val pages = LinearLayoutManager(context, HORIZONTAL, false)
     private val snap = PagerSnapHelper()
     private val pageAdapter = PageAdapter()
-    private var apps = emptyList<LauncherApp>()
+    private var entries = emptyList<DrawerEntry>()
     private var requestedColumns = MAX_APP_GRID_COLUMNS
+    private var requestedRows: Int? = null
     private var columns = requestedColumns
     private var rows = 1
     private var viewportAnchor: Int? = null
     private val capacity get() = columns * rows
 
-    var bindTile: ((AppIconView, LauncherApp) -> Unit)? = null
+    var bindEntry: ((AppIconView, DrawerEntry) -> Unit)? = null
+    var labelStyle = DrawerLabelStyle()
+        set(value) {
+            if (field == value) return
+            field = value
+            for (index in 0 until childCount) (getChildAt(index) as Page).setLabelStyle(value)
+            requestLayout()
+        }
     var showAppNames = true
         set(value) {
             if (field == value) return
@@ -47,76 +61,124 @@ internal class DrawerPager(context: Context, attrs: AttributeSet) : RecyclerView
         snap.attachToRecyclerView(this)
     }
 
-    fun setColumns(columns: Int) {
-        if (requestedColumns == columns) return
+    fun setGrid(columns: Int, rows: Int?) {
+        if (requestedColumns == columns && requestedRows == rows) return
         requestedColumns = columns
+        requestedRows = rows
         requestLayout()
     }
 
-    fun submitApps(apps: List<LauncherApp>) {
-        if (this.apps === apps) return
+    fun refreshLabelColors(colors: ColorStateList) {
+        pageAdapter.notifyItemRangeChanged(0, pageAdapter.itemCount, colors)
+    }
+
+    fun clearForProfilePrivacy() {
+        swapAdapter(null, true)
+        recycledViewPool.clear()
+        entries = emptyList()
+        viewportAnchor = null
+        swapAdapter(pageAdapter, true)
+    }
+
+    fun submitEntries(entries: List<DrawerEntry>) {
+        if (this.entries === entries) return
         val oldPosition = viewportAppPosition()
         val oldKey = appKeyAt(oldPosition)
-        this.apps = apps
+        val oldFolderId = folderIdAt(oldPosition)
+        this.entries = entries
         pageAdapter.notifyDataSetChanged()
-        val anchor = oldKey?.let(::positionOf) ?: NO_POSITION
+        val anchor = oldKey?.let(::positionOf) ?: oldFolderId?.let(::positionOfFolder) ?: NO_POSITION
         scrollToApp(if (anchor >= 0) anchor else oldPosition)
     }
 
     fun viewportAppPosition(): Int {
         viewportAnchor?.let { return it }
-        val page = snap.findSnapView(pages)?.let(pages::getPosition) ?: pages.findFirstVisibleItemPosition()
-        return (page.coerceAtLeast(0) * capacity).coerceAtMost(apps.lastIndex.coerceAtLeast(0))
+        val pageView = (snap.findSnapView(pages) ?: pages.findViewByPosition(pages.findFirstVisibleItemPosition())) as? Page
+        val pagePosition = pageView?.let(pages::getPosition) ?: NO_POSITION
+        return (pagePosition.coerceAtLeast(0) * capacity + (pageView?.firstVisibleTile() ?: 0)).coerceAtMost(entries.lastIndex.coerceAtLeast(0))
     }
 
-    fun appKeyAt(position: Int): AppKey? = apps.getOrNull(position)?.key
+    fun appKeyAt(position: Int): AppKey? = (entries.getOrNull(position) as? DrawerEntry.App)?.app?.key
 
-    fun positionOf(key: AppKey): Int = apps.indexOfFirst { it.key == key }
+    fun folderIdAt(position: Int): String? = (entries.getOrNull(position) as? DrawerEntry.Folder)?.id
+
+    fun positionOf(key: AppKey): Int = entries.indexOfFirst { it is DrawerEntry.App && it.app.key == key }
+
+    fun positionOfFolder(id: String): Int = entries.indexOfFirst { it is DrawerEntry.Folder && it.id == id }
+
+    fun identityAt(position: Int): DrawerIdentity? = entries.getOrNull(position)?.identity
+
+    fun positionOf(identity: DrawerIdentity): Int = when (identity) {
+        is DrawerIdentity.App -> positionOf(identity.key)
+        is DrawerIdentity.Folder -> positionOfFolder(identity.id)
+    }
 
     fun scrollToApp(position: Int) {
-        val target = position.coerceIn(0, apps.lastIndex.coerceAtLeast(0))
+        val target = position.coerceIn(0, entries.lastIndex.coerceAtLeast(0))
         viewportAnchor = target
         pages.scrollToPositionWithOffset(target / capacity, 0)
+        doOnPreDraw {
+            (pages.findViewByPosition(target / capacity) as? Page)?.revealTile(target % capacity)
+            viewportAnchor = target
+        }
     }
 
-    fun focusedAppKey(): AppKey? {
+    fun focusedIdentity(): DrawerIdentity? {
         val page = focusedChild as? Page ?: return null
         val pagePosition = getChildAdapterPosition(page)
-        val tile = page.focusedChild ?: return null
-        return if (pagePosition == NO_POSITION) null else appKeyAt(pagePosition * capacity + page.indexOfChild(tile))
+        val tile = page.findFocus() ?: return null
+        val index = page.indexOfTile(tile)
+        return if (pagePosition == NO_POSITION || index < 0) null else identityAt(pagePosition * capacity + index)
     }
 
-    fun restoreAppFocus(key: AppKey): Boolean {
-        val position = positionOf(key)
+    fun restoreFocus(identity: DrawerIdentity): Boolean {
+        val position = positionOf(identity)
         if (position == NO_POSITION) return false
         if (requestAppFocus(position)) return true
         scrollToApp(position)
         doOnPreDraw {
-            if (isShown && !isInTouchMode) requestAppFocus(positionOf(key))
+            if (isShown && !isInTouchMode) requestAppFocus(positionOf(identity))
         }
         return true
+    }
+
+    fun refreshNotificationDots() {
+        for (pageIndex in 0 until childCount) {
+            val page = getChildAt(pageIndex) as Page
+            val pagePosition = getChildAdapterPosition(page)
+            if (pagePosition == NO_POSITION) continue
+            for (index in 0 until page.tileCount) {
+                val tile = page.tileAt(index)!!
+                when (val entry = entries.getOrNull(pagePosition * capacity + index)) {
+                    is DrawerEntry.App -> tile.refreshNotificationBadge(entry.app.key)
+                    is DrawerEntry.Folder -> tile.refreshFolderNotificationBadge(entry.pins())
+                    else -> Unit
+                }
+            }
+        }
     }
 
     private fun requestAppFocus(position: Int): Boolean {
         if (position < 0) return false
         val page = pages.findViewByPosition(position / capacity) as? Page ?: return false
-        return page.getChildAt(position % capacity)?.requestFocus() == true
+        return page.tileAt(position % capacity)?.requestFocus() == true
     }
 
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
         val height = MeasureSpec.getSize(heightSpec) - paddingTop - paddingBottom
         if (height > 0) {
-            val metrics = resources.displayMetrics
-            // 48 dp artwork, 12 dp tile padding, 4 dp gap, and a scaled label line.
-            val rowHeight = ceil(64f * metrics.density +
-                TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 16f, metrics)).toInt()
-            val rowCount = (height / rowHeight).coerceAtLeast(1)
+            val rowHeight = drawerGridMinimumRowHeight(context, labelStyle)
+            val rowCount = requestedRows ?: (height / rowHeight).coerceAtLeast(1)
             if (rows != rowCount || columns != requestedColumns) {
                 val anchor = viewportAppPosition()
+                val focus = focusedIdentity()
                 rows = rowCount
                 columns = requestedColumns
                 pageAdapter.notifyDataSetChanged()
                 scrollToApp(anchor)
+                if (focus != null) {
+                    doOnPreDraw { if (isShown && !isInTouchMode) restoreFocus(focus) }
+                }
             }
         }
         super.onMeasure(widthSpec, heightSpec)
@@ -131,25 +193,50 @@ internal class DrawerPager(context: Context, attrs: AttributeSet) : RecyclerView
     }
 
     private inner class PageAdapter : Adapter<PageHolder>() {
-        override fun getItemCount(): Int = (apps.size + capacity - 1) / capacity
+        override fun onViewAttachedToWindow(holder: PageHolder) {
+            super.onViewAttachedToWindow(holder)
+            holder.page.setLabelStyle(labelStyle)
+        }
+
+        override fun getItemCount(): Int = (entries.size + capacity - 1) / capacity
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PageHolder =
-            PageHolder(Page(parent.context).apply {
+            PageHolder(Page(parent.context) { viewportAnchor = null }.apply {
                 layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
             })
 
+        override fun onBindViewHolder(holder: PageHolder, position: Int, payloads: MutableList<Any>) {
+            val colors = payloads.lastOrNull() as? ColorStateList ?: return onBindViewHolder(holder, position)
+            val page = holder.page
+            for (index in 0 until page.tileCount) {
+                (page.tileAt(index)!!).setDrawerLabelColors(colors)
+            }
+        }
+
         override fun onBindViewHolder(holder: PageHolder, position: Int) {
             val start = position * capacity
-            val count = minOf(capacity, apps.size - start)
+            val count = minOf(capacity, entries.size - start)
             val page = holder.page
+            page.bindPosition(position)
             page.setGrid(columns, rows)
-            while (page.childCount < count) {
-                page.addView(AppIconView(page.context).apply { useSurfaceLabel() })
+            while (page.tileCount < count) {
+                page.addTile(AppIconView(page.context).apply { useSurfaceLabel(); tag = false })
             }
-            for (index in 0 until page.childCount) {
-                val tile = page.getChildAt(index) as AppIconView
-                tile.visibility = if (index < count) VISIBLE else GONE
-                if (index < count) bindTile?.invoke(tile, apps[start + index])
+            for (index in 0 until page.tileCount) {
+                var tile = page.tileAt(index)!!
+                if (index < count) {
+                    val entry = entries[start + index]
+                    val isFolder = entry is DrawerEntry.Folder
+                    if (tile.tag != isFolder) {
+                        page.removeTileAt(index)
+                        tile = AppIconView(page.context).apply { useSurfaceLabel(); tag = isFolder }
+                        page.addTile(tile, index)
+                    }
+                    tile.visibility = VISIBLE
+                    bindEntry?.invoke(tile, entry)
+                } else {
+                    tile.visibility = GONE
+                }
             }
             page.showAppNames(showAppNames)
             page.iconScale = iconScale
@@ -158,7 +245,139 @@ internal class DrawerPager(context: Context, attrs: AttributeSet) : RecyclerView
 
     private class PageHolder(val page: Page) : ViewHolder(page)
 
-    private class Page(context: Context) : ViewGroup(context) {
+    private class Page(context: Context, private val onContentScrolled: (() -> Unit)?) : HorizontalScrollView(context) {
+        private val cells = Cells(context)
+        private val scroll = ScrollView(context)
+        private var columns = 1
+        private var rows = 1
+        private var style = DrawerLabelStyle()
+        private var touchX = 0f
+        private var boundPosition = RecyclerView.NO_POSITION
+        private var resetOnLayout = false
+
+        init {
+            isFillViewport = true
+            scroll.isFillViewport = true
+            scroll.setOnScrollChangeListener { _, _, _, _, _ -> onContentScrolled?.invoke() }
+            scroll.addView(cells, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            addView(scroll, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        }
+
+        val tileCount: Int get() = cells.tileCount
+        fun tileAt(index: Int): AppIconView? = cells.tileAt(index)
+        fun addTile(tile: AppIconView, index: Int = -1) = cells.addTile(tile, index)
+        fun removeTileAt(index: Int) = cells.removeTileAt(index)
+        fun indexOfTile(view: View): Int = cells.indexOfTile(view)
+
+        fun firstVisibleTile(): Int {
+            for (index in 0 until tileCount) {
+                val tile = tileAt(index) ?: continue
+                if (tile.visibility == VISIBLE && tile.getGlobalVisibleRect(Rect())) return index
+            }
+            return 0
+        }
+
+        fun revealTile(index: Int) {
+            val tile = tileAt(index) ?: return
+            val x = when {
+                tile.left < scrollX -> tile.left
+                tile.right > scrollX + width -> tile.right - width
+                else -> scrollX
+            }
+            val y = when {
+                tile.top < scroll.scrollY -> tile.top
+                tile.bottom > scroll.scrollY + scroll.height -> tile.bottom - scroll.height
+                else -> scroll.scrollY
+            }
+            scrollTo(x.coerceAtLeast(0), 0)
+            scroll.scrollTo(0, y.coerceAtLeast(0))
+        }
+
+        override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
+            super.onScrollChanged(l, t, oldl, oldt)
+            if (l != oldl) onContentScrolled?.invoke()
+        }
+
+        fun bindPosition(position: Int) {
+            if (boundPosition != position) {
+                boundPosition = position
+                resetOnLayout = true
+            }
+        }
+
+        fun setGrid(columns: Int, rows: Int) {
+            if (this.columns == columns && this.rows == rows) return
+            this.columns = columns
+            this.rows = rows
+            cells.setGrid(columns, rows)
+            requestLayout()
+        }
+
+        fun setLabelStyle(style: DrawerLabelStyle) {
+            this.style = style
+            cells.setLabelStyle(style)
+            requestLayout()
+        }
+
+        fun showAppNames(show: Boolean) = cells.showAppNames(show)
+
+        var iconScale: Float
+            get() = cells.iconScale
+            set(value) { cells.iconScale = value }
+
+        override fun onMeasure(widthSpec: Int, heightSpec: Int) {
+            val viewportWidth = MeasureSpec.getSize(widthSpec)
+            val viewportHeight = MeasureSpec.getSize(heightSpec)
+            val width = maxOf(viewportWidth, columns * ceil(48f * resources.displayMetrics.density).toInt())
+            if (scroll.minimumWidth != width) scroll.minimumWidth = width
+            if (cells.minimumWidth != width) cells.minimumWidth = width
+            val height = maxOf(viewportHeight, rows * drawerGridAccessibleRowHeight(context, style))
+            if (cells.minimumHeight != height) cells.minimumHeight = height
+            val scrollParams = scroll.layoutParams
+            if (scrollParams.width != width) {
+                scrollParams.width = width
+                scroll.layoutParams = scrollParams
+            }
+            val cellsParams = cells.layoutParams
+            if (cellsParams.height != height) {
+                cellsParams.height = height
+                cells.layoutParams = cellsParams
+            }
+            super.onMeasure(widthSpec, heightSpec)
+        }
+
+        override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+            super.onLayout(changed, left, top, right, bottom)
+            if (resetOnLayout) {
+                resetOnLayout = false
+                scroll.scrollTo(0, 0)
+                val start = if (layoutDirection == LAYOUT_DIRECTION_RTL) (cells.width - width).coerceAtLeast(0) else 0
+                scrollTo(start, 0)
+            }
+        }
+
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    touchX = event.x
+                    parent?.requestDisallowInterceptTouchEvent(canScrollHorizontally(-1) || canScrollHorizontally(1))
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.x - touchX
+                    val canScroll = canScrollHorizontally(-1) || canScrollHorizontally(1)
+                    val atEdge = (dx > 0 && !canScrollHorizontally(-1)) ||
+                        (dx < 0 && !canScrollHorizontally(1))
+                    parent?.requestDisallowInterceptTouchEvent(canScroll && !atEdge)
+                    touchX = event.x
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                    parent?.requestDisallowInterceptTouchEvent(false)
+            }
+            return super.dispatchTouchEvent(event)
+        }
+    }
+
+    private class Cells(context: Context) : ViewGroup(context) {
         private var columns = 1
         private var rows = 1
 
@@ -166,11 +385,31 @@ internal class DrawerPager(context: Context, attrs: AttributeSet) : RecyclerView
             descendantFocusability = FOCUS_AFTER_DESCENDANTS
         }
 
+        val tileCount: Int get() = childCount
+
+        fun tileAt(index: Int): AppIconView? = getChildAt(index) as? AppIconView
+
+        fun addTile(tile: AppIconView, index: Int = -1) = addView(tile, index)
+
+        fun removeTileAt(index: Int) = removeViewAt(index)
+
+        fun indexOfTile(view: View): Int {
+            var current = view
+            while (current.parent is View && current.parent !== this) {
+                current = current.parent as View
+            }
+            return indexOfChild(current)
+        }
+
         fun setGrid(columns: Int, rows: Int) {
             if (this.columns == columns && this.rows == rows) return
             this.columns = columns
             this.rows = rows
             requestLayout()
+        }
+
+        fun setLabelStyle(style: DrawerLabelStyle) {
+            for (index in 0 until childCount) (getChildAt(index) as AppIconView).setDrawerLabelStyle(style)
         }
 
         fun showAppNames(show: Boolean) {
@@ -188,8 +427,8 @@ internal class DrawerPager(context: Context, attrs: AttributeSet) : RecyclerView
             ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
 
         override fun onMeasure(widthSpec: Int, heightSpec: Int) {
-            val width = MeasureSpec.getSize(widthSpec)
-            val height = MeasureSpec.getSize(heightSpec)
+            val width = maxOf(MeasureSpec.getSize(widthSpec), minimumWidth)
+            val height = maxOf(MeasureSpec.getSize(heightSpec), minimumHeight)
             setMeasuredDimension(width, height)
             for (index in 0 until childCount) {
                 val tile = getChildAt(index)

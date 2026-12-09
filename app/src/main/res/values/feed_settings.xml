@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="feed_settings_title">Feed</string>
+    <string name="feed_settings_page_title">Feed page</string>
+    <string name="feed_settings_intro_title">Vesna Feed</string>
+    <string name="feed_settings_intro_detail">Vesna Feed brings apps, shortcuts, and cards together so you can reach them when you need them.</string>
+    <string name="feed_settings_advanced">Advanced</string>
+    <string name="feed_settings_directory_detail">Opening, suggestions, and feed search</string>
+    <string name="feed_settings_back">Back to settings</string>
+    <string name="feed_settings_section_opening">Settings</string>
+    <string name="feed_settings_before_first">Show before first page</string>
+    <string name="feed_settings_before_first_detail">Show Vesna Feed as an additional home screen page before the first.</string>
+    <string name="feed_settings_edge_swipe">Open from the screen edge</string>
+    <string name="feed_settings_edge_swipe_detail">Swipe inward from the edge to open the feed.</string>
+    <string name="feed_settings_section_suggestions">Layout</string>
+    <string name="feed_settings_frequent_apps">Frequently used apps</string>
+    <string name="feed_settings_frequent_apps_detail">Keep frequent apps near the top for quick access.</string>
+    <string name="feed_settings_frequent_apps_options">Frequent app options</string>
+    <string name="feed_settings_frequent_app_rows">App rows</string>
+    <string name="feed_settings_frequent_app_rows_detail">Choose the number of rows in Frequent app options.</string>
+    <string name="feed_settings_frequent_shortcuts">Frequently used shortcuts</string>
+    <string name="feed_settings_frequent_shortcuts_detail">Keep frequent shortcuts near the top for quick access.</string>
+    <string name="feed_settings_suggested_rows">Suggested shortcut rows</string>
+    <string name="feed_settings_suggested_rows_detail">Choose the number of suggested shortcut rows.</string>
+    <string name="feed_settings_decrease_app_rows">Decrease app rows</string>
+    <string name="feed_settings_increase_app_rows">Increase app rows</string>
+    <string name="feed_settings_decrease_shortcut_rows">Decrease suggested shortcut rows</string>
+    <string name="feed_settings_increase_shortcut_rows">Increase suggested shortcut rows</string>
+    <string name="feed_settings_keyboard">Show keyboard when opened</string>
+    <string name="feed_settings_keyboard_label">Show keyboard</string>
+    <string name="feed_settings_keyboard_detail">Immediately show the keyboard when Vesna Feed is opened.</string>
+    <string name="feed_settings_search_style">Search bar style</string>
+    <string name="feed_settings_search_bar_label">Search bar</string>
+    <string name="feed_settings_search_style_detail">Customize the appearance of the search bar in Vesna Feed.</string>
+    <string name="feed_settings_preview_label">Layout preview</string>
+    <string name="feed_settings_preview_description">Preview: %1$s, %2$s</string>
+    <plurals name="feed_settings_rows">
+        <item quantity="one">%d row</item>
+        <item quantity="other">%d rows</item>
+    </plurals>
+    <plurals name="feed_settings_columns">
+        <item quantity="one">%d column</item>
+        <item quantity="other">%d columns</item>
+    </plurals>
+</resources>

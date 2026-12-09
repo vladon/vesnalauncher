@@ -1,9 +1,12 @@
 package dev.vladon.vesna.launcher.workspace
 
+import kotlin.math.ceil
 import kotlin.math.floor
 
+data class WorkspacePosition(val x: Float, val y: Float)
+
 /** Workspace geometry, indexed row by row from the reading start edge. */
-data class GridCanvas(val columns: Int, val rows: Int) {
+data class GridCanvas(val columns: Int, val rows: Int, val subgrid: Boolean = false) {
     init {
         require(columns in MIN_COLUMNS..MAX_COLUMNS && rows in MIN_ROWS..MAX_ROWS)
     }
@@ -17,11 +20,9 @@ data class GridCanvas(val columns: Int, val rows: Int) {
     fun columnOf(cellIndex: Int): Int = cellIndex % columns
 
     internal fun rectangleMask(cell: Int, spanX: Int, spanY: Int): Int? {
-        if (!isValidCell(cell) || spanX <= 0 || spanY <= 0) return null
-        val column = columnOf(cell)
-        val row = rowOf(cell)
-        if (spanX > columns - column || spanY > rows - row) return null
-
+        if (!isValidCell(cell) || spanX <= 0 || spanY <= 0 ||
+            spanX > columns - columnOf(cell) || spanY > rows - rowOf(cell)
+        ) return null
         var mask = 0
         for (y in 0 until spanY) {
             for (x in 0 until spanX) {
@@ -29,6 +30,32 @@ data class GridCanvas(val columns: Int, val rows: Int) {
             }
         }
         return mask
+    }
+
+    fun position(cellIndex: Int, exactX: Float?, exactY: Float?): WorkspacePosition? {
+        if (!isValidCell(cellIndex) || (exactX == null) != (exactY == null)) return null
+        val x = exactX ?: columnOf(cellIndex).toFloat()
+        val y = exactY ?: rowOf(cellIndex).toFloat()
+        if (cellForPosition(x, y) != cellIndex) return null
+        return WorkspacePosition(x, y)
+    }
+
+    fun cellForPosition(x: Float, y: Float): Int? {
+        if (!x.isFinite() || !y.isFinite() || x < 0f || y < 0f ||
+            x > columns - 1 || y > rows - 1
+        ) return null
+        return floor(y).toInt() * columns + floor(x).toInt()
+    }
+
+    fun coveredCells(cellIndex: Int, exactX: Float?, exactY: Float?): Set<Int> {
+        val position = position(cellIndex, exactX, exactY) ?: return emptySet()
+        val cells = mutableSetOf<Int>()
+        for (row in floor(position.y).toInt() until ceil(position.y + 1f).toInt()) {
+            for (column in floor(position.x).toInt() until ceil(position.x + 1f).toInt()) {
+                cells.add(row * columns + column)
+            }
+        }
+        return cells
     }
 
     /**
@@ -66,7 +93,12 @@ data class GridCanvas(val columns: Int, val rows: Int) {
         const val MAX_ROWS = 6
         val DEFAULT = GridCanvas(columns = 4, rows = 5)
 
-        /** Favorites use a separate fixed capacity, regardless of workspace size. */
-        const val DOCK_CAPACITY = 4
+        /** Default favorite slots per dock page, independent of the workspace grid. */
+        const val DOCK_CAPACITY = 5
     }
 }
+
+internal fun workspaceRectanglesOverlap(
+    ax: Float, ay: Float, aw: Float, ah: Float,
+    bx: Float, by: Float, bw: Float, bh: Float,
+): Boolean = ax < bx + bw && bx < ax + aw && ay < by + bh && by < ay + ah

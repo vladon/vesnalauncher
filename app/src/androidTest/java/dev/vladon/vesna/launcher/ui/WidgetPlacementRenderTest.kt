@@ -10,6 +10,7 @@ import dev.vladon.vesna.launcher.data.WorkspacePageEntity
 import dev.vladon.vesna.launcher.data.WidgetEntity
 import dev.vladon.vesna.launcher.workspace.CellContent
 import dev.vladon.vesna.launcher.workspace.GridCanvas
+import dev.vladon.vesna.launcher.workspace.LauncherUiState
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -27,6 +28,45 @@ import org.junit.runner.RunWith
  */
 @RunWith(AndroidJUnit4::class)
 class WidgetPlacementRenderTest {
+
+    @Test
+    fun quarantinedWidgetNeverCreatesPreviewOrLiveHost() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.runOnMainSync {
+            val workspace = WorkspaceView(instrumentation.targetContext)
+            var providerCalls = 0
+            workspace.widgetViewProvider = {
+                providerCalls++
+                android.appwidget.AppWidgetHostView(instrumentation.targetContext)
+            }
+            val widget = WidgetEntity(appWidgetId = 1, providerPackage = "qa", providerClass = "qa.Widget",
+                pageId = 1, cellIndex = 0, spanX = 1, spanY = 1, ownerToken = null)
+            workspace.bind(GridCanvas.DEFAULT, mapOf(0 to CellContent.WidgetCell(widget)))
+            val unguardedBitmap = workspace.capturePageBitmapFor(
+                LauncherUiState(workspaceCells = mapOf(0 to CellContent.WidgetCell(widget))),
+            ) {
+                providerCalls++
+                android.appwidget.AppWidgetHostView(instrumentation.targetContext)
+            }
+            unguardedBitmap.recycle()
+            assertEquals(0, providerCalls)
+            workspace.widgetCanAttach = { false }
+            workspace.bind(GridCanvas.DEFAULT, mapOf(0 to CellContent.WidgetCell(widget)))
+            val size = android.view.View.MeasureSpec.makeMeasureSpec(800, android.view.View.MeasureSpec.EXACTLY)
+            workspace.measure(size, size)
+            workspace.layout(0, 0, 800, 800)
+            val bitmap = workspace.capturePageBitmapFor(
+                LauncherUiState(workspaceCells = mapOf(0 to CellContent.WidgetCell(widget))),
+            ) {
+                providerCalls++
+                android.appwidget.AppWidgetHostView(instrumentation.targetContext)
+            }
+            assertEquals(0, providerCalls)
+            val cell = workspace.findChildForCell(0) as WidgetCellView
+            assertTrue("The quarantined widget must retain a placeholder", cell.childCount > 0)
+            bitmap.recycle()
+        }
+    }
 
     @Test
     fun replacingWidgetAtSameCellReplacesItsHostView() {

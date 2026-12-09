@@ -1,6 +1,7 @@
 package dev.vladon.vesna.launcher.settings
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.annotation.StringRes
 import androidx.core.content.edit
 import dev.vladon.vesna.launcher.R
@@ -13,9 +14,156 @@ internal enum class DrawerLayoutMode(@StringRes val title: Int, val preferenceVa
     PAGED(R.string.settings_drawer_layout_paged, "paged"),
 }
 
+internal enum class DrawerTabBarPlacement(@StringRes val title: Int, val preferenceValue: String) {
+    NONE(R.string.settings_drawer_tab_bar_none, "none"),
+    TOP(R.string.settings_drawer_tab_bar_top, "top"),
+    BOTTOM(R.string.settings_drawer_tab_bar_bottom, "bottom"),
+}
+
+internal data class DrawerLabelStyle(
+    val visible: Boolean = true,
+    val fontScalePercent: Int = LabelFontScale.DEFAULT,
+    val font: LabelFont = LabelFont.CONDENSED,
+    val shadow: Boolean = false,
+    val singleLine: Boolean = true,
+)
+
+internal data class DrawerGrid(
+    val portraitRows: Int = 6,
+    val portraitColumns: Int = 5,
+    val landscapeRows: Int = 5,
+    val landscapeColumns: Int = 6,
+) {
+    fun rows(landscape: Boolean) = if (landscape) landscapeRows else portraitRows
+    fun columns(landscape: Boolean) = if (landscape) landscapeColumns else portraitColumns
+}
+
 /** Only drawer browsing consumes these keys; the launcher catalogue stays intact. */
-internal class DrawerPreferences(context: Context) {
+internal class DrawerPreferences(
+    context: Context,
+    private val upgradedInstall: (() -> Boolean)? = null,
+) {
+    private val appContext = context.applicationContext
     private val prefs = context.getSharedPreferences("vesna_launcher", Context.MODE_PRIVATE)
+
+    init {
+        initializeGrid()
+        initializeLabelStyle()
+        initializeWorkTab()
+    }
+
+    private fun initializeWorkTab() = synchronized(prefs) {
+        if (!prefs.contains(WORK_APPS_IN_OWN_TAB)) {
+            // The retired key has no release marker, so it cannot prove it was still in use.
+            prefs.edit {
+                putBoolean(WORK_APPS_IN_OWN_TAB, true)
+                remove(LEGACY_WORK_TAB)
+            }
+        }
+    }
+
+    private fun initializeGrid() = synchronized(prefs) {
+        if (!prefs.contains(GRID)) {
+            val wasUpdated = upgradedInstall?.invoke() ?: run {
+                val info = appContext.packageManager.getPackageInfo(appContext.packageName, 0)
+                info.firstInstallTime < info.lastUpdateTime
+            }
+            val legacy = wasUpdated || prefs.contains(LABELS_INITIALIZED) || prefs.contains(LAYOUT_MODE)
+            prefs.edit { putString(GRID, if (legacy) "auto" else "6,5,5,6") }
+        }
+    }
+
+    private fun initializeLabelStyle() = synchronized(prefs) {
+        if (!prefs.contains(LABELS_INITIALIZED)) {
+            val hasLegacyState = prefs.all.keys.any {
+                it != DockPreferences.FOLLOWS_HOME_ICON_SCALE && it != GRID && it != WORK_APPS_IN_OWN_TAB
+            }
+            val wasUpdated = upgradedInstall?.invoke() ?: run {
+                val info = appContext.packageManager.getPackageInfo(appContext.packageName, 0)
+                info.firstInstallTime < info.lastUpdateTime
+            }
+            prefs.edit {
+                if (!prefs.contains(LABEL_VISIBLE)) {
+                    putBoolean(LABEL_VISIBLE, prefs.getBoolean(AppearancePreferences.SHOW_APP_NAMES, true))
+                }
+                if (!prefs.contains(LABEL_FONT_SCALE_PERCENT)) {
+                    putInt(LABEL_FONT_SCALE_PERCENT, LabelFontScale.DEFAULT)
+                }
+                if (!prefs.contains(LABEL_FONT)) {
+                    val font = when {
+                        !hasLegacyState && !wasUpdated -> LabelFont.CONDENSED
+                        layoutMode == DrawerLayoutMode.LIST -> LabelFont.INTER_REGULAR
+                        else -> LabelFont.INTER_MEDIUM
+                    }
+                    putString(LABEL_FONT, font.preferenceValue)
+                }
+                if (!prefs.contains(LABEL_SHADOW)) putBoolean(LABEL_SHADOW, false)
+                if (!prefs.contains(LABEL_SINGLE_LINE)) putBoolean(LABEL_SINGLE_LINE, true)
+                putBoolean(LABELS_INITIALIZED, true)
+            }
+        }
+    }
+
+    var grid: DrawerGrid?
+        get() {
+            val saved = prefs.getString(GRID, null) ?: return null
+            if (saved == "auto") return null
+            val values = saved.split(',').map { it.toIntOrNull() ?: return null }
+            if (values.size != 4 || values.any { it !in 1..12 }) return null
+            return DrawerGrid(values[0], values[1], values[2], values[3])
+        }
+        set(value) {
+            require(value == null || listOf(
+                value.portraitRows, value.portraitColumns, value.landscapeRows, value.landscapeColumns,
+            ).all { it in 1..12 })
+            prefs.edit {
+                putString(GRID, value?.let {
+                    listOf(it.portraitRows, it.portraitColumns, it.landscapeRows, it.landscapeColumns).joinToString(",")
+                } ?: "auto")
+            }
+        }
+
+    var tabBarPlacement: DrawerTabBarPlacement
+        get() = synchronized(prefs) {
+            val saved = prefs.getString(TAB_BAR_PLACEMENT, null)
+            if (saved != null) {
+                DrawerTabBarPlacement.entries.firstOrNull { it.preferenceValue == saved }
+                    ?: DrawerTabBarPlacement.NONE
+            } else {
+                val isUpgrade = upgradedInstall?.invoke() ?: run {
+                    val info = appContext.packageManager.getPackageInfo(appContext.packageName, 0)
+                    info.firstInstallTime < info.lastUpdateTime
+                }
+                val placement = if (isUpgrade) DrawerTabBarPlacement.TOP else DrawerTabBarPlacement.NONE
+                prefs.edit { putString(TAB_BAR_PLACEMENT, placement.preferenceValue) }
+                placement
+            }
+        }
+        set(value) = synchronized(prefs) {
+            prefs.edit { putString(TAB_BAR_PLACEMENT, value.preferenceValue) }
+        }
+
+    fun showTabBarForFirstCustomTab() = synchronized(prefs) {
+        if (tabBarPlacement == DrawerTabBarPlacement.NONE) {
+            tabBarPlacement = DrawerTabBarPlacement.TOP
+        }
+    }
+
+    var workAppsInOwnTab: Boolean
+        get() = prefs.getBoolean(WORK_APPS_IN_OWN_TAB, true)
+        set(value) = prefs.edit { putBoolean(WORK_APPS_IN_OWN_TAB, value) }
+
+    var foldersFirst: Boolean
+        get() {
+            if (prefs.contains(FOLDERS_FIRST)) return prefs.getBoolean(FOLDERS_FIRST, true)
+            val isUpgrade = upgradedInstall?.invoke() ?: appContext.packageManager
+                .getPackageInfo(appContext.packageName, 0)
+                .let { it.firstInstallTime < it.lastUpdateTime }
+            val foldersFirst = !isUpgrade
+            prefs.edit { putBoolean(FOLDERS_FIRST, foldersFirst) }
+            return foldersFirst
+        }
+        set(value) = prefs.edit { putBoolean(FOLDERS_FIRST, value) }
 
     var layoutMode: DrawerLayoutMode
         get() {
@@ -23,6 +171,14 @@ internal class DrawerPreferences(context: Context) {
             return DrawerLayoutMode.entries.firstOrNull { it.preferenceValue == saved } ?: DrawerLayoutMode.GRID
         }
         set(value) = prefs.edit { putString(LAYOUT_MODE, value.preferenceValue) }
+
+    var showFrequentApps: Boolean
+        get() = prefs.getBoolean(SHOW_FREQUENT_APPS, true)
+        set(value) = prefs.edit { putBoolean(SHOW_FREQUENT_APPS, value) }
+
+    var fastScrollbar: Boolean
+        get() = prefs.getBoolean(FAST_SCROLLBAR, true)
+        set(value) = prefs.edit { putBoolean(FAST_SCROLLBAR, value) }
 
     var closeOnLaunch: Boolean
         get() = prefs.getBoolean(CLOSE_ON_LAUNCH, false)
@@ -55,13 +211,29 @@ internal class DrawerPreferences(context: Context) {
 
     /** The drawer's own artwork size, kept for when it stops following Home. */
     var iconScalePercent: Int
-        get() = IconScale.coerce(prefs.getInt(ICON_SCALE_PERCENT, IconScale.DEFAULT))
+        get() = prefs.getInt(ICON_SCALE_PERCENT, IconScale.DEFAULT).coerceIn(IconScale.DRAWER_MIN, IconScale.DRAWER_MAX)
         set(value) = prefs.edit { putInt(ICON_SCALE_PERCENT, value) }
 
     /** On by default, which keeps the drawer looking as it did before the setting existed. */
     var followsHomeIconScale: Boolean
         get() = prefs.getBoolean(FOLLOWS_HOME_ICON_SCALE, true)
         set(value) = prefs.edit { putBoolean(FOLLOWS_HOME_ICON_SCALE, value) }
+
+    var labelStyle: DrawerLabelStyle
+        get() = DrawerLabelStyle(
+            visible = prefs.getBoolean(LABEL_VISIBLE, true),
+            fontScalePercent = LabelFontScale.coerce(prefs.getInt(LABEL_FONT_SCALE_PERCENT, LabelFontScale.DEFAULT)),
+            font = LabelFont.fromPreference(prefs.getString(LABEL_FONT, null)),
+            shadow = prefs.getBoolean(LABEL_SHADOW, false),
+            singleLine = prefs.getBoolean(LABEL_SINGLE_LINE, true),
+        )
+        set(value) = prefs.edit {
+            putBoolean(LABEL_VISIBLE, value.visible)
+            putInt(LABEL_FONT_SCALE_PERCENT, LabelFontScale.coerce(value.fontScalePercent))
+            putString(LABEL_FONT, value.font.preferenceValue)
+            putBoolean(LABEL_SHADOW, value.shadow)
+            putBoolean(LABEL_SINGLE_LINE, value.singleLine)
+        }
 
     var hiddenApps: Set<AppKey>
         get() = prefs.getStringSet(HIDDEN_APPS, null)?.mapNotNullTo(HashSet(), ::parseDrawerKey).orEmpty()
@@ -75,14 +247,33 @@ internal class DrawerPreferences(context: Context) {
             }
         }
 
+    fun registerListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) =
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+
+    fun unregisterListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) =
+        prefs.unregisterOnSharedPreferenceChangeListener(listener)
+
     companion object {
+        internal const val WORK_APPS_IN_OWN_TAB = "drawer_work_apps_in_own_tab"
+        private const val LEGACY_WORK_TAB = "drawer_work_tab"
+        internal const val FOLDERS_FIRST = "drawer_folders_first"
+        internal const val GRID = "drawer_grid"
+        internal const val LABELS_INITIALIZED = "drawer_labels_initialized"
+        internal const val LABEL_VISIBLE = "drawer_label_visible"
+        internal const val LABEL_FONT_SCALE_PERCENT = "drawer_label_font_scale_percent"
+        internal const val LABEL_FONT = "drawer_label_font"
+        internal const val LABEL_SHADOW = "drawer_label_shadow"
+        internal const val LABEL_SINGLE_LINE = "drawer_label_single_line"
         private const val CLOSE_ON_LAUNCH = "drawer_close_on_launch"
-        private const val HIDDEN_APPS = "drawer_hidden_apps"
+        internal const val HIDDEN_APPS = "drawer_hidden_apps"
+        internal const val SHOW_FREQUENT_APPS = "drawer_show_frequent_apps"
+        internal const val FAST_SCROLLBAR = "drawer_fast_scrollbar"
         private const val KEYBOARD_ON_OPEN = "drawer_keyboard_on_open"
         private const val EXTERNAL_SEARCH_ACTIONS = "drawer_external_search_actions"
-        private const val FOLLOWS_HOME_ICON_SCALE = "drawer_icon_follows_home_icon_scale"
-        private const val ICON_SCALE_PERCENT = "drawer_icon_scale_percent"
+        internal const val FOLLOWS_HOME_ICON_SCALE = "drawer_icon_follows_home_icon_scale"
+        internal const val ICON_SCALE_PERCENT = "drawer_icon_scale_percent"
         private const val LAYOUT_MODE = "drawer_layout_mode"
+        internal const val TAB_BAR_PLACEMENT = "drawer_tab_bar_placement"
         private const val REMEMBER_POSITION = "drawer_remember_position"
         private const val NOTIFICATION_DOTS = "notification_dots_enabled"
         private const val BACKGROUND = "drawer_background"

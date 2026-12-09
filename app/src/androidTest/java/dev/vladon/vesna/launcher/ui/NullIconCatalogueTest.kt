@@ -7,6 +7,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import dev.vladon.vesna.launcher.R
 import dev.vladon.vesna.launcher.apps.AppKey
 import dev.vladon.vesna.launcher.apps.LauncherApp
+import dev.vladon.vesna.launcher.workspace.DockEntry
 import dev.vladon.vesna.launcher.workspace.DockPin
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -60,7 +61,7 @@ class NullIconCatalogueTest {
         instrumentation.runOnMainSync {
             result = runCatching {
                 val dock = sized(DockView(instrumentation.targetContext))
-                dock.bind(listOf(DockPin(1L, withoutIcon), DockPin(2L, withIcon)))
+                dock.bind(listOf(DockEntry.App(DockPin(1L, withoutIcon)), DockEntry.App(DockPin(2L, withIcon))))
                 assertEquals(2, dock.childCount)
                 assertTrue(
                     "The pending-icon pin keeps its description",

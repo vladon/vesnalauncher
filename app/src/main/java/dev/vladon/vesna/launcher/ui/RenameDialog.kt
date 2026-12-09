@@ -1,5 +1,6 @@
 package dev.vladon.vesna.launcher.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,6 +39,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -55,17 +61,22 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import dev.vladon.vesna.launcher.R
 import kotlinx.coroutines.flow.first
 
-internal class RenameEditorState(initialValue: String) {
-    val draft = TextFieldState(initialValue, TextRange(0, initialValue.length))
+internal class RenameEditorState(initialValue: String, selectAll: Boolean = true) {
+    val draft = TextFieldState(initialValue, TextRange(if (selectAll) 0 else initialValue.length, initialValue.length))
     var showValueError by mutableStateOf(false)
+    var keyboardRequested by mutableStateOf(false)
+    var saving by mutableStateOf(false)
+    var saveFailed by mutableStateOf(false)
 }
 
 /**
- * The shared Material rename editor: a folder title on Home, or a per-pin label
- * (an ordinary app pin or a saved action pin). The draft must not be blank.
+ * The shared Material name editor for a saved action pin. The draft must not be blank.
  * [onReset], when provided, restores the default name — clearing a label
  * override — instead of saving the draft.
  */
@@ -89,8 +100,20 @@ internal fun VesnaRenameDialog(
         }
     }
 
+    val submit: () -> Unit = {
+        if (!editor.saving) {
+            val value = draft.text.toString().trim()
+            if (value.isEmpty()) {
+                editor.showValueError = true
+                focusRequester.requestFocus()
+            } else {
+                onSave(value)
+            }
+        }
+    }
+
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!editor.saving) onDismiss() },
         properties = DialogProperties(
             dismissOnClickOutside = false,
             usePlatformDefaultWidth = false,
@@ -100,12 +123,28 @@ internal fun VesnaRenameDialog(
     ) {
         val window = (LocalView.current.parent as DialogWindowProvider).window
         val keyboard = LocalSoftwareKeyboardController.current
+        val handleBack: () -> Unit = {
+            if (ViewCompat.getRootWindowInsets(window.decorView)?.isVisible(WindowInsetsCompat.Type.ime()) == true) {
+                WindowCompat.getInsetsController(window, window.decorView).hide(WindowInsetsCompat.Type.ime())
+            } else {
+                if (!editor.saving) onDismiss()
+            }
+        }
+        BackHandler(onBack = handleBack)
         SideEffect { window.setDimAmount(0.32f) }
-        Box(Modifier.fillMaxSize()) {
+        // Intercept Back before the selected text field consumes it to clear selection.
+        Box(Modifier.fillMaxSize().onPreviewKeyEvent { event ->
+            if (event.key == Key.Back && event.type == KeyEventType.KeyUp) {
+                if (!event.nativeKeyEvent.isCanceled) handleBack()
+                true
+            } else {
+                false
+            }
+        }) {
             // The window covers the display to receive IME insets. Keep outside taps
             // dismissible without making the backdrop an accessibility focus stop.
             Box(Modifier.matchParentSize().pointerInput(onDismiss) {
-                detectTapGestures { onDismiss() }
+                detectTapGestures { if (!editor.saving) onDismiss() }
             })
             BoxWithConstraints(
                 modifier = Modifier.fillMaxSize().safeDrawingPadding(),
@@ -117,16 +156,10 @@ internal fun VesnaRenameDialog(
                         MaterialTheme.typography.bodySmall.lineHeight.toDp() + 32.dp
                 }
                 val compactField = availableHeight < standardFieldHeight
-                val submit: () -> Unit = {
-                    val value = draft.text.toString().trim()
-                    if (value.isEmpty()) {
-                        editor.showValueError = true
-                        focusRequester.requestFocus()
-                        // In this space the keyboard leaves room for the field, not its error.
-                        if (compactField) keyboard?.hide()
-                    } else {
-                        onSave(value)
-                    }
+                val submitFromField: () -> Unit = {
+                    submit()
+                    // In this space the keyboard leaves room for the field, not its error.
+                    if (compactField && draft.text.isBlank()) keyboard?.hide()
                 }
                 Surface(
                     modifier = Modifier.width((maxWidth - 48.dp).coerceIn(280.dp, 560.dp)),
@@ -144,6 +177,7 @@ internal fun VesnaRenameDialog(
                         Spacer(Modifier.height(16.dp))
                         OutlinedTextField(
                             state = draft,
+                            enabled = !editor.saving,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .focusRequester(focusRequester)
@@ -164,12 +198,19 @@ internal fun VesnaRenameDialog(
                                 capitalization = KeyboardCapitalization.Sentences,
                                 imeAction = ImeAction.Done,
                             ),
-                            onKeyboardAction = { submit() },
+                            onKeyboardAction = { submitFromField() },
                         )
                         if (showValueError) {
                             Text(
                                 text = errorMessage,
                                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp),
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        if (editor.saveFailed) {
+                            Text(
+                                text = stringResource(R.string.rename_save_retry),
                                 color = MaterialTheme.colorScheme.error,
                                 style = MaterialTheme.typography.bodySmall,
                             )
@@ -181,14 +222,14 @@ internal fun VesnaRenameDialog(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             if (onReset != null) {
-                                TextButton(onClick = onReset) {
+                                TextButton(onClick = onReset, enabled = !editor.saving) {
                                     Text(stringResource(R.string.rename_reset))
                                 }
                             }
-                            TextButton(onClick = onDismiss) {
+                            TextButton(onClick = onDismiss, enabled = !editor.saving) {
                                 Text(stringResource(android.R.string.cancel))
                             }
-                            TextButton(onClick = submit) {
+                            TextButton(onClick = submitFromField, enabled = !editor.saving) {
                                 Text(stringResource(R.string.rename_save))
                             }
                         }

@@ -1,0 +1,31 @@
+<resources>
+    <string name="feed_media_title">Медиаплеер</string>
+    <string name="feed_media_consent">Разрешить этой карточке читать активные медиасеансы и управлять воспроизведением? Сведения остаются на устройстве и не сохраняются.</string>
+    <string name="feed_media_allow">Разрешить управление</string>
+    <string name="feed_media_permission">Для отображения медиасеансов и управления ими нужен доступ к уведомлениям. Включите Vesna в настройках доступа к уведомлениям.</string>
+    <string name="feed_media_open_settings">Открыть доступ к уведомлениям</string>
+    <string name="feed_media_empty">Нет активного медиасеанса. Начните воспроизведение в медиаприложении.</string>
+    <string name="feed_media_unknown_title">Название неизвестно</string>
+    <string name="feed_media_play">Воспроизвести</string>
+    <string name="feed_media_pause">Пауза</string>
+    <string name="feed_media_previous">Назад</string>
+    <string name="feed_media_next">Далее</string>
+    <string name="feed_media_seek">Позиция воспроизведения</string>
+    <string name="feed_media_settings">Управление медиа</string>
+    <string name="feed_media_feed">Лента</string>
+    <string name="feed_media_drawer">Меню приложений</string>
+    <string name="feed_media_show_playing">Показывать при воспроизведении</string>
+    <string name="feed_media_excluded">Отключённые приложения</string>
+    <string name="feed_media_excluded_detail">Не показывать карточку медиа для этих приложений</string>
+    <string name="feed_media_layout">Вид</string>
+    <string name="feed_media_compact">Компактный вид</string>
+    <string name="feed_media_compact_detail">Переключить вид можно также в карточке.</string>
+    <string name="feed_media_expand">Развернуть</string>
+    <string name="feed_media_collapse">Свернуть</string>
+    <string name="feed_media_actions">Дополнительные действия</string>
+    <string name="feed_media_search">Поиск</string>
+    <string name="feed_media_search_detail">Открыть поиск в медиаприложении, если он поддерживается.</string>
+    <string name="feed_media_share">Поделиться</string>
+    <string name="feed_media_share_detail">Поделиться ссылкой или названием и исполнителем текущего трека.</string>
+    <string name="feed_media_action_unavailable">Нет приложения для этого действия.</string>
+</resources>

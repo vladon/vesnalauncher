@@ -10,6 +10,18 @@ interface WorkspaceItemDao {
     @Query("SELECT * FROM workspace_items")
     suspend fun getAll(): List<WorkspaceItemEntity>
 
+    @Query("SELECT * FROM workspace_items WHERE id = :id")
+    suspend fun getById(id: Long): WorkspaceItemEntity?
+
+    @Query("SELECT COALESCE(SUM(LENGTH(iconOverride)), 0) FROM workspace_items WHERE id != :excludedId")
+    suspend fun iconOverrideCharsExcluding(excludedId: Long): Long
+
+    @Query("SELECT EXISTS(SELECT 1 FROM workspace_items WHERE configuredToken = :token)")
+    suspend fun hasConfiguredToken(token: String): Boolean
+
+    @Query("SELECT legacyId FROM workspace_items WHERE legacyId IS NOT NULL AND legacyRecreate = 0")
+    suspend fun liveLegacyIds(): List<String>
+
     @Query(
         "SELECT EXISTS(SELECT 1 FROM workspace_items WHERE id = :id AND pageId = :pageId " +
             "AND cellIndex = :cell AND container != 'DOCK' AND folderId IS NULL AND shortcutId IS NULL)",
@@ -31,11 +43,11 @@ interface WorkspaceItemDao {
     @Insert
     suspend fun insertAll(items: List<WorkspaceItemEntity>)
 
-    @Query("UPDATE workspace_items SET cellIndex = :cellIndex WHERE id = :id")
+    @Query("UPDATE workspace_items SET cellIndex = :cellIndex, exactX = NULL, exactY = NULL WHERE id = :id")
     suspend fun updateCellIndex(id: Long, cellIndex: Int)
 
-    @Query("UPDATE workspace_items SET cellIndex = :cell, pageId = :pageId WHERE id = :id")
-    suspend fun updateWorkspacePosition(id: Long, cell: Int, pageId: Long)
+    @Query("UPDATE workspace_items SET cellIndex = :cell, pageId = :pageId, exactX = :exactX, exactY = :exactY WHERE id = :id")
+    suspend fun updateWorkspacePosition(id: Long, cell: Int, pageId: Long, exactX: Float? = null, exactY: Float? = null)
 
     /**
      * Places the entry at top level atomically: container, grid/dock cell and
@@ -46,24 +58,19 @@ interface WorkspaceItemDao {
      */
     @Query(
         "UPDATE workspace_items SET container = :container, cellIndex = :cellIndex, " +
-            "pageId = :pageId, folderId = NULL WHERE id = :id",
+            "pageId = :pageId, folderId = NULL, exactX = :exactX, exactY = :exactY WHERE id = :id",
     )
-    suspend fun updatePlacement(id: Long, container: String, cellIndex: Int, pageId: Long?)
+    suspend fun updatePlacement(id: Long, container: String, cellIndex: Int, pageId: Long?, exactX: Float? = null, exactY: Float? = null)
 
-    /**
-     * Moves the entry into a folder; folder members carry no page (`pageId` cleared).
-     * Leaves the existing container unchanged, so a dock-origin member is still a folder
-     * member rather than a top-level dock pin.
-     */
-    @Query("UPDATE workspace_items SET folderId = :folderId, pageId = NULL WHERE id = :id")
+    /** Moves the entry into a folder; folder members carry no page (`pageId` cleared). */
+    @Query("UPDATE workspace_items SET folderId = :folderId, pageId = NULL, exactX = NULL, exactY = NULL WHERE id = :id")
     suspend fun updateFolder(id: Long, folderId: Long)
 
     @Query("DELETE FROM workspace_items WHERE id = :id")
     suspend fun deleteById(id: Long)
 
-    /** Clears every pin; restore must preserve or reject non-personal pins before calling this. */
-    @Query("DELETE FROM workspace_items")
-    suspend fun deleteAll()
+    @Query("DELETE FROM workspace_items WHERE userSerial = 0")
+    suspend fun deletePersonal()
 
 
     @Query("DELETE FROM workspace_items WHERE folderId = :folderId")
@@ -74,6 +81,7 @@ interface WorkspaceItemDao {
         "DELETE FROM workspace_items WHERE id = (" +
             "SELECT id FROM workspace_items WHERE packageName = :packageName AND className = :className " +
             "AND userSerial = :userSerial AND shortcutId IS :shortcutId " +
+            "AND legacyId IS :legacyId AND (:expectedPinId IS NULL OR id = :expectedPinId) " +
             "AND pageId = :pageId AND cellIndex = :cell " +
             "AND container != 'DOCK' AND folderId IS NULL ORDER BY id LIMIT 1)",
     )
@@ -84,6 +92,8 @@ interface WorkspaceItemDao {
         shortcutId: String?,
         pageId: Long,
         cell: Int,
+        legacyId: String?,
+        expectedPinId: Long?,
     ): Int
 
     @Query("DELETE FROM workspace_items WHERE id = :id AND container = 'DOCK' AND folderId IS NULL")
@@ -91,12 +101,18 @@ interface WorkspaceItemDao {
 
     @Query(
         "SELECT DISTINCT folderId FROM workspace_items " +
-            "WHERE packageName = :packageName AND userSerial = :userSerial AND folderId IS NOT NULL",
+            "WHERE packageName = :packageName AND userSerial = :userSerial AND folderId IS NOT NULL AND restoredPending = 0",
     )
     suspend fun folderIdsForPackage(packageName: String, userSerial: Long): List<Long>
 
-    @Query("DELETE FROM workspace_items WHERE packageName = :packageName AND userSerial = :userSerial")
+    @Query("DELETE FROM workspace_items WHERE packageName = :packageName AND userSerial = :userSerial AND restoredPending = 0")
     suspend fun deleteByPackage(packageName: String, userSerial: Long)
+
+    @Query("SELECT * FROM workspace_items WHERE restoredPending = 1")
+    suspend fun restoredPendingItems(): List<WorkspaceItemEntity>
+
+    @Query("UPDATE workspace_items SET restoredPending = 0 WHERE restoredPending = 1 AND id IN (:ids)")
+    suspend fun clearRestoredPending(ids: List<Long>)
 
     /** Real snapshot of the pinned action IDs of one publisher package in one profile. */
     @Query(
@@ -108,4 +124,13 @@ interface WorkspaceItemDao {
     /** Per-pin rename; `label = NULL` clears the override. Returns the row count written. */
     @Query("UPDATE workspace_items SET customLabel = :label WHERE id = :id")
     suspend fun updateCustomLabel(id: Long, label: String?): Int
+
+    @Query("UPDATE workspace_items SET swipePackage = :packageName, swipeClass = :className, swipeUserSerial = :userSerial, swipeDownPackage = :downPackageName, swipeDownClass = :downClassName, swipeDownUserSerial = :downUserSerial WHERE id = :id")
+    suspend fun updatePinSwipe(id: Long, packageName: String?, className: String?, userSerial: Long?, downPackageName: String?, downClassName: String?, downUserSerial: Long?): Int
+
+    @Query("UPDATE workspace_items SET customLabel = :label, swipePackage = :packageName, swipeClass = :className, swipeUserSerial = :userSerial, swipeDownPackage = :downPackageName, swipeDownClass = :downClassName, swipeDownUserSerial = :downUserSerial WHERE id = :id")
+    suspend fun updatePinEdit(id: Long, label: String?, packageName: String?, className: String?, userSerial: Long?, downPackageName: String?, downClassName: String?, downUserSerial: Long?): Int
+
+    @Query("UPDATE workspace_items SET iconOverride = :icon WHERE id = :id")
+    suspend fun updateIconOverride(id: Long, icon: String?): Int
 }

@@ -1,0 +1,181 @@
+package dev.vladon.vesna.launcher.ui
+
+import android.content.SharedPreferences
+import dev.vladon.vesna.launcher.apps.AppKey
+import dev.vladon.vesna.launcher.apps.LauncherApp
+import dev.vladon.vesna.launcher.search.searchKey
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Collections
+import java.util.WeakHashMap
+
+internal data class FeedCard(val name: String, val actions: List<AppKey>, val featured: AppKey? = null) {
+    private val nameKey = searchKey(name)
+
+    fun matches(normalizedQuery: String): Boolean = nameKey.contains(normalizedQuery)
+
+    companion object {
+        const val MAX_ACTIONS = 6
+    }
+}
+
+internal class FeedCards(private val preferences: SharedPreferences) {
+    fun load(): List<FeedCard> = synchronized(preferences) {
+        saveStates[preferences]?.pending?.previousCards ?: readCards(preferences.getString("cards", null) ?: "[]")
+    }
+
+    private fun readCards(value: String): List<FeedCard> {
+        val cards = JSONArray(value)
+        return List(cards.length()) { index ->
+            val card = cards.getJSONObject(index)
+            val actions = card.getJSONArray("actions")
+            val featured = card.optJSONObject("featured")
+            FeedCard(card.getString("name"), List(actions.length()) { actionIndex ->
+                val action = actions.getJSONObject(actionIndex)
+                readKey(action)
+            }, featured?.let { readKey(it) })
+        }
+    }
+
+    fun save(cards: List<FeedCard>): Boolean = synchronized(preferences) {
+        if (!recoverFailedSave()) return@synchronized false
+        val previous = preferences.getString("cards", null)
+        val previousCards = readCards(previous ?: "[]")
+        val array = JSONArray()
+        for (card in cards) {
+            val actions = JSONArray()
+            for (key in card.actions) {
+                actions.put(writeKey(key))
+            }
+            array.put(
+                JSONObject().put("name", card.name).put("actions", actions).apply {
+                    card.featured?.let {
+                        put("featured", writeKey(it))
+                    }
+                }
+            )
+        }
+        val encoded = array.toString()
+        // A failed commit may still alter memory or reach disk.
+        val state = saveStates[preferences] ?: SaveState().also { saveStates[preferences] = it }
+        state.pending = FailedSave(previous, previousCards, encoded)
+        val saved = try {
+            preferences.edit().putString("cards", encoded).commit()
+        } catch (failure: Throwable) {
+            try {
+                recoverFailedSave()
+            } catch (rollbackFailure: Throwable) {
+                if (failure !== rollbackFailure) failure.addSuppressed(rollbackFailure)
+            }
+            throw failure
+        }
+        if (saved) {
+            state.pending = null
+            if (state.uncertainCards.isEmpty()) saveStates.remove(preferences)
+        } else {
+            recoverFailedSave()
+        }
+        saved
+    }
+
+    fun recoveryCards(): List<FeedCard> = synchronized(preferences) {
+        val state = saveStates[preferences] ?: return@synchronized emptyList()
+        val pending = state.pending
+        if (pending == null || pending.retained) state.uncertainCards.toList()
+        else state.uncertainCards + pending.previousCards + readCards(pending.attempted)
+    }
+
+    fun recoverFailedSave(): Boolean = synchronized(preferences) {
+        val state = saveStates[preferences] ?: return@synchronized true
+        val failed = state.pending ?: return@synchronized true
+        val restored = try {
+            val editor = preferences.edit()
+            if (failed.previous == null) editor.remove("cards") else editor.putString("cards", failed.previous)
+            editor.commit()
+        } catch (failure: Throwable) {
+            retainUncertain(state, failed)
+            throw failure
+        }
+        if (!restored) {
+            retainUncertain(state, failed)
+            return@synchronized false
+        }
+        state.pending = null
+        if (state.uncertainCards.isEmpty()) saveStates.remove(preferences)
+        true
+    }
+
+    private fun retainUncertain(state: SaveState, failed: FailedSave) {
+        if (failed.retained) return
+        // Both pin sets stay protected until process restart, even if rollback later succeeds.
+        state.uncertainCards.addAll(failed.previousCards)
+        state.uncertainCards.addAll(readCards(failed.attempted))
+        failed.retained = true
+    }
+
+    fun recordLaunch(key: AppKey) {
+        if (key.shortcutId != null || key.legacyId != null) return
+        val usage = JSONArray(preferences.getString("usage", "[]") ?: "[]")
+        val entry = (0 until usage.length())
+            .map { usage.getJSONObject(it) }
+            .firstOrNull { readKey(it) == key }
+            ?: writeKey(key).also { usage.put(it) }
+        entry.put("count", entry.optLong("count", 0L) + 1L)
+        val sequence = preferences.getLong("usage_sequence", 0L) + 1L
+        entry.put("last", sequence)
+        preferences.edit().putString("usage", usage.toString()).putLong("usage_sequence", sequence).apply()
+    }
+
+    fun usageSnapshot(): Map<AppKey, SearchUsage> {
+        val usage = JSONArray(preferences.getString("usage", "[]") ?: "[]")
+        return buildMap {
+            for (index in 0 until usage.length()) {
+                val entry = usage.getJSONObject(index)
+                put(readKey(entry), SearchUsage(entry.optLong("count", 0L), entry.optLong("last", 0L)))
+            }
+        }
+    }
+
+    fun frequentApps(apps: Map<AppKey, LauncherApp>, hidden: Set<AppKey>): List<LauncherApp> =
+        usageSnapshot().entries
+            .filter { (key, _) -> key !in hidden && key in apps }
+            .sortedWith(compareByDescending<Map.Entry<AppKey, SearchUsage>> { it.value.count }.thenByDescending { it.value.last })
+            .take(6)
+            .mapNotNull { apps[it.key] }
+
+    fun frequentFeedApps(apps: Map<AppKey, LauncherApp>, hidden: Set<AppKey>, limit: Int): List<LauncherApp> =
+        usageSnapshot().entries
+            .filter { (key, usage) ->
+                usage.count > 0 && key in apps && key !in hidden && key.shortcutId == null && key.legacyId == null
+            }
+            .sortedWith(compareByDescending<Map.Entry<AppKey, SearchUsage>> { it.value.count }.thenByDescending { it.value.last })
+            .take(limit)
+            .mapNotNull { apps[it.key] }
+
+    private fun readKey(json: JSONObject): AppKey = AppKey(
+        json.getString("package"), json.getString("class"), json.getLong("user"),
+        if (json.isNull("shortcut")) null else json.getString("shortcut")
+    )
+
+    private fun writeKey(key: AppKey): JSONObject =
+        JSONObject().put("package", key.packageName).put("class", key.className)
+            .put("user", key.userSerial).apply {
+                key.shortcutId?.let { put("shortcut", it) }
+            }
+
+    private data class FailedSave(
+        val previous: String?,
+        val previousCards: List<FeedCard>,
+        val attempted: String,
+        var retained: Boolean = false
+    )
+
+    private class SaveState {
+        var pending: FailedSave? = null
+        val uncertainCards = mutableListOf<FeedCard>()
+    }
+
+    private companion object {
+        val saveStates = Collections.synchronizedMap(WeakHashMap<SharedPreferences, SaveState>())
+    }
+}

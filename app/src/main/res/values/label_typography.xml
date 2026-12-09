@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="label_typography_normal">Normal</string>
+    <string name="label_typography_medium">Medium</string>
+    <string name="label_typography_condensed">Condensed</string>
+    <string name="label_typography_light">Light</string>
+    <string name="label_typography_inter_medium">Inter Medium</string>
+    <string name="label_typography_inter_regular">Inter Regular</string>
+    <string name="label_typography_nunito">Nunito</string>
+</resources>

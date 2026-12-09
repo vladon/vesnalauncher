@@ -4,7 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-/** Page arithmetic of the horizontal folder pager (#133). */
+/** Page arithmetic of the folder pager (#133). */
 class FolderPagingTest {
     @Test
     fun `fling advances one page and clamps at both ends`() {

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="search_history_frequent">Частые</string>
+    <string name="search_history_recent">Недавние</string>
+    <string name="search_history_new_updated">Новые и обновлённые</string>
+</resources>

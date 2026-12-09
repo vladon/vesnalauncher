@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="feed_title">Vesna feed</string>
+    <string name="feed_more">More options</string>
+    <string name="feed_settings">Vesna Settings</string>
+    <string name="feed_no_frequent_apps">No frequent apps</string>
+    <string name="feed_no_results">No matching apps or cards</string>
+    <string name="feed_add_card">Add card</string>
+    <string name="feed_card_details">Card details</string>
+    <string name="feed_card_name">Card name</string>
+    <string name="feed_card_preview">Card preview</string>
+    <string name="feed_actions">Actions</string>
+    <string name="feed_actions_detail">Pin up to 6 apps or shortcuts to your card.</string>
+    <string name="feed_add_action">Add action</string>
+    <string name="feed_no_available_apps">No available apps or shortcuts</string>
+    <string name="feed_save">Save</string>
+    <string name="feed_edit_card">Edit %1$s</string>
+    <string name="feed_remove_action">Remove %1$s</string>
+    <string name="feed_delete_card">Delete card</string>
+    <string name="feed_confirm_delete">Delete “%1$s”?</string>
+    <string name="feed_unavailable_app">App unavailable (%1$s)</string>
+    <string name="feed_back">Back to feed</string>
+    <string name="feed_cards_manager">Cards</string>
+    <string name="feed_featured">Featured content</string>
+    <string name="feed_featured_detail">Choose an app or shortcut to feature in your card (optional).</string>
+    <string name="feed_add_featured">Add featured action</string>
+    <string name="feed_replace_featured">Change featured action</string>
+    <string name="feed_empty_cards">No cards yet</string>
+    <string name="feed_calendar_title">Calendar</string>
+    <string name="feed_calendar_permission">See your upcoming events by granting calendar permission.</string>
+    <string name="feed_calendar_connect">Connect to Calendar</string>
+    <string name="feed_calendar_new_event">New event</string>
+    <string name="feed_calendar_empty">No upcoming events</string>
+    <string name="feed_calendar_loading">Loading events…</string>
+    <string name="feed_calendar_unavailable">Calendar unavailable</string>
+    <string name="feed_calendar_action_unavailable">No calendar app available</string>
+    <string name="feed_calendar_untitled">Untitled event</string>
+    <string name="feed_calendar_all_day">All day</string>
+</resources>

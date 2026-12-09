@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="folder_grid_row_min_height">48dp</dimen>
+    <dimen name="folder_grid_cell_extra_width">20.5dp</dimen>
+    <dimen name="folder_grid_tile_bottom_padding">8dp</dimen>
+</resources>

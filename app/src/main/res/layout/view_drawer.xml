@@ -20,8 +20,8 @@
                 android:id="@+id/drawer_close"
                 android:layout_width="48dp"
                 android:layout_height="48dp"
-                android:layout_gravity="center_horizontal"
-                android:background="@drawable/home_control_icon_button"
+                android:layout_gravity="end"
+                android:background="@null"
                 android:contentDescription="@string/drawer_close"
                 android:focusable="true"
                 android:padding="0dp"
@@ -34,9 +34,8 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginHorizontal="16dp"
-                android:background="@drawable/search_field_background"
                 android:gravity="center_vertical"
-                android:minHeight="56dp"
+                android:minHeight="48dp"
                 android:orientation="horizontal">
 
                 <EditText
@@ -46,14 +45,13 @@
                     android:layout_weight="1"
                     android:background="@null"
                     android:drawableStart="@drawable/ic_search"
-                    android:drawablePadding="12dp"
-                    android:fontFamily="@font/inter_regular"
+                    android:drawablePadding="24dp"
+                    android:fontFamily="sans-serif"
                     android:hint="@string/drawer_search_hint"
                     android:imeOptions="actionDone|flagNoFullscreen|flagNoPersonalizedLearning"
                     android:importantForAutofill="no"
                     android:inputType="textNoSuggestions"
-                    android:letterSpacing="0.03125"
-                    android:minHeight="56dp"
+                    android:minHeight="48dp"
                     android:paddingStart="16dp"
                     android:paddingEnd="8dp"
                     android:paddingVertical="8dp"
@@ -61,14 +59,14 @@
                     android:textColor="@color/home_control_on_surface"
                     android:textColorHint="@color/vesna_on_surface_variant"
                     android:textCursorDrawable="@drawable/drawer_search_cursor"
-                    android:textSize="16sp" />
+                    android:textSize="18sp" />
 
                 <ImageButton
                     android:id="@+id/drawer_clear_search"
                     android:layout_width="48dp"
                     android:layout_height="48dp"
                     android:layout_marginEnd="4dp"
-                    android:background="@drawable/home_control_states"
+                    android:background="@null"
                     android:contentDescription="@string/drawer_clear_search"
                     android:focusable="true"
                     android:padding="0dp"
@@ -80,40 +78,139 @@
         </LinearLayout>
 
         <LinearLayout
-            android:id="@+id/drawer_work_tab_bar"
+            android:id="@+id/drawer_media_host"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+
+        <LinearLayout
+            android:id="@+id/drawer_predictions"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:visibility="gone" />
+
+        <HorizontalScrollView
+            android:id="@+id/drawer_search_history_scroller"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:fillViewport="true"
+            android:scrollbars="none"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:minHeight="48dp"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/drawer_search_frequent"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:minWidth="96dp"
+                    android:minHeight="48dp"
+                    android:paddingHorizontal="8dp"
+                    android:paddingVertical="8dp"
+                    android:text="@string/search_history_frequent"
+                    android:textAllCaps="true"
+                    android:textSize="14sp" />
+
+                <TextView
+                    android:id="@+id/drawer_search_recent"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:minWidth="96dp"
+                    android:minHeight="48dp"
+                    android:paddingHorizontal="8dp"
+                    android:paddingVertical="8dp"
+                    android:text="@string/search_history_recent"
+                    android:textAllCaps="true"
+                    android:textSize="14sp" />
+
+                <TextView
+                    android:id="@+id/drawer_search_new_updated"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:minWidth="120dp"
+                    android:minHeight="48dp"
+                    android:paddingHorizontal="8dp"
+                    android:paddingVertical="8dp"
+                    android:text="@string/search_history_new_updated"
+                    android:textAllCaps="true"
+                    android:textSize="14sp" />
+            </LinearLayout>
+        </HorizontalScrollView>
+
+        <View
+            android:id="@+id/drawer_tabs_divider"
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="?attr/vesna_outline"
+            android:alpha="0.5"
+            android:importantForAccessibility="no"
+            android:visibility="gone" />
+
+        <HorizontalScrollView
+            android:id="@+id/drawer_tabs_scroller"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginHorizontal="16dp"
-            android:layout_marginTop="4dp"
-            android:background="@drawable/search_field_background"
-            android:minHeight="48dp"
-            android:orientation="horizontal"
+            android:layout_marginTop="8dp"
+            android:layout_marginBottom="12dp"
+            android:fillViewport="true"
+            android:scrollbars="none"
             android:visibility="gone">
 
-            <TextView
-                android:id="@+id/drawer_tab_apps"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:contentDescription="@string/drawer_tab_apps"
-                android:fontFamily="@font/inter_regular"
-                android:gravity="center"
-                android:text="@string/drawer_tab_apps"
-                android:textColor="@color/home_control_on_surface"
-                android:textSize="14sp" />
+            <LinearLayout
+                android:id="@+id/drawer_work_tab_bar"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:minHeight="48dp"
+                android:orientation="horizontal"
+                android:visibility="gone">
 
-            <TextView
-                android:id="@+id/drawer_tab_work"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:contentDescription="@string/drawer_tab_work"
-                android:fontFamily="@font/inter_regular"
-                android:gravity="center"
-                android:text="@string/drawer_tab_work"
-                android:textColor="@color/vesna_on_surface_variant"
-                android:textSize="14sp" />
-        </LinearLayout>
+                <TextView
+                    android:id="@+id/drawer_tab_apps"
+                    android:layout_width="wrap_content"
+                    android:layout_height="match_parent"
+                    android:layout_marginEnd="8dp"
+                    android:layout_weight="1"
+                    android:contentDescription="@string/drawer_tab_apps"
+                    android:fontFamily="sans-serif-medium"
+                    android:gravity="center"
+                    android:minWidth="96dp"
+                    android:minHeight="48dp"
+                    android:padding="4dp"
+                    android:text="@string/drawer_tab_apps"
+                    android:textColor="@color/home_control_on_surface"
+                    android:textSize="14sp" />
+
+                <TextView
+                    android:id="@+id/drawer_tab_work"
+                    android:layout_width="wrap_content"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:contentDescription="@string/drawer_tab_work"
+                    android:fontFamily="sans-serif-medium"
+                    android:gravity="center"
+                    android:minWidth="96dp"
+                    android:minHeight="48dp"
+                    android:padding="4dp"
+                    android:text="@string/drawer_tab_work"
+                    android:textColor="@color/vesna_on_surface_variant"
+                    android:textSize="14sp" />
+            </LinearLayout>
+        </HorizontalScrollView>
 
         <LinearLayout
             android:id="@+id/drawer_work_paused"
@@ -187,12 +284,20 @@
             android:layout_height="0dp"
             android:layout_weight="1">
 
-            <androidx.recyclerview.widget.RecyclerView
-                android:id="@+id/drawer_list"
+            <HorizontalScrollView
+                android:id="@+id/drawer_grid_scroll"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
-                android:saveEnabled="false"
-                android:scrollbars="vertical" />
+                android:fillViewport="true"
+                android:scrollbars="horizontal">
+
+                <androidx.recyclerview.widget.RecyclerView
+                    android:id="@+id/drawer_list"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:saveEnabled="false"
+                    android:scrollbars="vertical" />
+            </HorizontalScrollView>
 
             <dev.vladon.vesna.launcher.ui.DrawerPager
                 android:id="@+id/drawer_pager"
@@ -217,7 +322,6 @@
                 android:layout_height="wrap_content"
                 android:layout_gravity="top|end"
                 android:layout_marginEnd="48dp"
-                android:background="@drawable/drawer_section_indicator"
                 android:fontFamily="@font/inter_regular"
                 android:gravity="center"
                 android:importantForAccessibility="no"

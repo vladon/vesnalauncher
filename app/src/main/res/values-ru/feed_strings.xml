@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="feed_title">Лента Vesna</string>
+    <string name="feed_more">Другие действия</string>
+    <string name="feed_settings">Настройки Vesna</string>
+    <string name="feed_no_frequent_apps">Нет часто используемых приложений</string>
+    <string name="feed_no_results">Приложения и карточки не найдены</string>
+    <string name="feed_add_card">Добавить карточку</string>
+    <string name="feed_card_details">Настройки карточки</string>
+    <string name="feed_card_name">Название карточки</string>
+    <string name="feed_card_preview">Предпросмотр карточки</string>
+    <string name="feed_actions">Действия</string>
+    <string name="feed_actions_detail">В карточке можно закрепить до 6 приложений или ярлыков.</string>
+    <string name="feed_add_action">Добавить действие</string>
+    <string name="feed_no_available_apps">Нет доступных приложений или ярлыков</string>
+    <string name="feed_save">Сохранить</string>
+    <string name="feed_edit_card">Редактировать «%1$s»</string>
+    <string name="feed_remove_action">Убрать «%1$s»</string>
+    <string name="feed_delete_card">Удалить карточку</string>
+    <string name="feed_confirm_delete">Удалить карточку «%1$s»?</string>
+    <string name="feed_unavailable_app">Приложение недоступно (%1$s)</string>
+    <string name="feed_back">Вернуться в ленту</string>
+    <string name="feed_cards_manager">Карточки</string>
+    <string name="feed_featured">Главное содержимое</string>
+    <string name="feed_featured_detail">Выберите приложение или ярлык для карточки (необязательно).</string>
+    <string name="feed_add_featured">Добавить главное действие</string>
+    <string name="feed_replace_featured">Изменить главное действие</string>
+    <string name="feed_empty_cards">Карточек пока нет</string>
+    <string name="feed_calendar_title">Календарь</string>
+    <string name="feed_calendar_permission">Разрешите доступ к календарю, чтобы видеть предстоящие события.</string>
+    <string name="feed_calendar_connect">Подключить календарь</string>
+    <string name="feed_calendar_new_event">Новое событие</string>
+    <string name="feed_calendar_empty">Нет предстоящих событий</string>
+    <string name="feed_calendar_loading">Загрузка событий…</string>
+    <string name="feed_calendar_unavailable">Календарь недоступен</string>
+    <string name="feed_calendar_action_unavailable">Приложение календаря недоступно</string>
+    <string name="feed_calendar_untitled">Событие без названия</string>
+    <string name="feed_calendar_all_day">Весь день</string>
+</resources>

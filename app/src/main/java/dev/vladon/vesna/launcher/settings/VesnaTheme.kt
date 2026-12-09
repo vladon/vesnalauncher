@@ -1,8 +1,10 @@
 package dev.vladon.vesna.launcher.settings
 
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -36,10 +38,11 @@ private val VesnaTypography = Typography().run {
 internal fun VesnaTheme(
     dark: Boolean,
     palette: LauncherPalette = LauncherPalette.VESNA,
+    colorScheme: ColorScheme? = null,
     content: @Composable () -> Unit,
 ) {
     MaterialTheme(
-        colorScheme = if (dark) palette.darkScheme else palette.lightScheme,
+        colorScheme = colorScheme ?: LocalContext.current.paletteColors(palette).scheme(dark),
         typography = VesnaTypography,
         content = content,
     )

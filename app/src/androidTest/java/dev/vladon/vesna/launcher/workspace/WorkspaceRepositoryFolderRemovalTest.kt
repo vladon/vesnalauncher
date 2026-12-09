@@ -6,8 +6,11 @@ import android.database.sqlite.SQLiteConstraintException
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.vladon.vesna.launcher.apps.AppKey
+import dev.vladon.vesna.launcher.apps.LauncherApp
 import dev.vladon.vesna.launcher.data.FolderEntity
 import dev.vladon.vesna.launcher.data.LauncherDatabase
+import dev.vladon.vesna.launcher.data.WidgetEntity
 import dev.vladon.vesna.launcher.data.WorkspaceItemDao
 import dev.vladon.vesna.launcher.data.WorkspaceItemEntity
 import dev.vladon.vesna.launcher.settings.WorkspacePreferences
@@ -123,6 +126,199 @@ class WorkspaceRepositoryFolderRemovalTest {
         assertEquals("B's remaining member returns to the workspace", "WORKSPACE", returned.container)
         assertNull(returned.folderId)
         assertEquals("B's remaining member returns to B's cell", 11, returned.cellIndex)
+    }
+
+    @Test
+    fun fractionalFolderUndoAndDissolvePreserveItsPosition() = runBlocking {
+        val id = db.folderDao().insert(FolderEntity(title = "Tools", cellIndex = 5, exactX = 1f, exactY = 1.5f))
+        val first = seedMember("first", id, 0)
+        val remaining = seedMember("remaining", id, 1)
+        val folder = Folder(id, "Tools", 5, DEFAULT_WORKSPACE_PAGE_ID, Container.WORKSPACE, 1f, 1.5f)
+        val removed = requireNotNull(repo.unpinFolder(folder))
+        val blocker = dev.vladon.vesna.launcher.apps.LauncherApp(
+            dev.vladon.vesna.launcher.apps.AppKey("blocker", "Main"), "Blocker",
+        )
+        assertTrue(repo.insertWorkspaceAt(blocker, 9))
+        assertEquals(FolderRestoreResult.NO_ROOM, repo.restoreFolder(removed))
+        dao.deleteById(dao.getAll().single { it.packageName == "blocker" }.id)
+        assertEquals(FolderRestoreResult.RESTORED, repo.restoreFolder(removed))
+        assertEquals(FolderRemovalResult.REMOVED, repo.removeFromFolder(first, id))
+        assertNull(db.folderDao().getById(id))
+        val returned = dao.getAll().single { it.id == remaining }
+        assertEquals(5, returned.cellIndex)
+        assertEquals(1f, returned.exactX)
+        assertEquals(1.5f, returned.exactY)
+    }
+
+    @Test
+    fun fractionalFolderUndoRetainsProfileAndPendingProtection() = runBlocking {
+        val id = db.folderDao().insert(FolderEntity(title = "Mixed", cellIndex = 5, exactX = 1f, exactY = 1.5f))
+        val personalId = dao.insert(WorkspaceItemEntity(
+            packageName = "personal", className = "Main", container = "WORKSPACE",
+            cellIndex = 0, folderId = id, restoredPending = true,
+        ))
+        val workId = dao.insert(WorkspaceItemEntity(
+            packageName = "work", className = "Main", container = "WORKSPACE",
+            cellIndex = 1, folderId = id, userSerial = 10, restoredPending = true,
+        ))
+        val folder = Folder(id, "Mixed", 5, DEFAULT_WORKSPACE_PAGE_ID, Container.WORKSPACE, 1f, 1.5f)
+        val removed = requireNotNull(repo.unpinFolder(folder))
+        removed.confirmInstalled { _, _ -> false }
+        removed.confirmInstalled { pkg, serial -> pkg == "work" && serial == 10L }
+        assertEquals(FolderRestoreResult.RESTORED, repo.restoreFolder(removed))
+        val members = dao.getAll()
+        assertTrue(members.single { it.id == personalId }.restoredPending)
+        val work = members.single { it.id == workId }
+        assertEquals(10L, work.userSerial)
+        assertFalse(work.restoredPending)
+        assertEquals(id, work.folderId)
+        assertEquals(1.5f, db.folderDao().getById(id)?.exactY)
+    }
+
+    @Test
+    fun halfCellDropDisplacesFolder() = runBlocking {
+        val id = db.folderDao().insert(FolderEntity(title = "Tools", cellIndex = 2))
+        val member = seedMember("member", id, 0)
+        val camera = dev.vladon.vesna.launcher.apps.LauncherApp(
+            dev.vladon.vesna.launcher.apps.AppKey("camera", "Main"), "Camera",
+        )
+        assertTrue(repo.insertWorkspaceAtPosition(camera, DEFAULT_WORKSPACE_PAGE_ID, 1.5f, 0f))
+        val moved = requireNotNull(db.folderDao().getById(id))
+        assertEquals(2.5f, moved.exactX)
+        assertEquals(0f, moved.exactY)
+        assertEquals(id, dao.getAll().single { it.id == member }.folderId)
+    }
+
+    @Test
+    fun fractionalFolderMovePushesPinAndRejectsStaleFolder() = runBlocking {
+        val id = db.folderDao().insert(FolderEntity(title = "Tools", cellIndex = 0))
+        val photo = dev.vladon.vesna.launcher.apps.LauncherApp(
+            dev.vladon.vesna.launcher.apps.AppKey("photos", "Main"), "Photos",
+        )
+        assertTrue(repo.insertWorkspaceAt(photo, 2))
+        val folder = Folder(id, "Tools", 0)
+        assertTrue(repo.moveFolderToPosition(folder, DEFAULT_WORKSPACE_PAGE_ID, 1.5f, 0f))
+        assertFalse(repo.moveFolderToPosition(folder, DEFAULT_WORKSPACE_PAGE_ID, 0f, 0f))
+        assertEquals(1.5f, requireNotNull(db.folderDao().getById(id)).exactX)
+        assertEquals(2.5f, dao.getAll().single { it.packageName == "photos" }.exactX)
+    }
+
+    @Test
+    fun groupingRequiresTheExactCurrentSourceAndTarget() = runBlocking {
+        val targetId = dao.insert(WorkspaceItemEntity(
+            packageName = "target", className = "Main", container = "WORKSPACE",
+            cellIndex = 4, exactX = 0f, exactY = 1.5f,
+        ))
+        val sourceId = dao.insert(WorkspaceItemEntity(
+            packageName = "source", className = "Main", container = "WORKSPACE", cellIndex = 0,
+        ))
+        val sourceApp = dev.vladon.vesna.launcher.apps.LauncherApp(
+            dev.vladon.vesna.launcher.apps.AppKey("source", "Main"), "Source",
+        )
+        val source = WorkspaceRepository.SubgridFolderDropSource.Workspace(sourceId, DEFAULT_WORKSPACE_PAGE_ID, 0, null, null)
+        val before = dao.getAll()
+        assertFalse(repo.createFolderAtPosition(sourceApp, targetId, DEFAULT_WORKSPACE_PAGE_ID, 4,
+            0f, 1.5f, 0f, 1f, "Tools", source))
+        assertFalse(repo.createFolderAtPosition(sourceApp, targetId, DEFAULT_WORKSPACE_PAGE_ID, 4,
+            0f, 1f, 0f, 1f, "Tools", source))
+        assertFalse(repo.createFolderAtPosition(sourceApp, targetId, DEFAULT_WORKSPACE_PAGE_ID, 4,
+            0f, 1.5f, 0f, 1.5f, "Tools", source.copy(exactX = 0.5f, exactY = 0f)))
+        assertEquals(before, dao.getAll())
+        assertTrue(db.folderDao().getAll().isEmpty())
+        assertTrue(repo.createFolderAtPosition(sourceApp, targetId, DEFAULT_WORKSPACE_PAGE_ID, 4,
+            0f, 1.5f, 0f, 1.5f, "Tools", source))
+        val folder = db.folderDao().getAll().single()
+        assertEquals(0f, folder.exactX)
+        assertEquals(1.5f, folder.exactY)
+        assertEquals(setOf(targetId, sourceId), dao.getAll().filter { it.folderId == folder.id }.map { it.id }.toSet())
+    }
+
+    @Test
+    fun offLatticeFolderJoinRejectsStaleAndCollidingPlacements() = runBlocking {
+        val page = DEFAULT_WORKSPACE_PAGE_ID
+        val folderId = db.folderDao().insert(FolderEntity(title = "Tools", cellIndex = 4, exactX = 0.25f, exactY = 1.5f))
+        val folder = Folder(folderId, "Tools", 4, page, Container.WORKSPACE, 0.25f, 1.5f)
+        val personalId = dao.insert(WorkspaceItemEntity(
+            packageName = "qa.source", className = "Main", container = "WORKSPACE",
+            cellIndex = 0, folderId = folderId,
+        ))
+        val sourceApp = LauncherApp(AppKey("qa.source", "Main", userSerial = 10), "Work")
+        val sourceId = dao.insert(WorkspaceItemEntity(
+            packageName = "qa.source", className = "Main", container = "WORKSPACE", cellIndex = 0, userSerial = 10,
+        ))
+        val source = WorkspaceRepository.SubgridFolderDropSource.Workspace(sourceId, page, 0, null, null)
+        suspend fun join(
+            expectedFolder: Folder = folder,
+            dropX: Float = 0.25f,
+            expectedSource: WorkspaceRepository.SubgridFolderDropSource = source,
+            dragged: LauncherApp = sourceApp,
+        ) = repo.addToFolderAtPosition(dragged, expectedFolder, dropX, 1.5f, expectedSource)
+        val original = dao.getAll()
+        val originalFolders = db.folderDao().getAll()
+        assertFalse(join(expectedFolder = folder.copy(id = folder.id + 100)))
+        assertFalse(join(expectedFolder = folder.copy(exactX = 0.5f)))
+        assertFalse(join(dropX = 0.5f))
+        assertFalse(join(expectedSource = source.copy(exactX = 0.5f, exactY = 0f)))
+        assertFalse(join(dragged = sourceApp.copy(key = sourceApp.key.copy(userSerial = 0))))
+        assertFalse(join(
+            expectedSource = WorkspaceRepository.SubgridFolderDropSource.Drawer,
+            dragged = sourceApp.copy(key = sourceApp.key.copy(userSerial = 0)),
+        ))
+        db.folderDao().updateWorkspacePosition(folderId, 4, page, 0.375f, 1.5f)
+        assertFalse(join())
+        db.folderDao().updateWorkspacePosition(folderId, 4, page, 0.25f, 1.5f)
+        dao.updateWorkspacePosition(sourceId, 1, page, 1f, 0f)
+        assertFalse(join())
+        dao.updateWorkspacePosition(sourceId, 0, page)
+        assertEquals(original, dao.getAll())
+        assertEquals(originalFolders, db.folderDao().getAll())
+        val hiddenWork = dao.insert(WorkspaceItemEntity(
+            packageName = "qa.hidden.work", className = "Main", container = "WORKSPACE",
+            cellIndex = 5, userSerial = 11, restoredPending = true, exactX = 1f, exactY = 1.5f,
+        ))
+        val blocked = dao.getAll()
+        assertFalse(join())
+        assertEquals(blocked, dao.getAll())
+        assertEquals(originalFolders, db.folderDao().getAll())
+        dao.deleteById(hiddenWork)
+        val widget = WidgetEntity(
+            appWidgetId = 42, providerPackage = "qa.widget", providerClass = "Widget",
+            pageId = page, cellIndex = 4, spanX = 1, spanY = 1,
+        )
+        val widgetId = db.widgetDao().insert(widget)
+        assertFalse(join())
+        assertEquals(original, dao.getAll())
+        assertEquals(widget.copy(id = widgetId), db.widgetDao().all().single())
+        assertEquals(originalFolders, db.folderDao().getAll())
+        db.widgetDao().deleteById(widgetId)
+        assertTrue(join())
+        val before = original.associateBy { it.id }
+        val after = dao.getAll().associateBy { it.id }
+        assertEquals(before.getValue(personalId), after.getValue(personalId))
+        assertEquals(before.getValue(sourceId).copy(folderId = folderId, pageId = null, cellIndex = 1), after.getValue(sourceId))
+        assertEquals(10L, after.getValue(sourceId).userSerial)
+        assertEquals(originalFolders, db.folderDao().getAll())
+    }
+
+    @Test
+    fun dockFolderDropRejectsStaleFractionalWorkspaceSource() = runBlocking {
+        val sourceApp = dev.vladon.vesna.launcher.apps.LauncherApp(
+            dev.vladon.vesna.launcher.apps.AppKey("source", "Main"), "Source",
+        )
+        val dockApp = dev.vladon.vesna.launcher.apps.LauncherApp(
+            dev.vladon.vesna.launcher.apps.AppKey("dock", "Main"), "Dock",
+        )
+        assertTrue(repo.insertWorkspaceAtPosition(sourceApp, DEFAULT_WORKSPACE_PAGE_ID, 0.5f, 0f))
+        assertTrue(repo.addToDock(dockApp))
+        val rows = dao.getAll()
+        val source = rows.single { it.packageName == "source" }
+        val dock = rows.single { it.packageName == "dock" }
+        val stale = WorkspaceRepository.FolderDropSource.Workspace(0, DEFAULT_WORKSPACE_PAGE_ID, source.id, null, null)
+        assertFalse(repo.createDockFolder(sourceApp, dock.id, "Tools", stale))
+        assertEquals(rows, dao.getAll())
+        val current = stale.copy(exactX = 0.5f, exactY = 0f)
+        assertTrue(repo.createDockFolder(sourceApp, dock.id, "Tools", current))
+        assertEquals(2, dao.getAll().count { it.folderId != null })
     }
 
     @Test

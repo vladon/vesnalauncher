@@ -18,6 +18,7 @@ class LauncherDragLayer @JvmOverloads constructor(
 
     /** Whether a drawer hold is armed and eligible to become a drag. */
     internal var isDrawerHoldArmed: (() -> Boolean)? = null
+    internal var cancelSystemDragOnTouch: (() -> Boolean)? = null
 
     /** Receives root-owned touch events and cancellation of the original stream. */
     var dragTouchHandler: ((MotionEvent) -> Unit)? = null
@@ -27,6 +28,8 @@ class LauncherDragLayer @JvmOverloads constructor(
     private var downX = 0f
     private var downY = 0f
     private var interceptedMove = false
+    internal var dispatchingTouchStream = false
+        private set
     private var discardTouchStream = false
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
@@ -35,6 +38,21 @@ class LauncherDragLayer @JvmOverloads constructor(
             discardTouchStream = false
             downX = ev.x
             downY = ev.y
+        }
+        if ((action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) &&
+            cancelSystemDragOnTouch?.invoke() == true
+        ) {
+            discardTouchStream = true
+            if (action == MotionEvent.ACTION_POINTER_DOWN) {
+                val cancel = MotionEvent.obtain(ev)
+                cancel.action = MotionEvent.ACTION_CANCEL
+                try {
+                    dispatchStream(cancel)
+                } finally {
+                    cancel.recycle()
+                }
+            }
+            return true
         }
         if (discardTouchStream) return true
         if (action != MotionEvent.ACTION_CANCEL && ev.pointerCount > 1 && isDragActive?.invoke() == true) {
@@ -54,10 +72,16 @@ class LauncherDragLayer @JvmOverloads constructor(
 
     private fun dispatchStream(ev: MotionEvent): Boolean {
         interceptedMove = false
-        val handled = super.dispatchTouchEvent(ev)
+        dispatchingTouchStream = true
+        val handled = try {
+            super.dispatchTouchEvent(ev)
+        } finally {
+            dispatchingTouchStream = false
+        }
         // ViewGroup gives the old target a CANCEL instead of delivering the
         // intercepted MOVE to us. Process it after that target is cancelled.
-        val report = interceptedMove || ev.actionMasked == MotionEvent.ACTION_CANCEL
+        val report = interceptedMove || ev.actionMasked == MotionEvent.ACTION_CANCEL ||
+            (ev.actionMasked == MotionEvent.ACTION_UP && isDrawerHoldArmed?.invoke() == true)
         interceptedMove = false
         if (report) dragTouchHandler?.invoke(ev)
         return handled

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="search_provider_settings">Search More providers</string>
+    <string name="search_provider_settings_detail">Choose and arrange search providers</string>
+    <string name="search_provider_web">Google</string>
+    <string name="search_provider_store">Play Store</string>
+    <string name="search_provider_maps">Google Maps</string>
+    <string name="search_provider_videos">YouTube</string>
+    <string name="search_provider_wikipedia">Wikipedia</string>
+    <string name="search_provider_google_web">Google (web)</string>
+    <string name="search_provider_duckduckgo">DuckDuckGo</string>
+    <string name="search_provider_youtube_music">YouTube Music</string>
+    <string name="search_provider_info">About %1$s</string>
+    <string name="search_provider_duckduckgo_info">DuckDuckGo opens an external search. Your query is shared only when you choose it.</string>
+    <string name="search_provider_back">Back to Search settings</string>
+    <string name="search_provider_add">Add search provider</string>
+    <string name="search_provider_edit">Edit search provider</string>
+    <string name="search_provider_name">Name</string>
+    <string name="search_provider_url">URL</string>
+    <string name="search_provider_url_help" formatted="false">Include \'%s\' as a placeholder for your search query</string>
+    <string name="search_provider_invalid_name">Enter a name without control characters.</string>
+    <string name="search_provider_invalid_url" formatted="false">Enter a valid HTTP or HTTPS URL with %s outside the host and without credentials.</string>
+    <string name="search_provider_duplicate">A provider already uses this name or URL.</string>
+    <string name="search_provider_options">Options for %1$s</string>
+    <string name="search_provider_move_handle">Reorder %1$s</string>
+    <string name="search_provider_delete_title">Remove %1$s?</string>
+    <string name="search_provider_delete_message">This removes the custom search provider.</string>
+</resources>

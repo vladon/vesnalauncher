@@ -13,6 +13,8 @@ import dev.vladon.vesna.launcher.data.LauncherDatabase
 import dev.vladon.vesna.launcher.data.WidgetEntity
 import dev.vladon.vesna.launcher.platform.PackageChangeMonitor
 import dev.vladon.vesna.launcher.platform.PackageEvent
+import dev.vladon.vesna.launcher.ui.PendingWidget
+import dev.vladon.vesna.launcher.ui.PendingWidgetStore
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
@@ -57,6 +59,58 @@ class WidgetPendingLifecycleTest {
         db.close()
         context.deleteSharedPreferences(stateName)
         context.deleteSharedPreferences("$stateName-layout")
+    }
+
+    @Test
+    fun legacyPendingIsProtectedBeforeOrphanReconciliation() = runBlocking {
+        val directory = File(context.cacheDir, "legacy-widget-${UUID.randomUUID()}").apply { mkdirs() }
+        val wrapped = object : ContextWrapper(context) {
+            override fun getApplicationContext(): Context = this
+            override fun getNoBackupFilesDir(): File = directory
+        }
+        val name = "legacy-widget-${UUID.randomUUID()}"
+        val isolated = WidgetHostManager(wrapped, db.widgetDao(), repo, hostId + 1, name)
+        val id = isolated.host().allocateAppWidgetId()
+        try {
+            val store = PendingWidgetStore(wrapped)
+            store.write(PendingWidget(id, provider, 0, 1, 0, 1, 1, configuring = true))
+            isolated.reconcile()
+            assertTrue(id in isolated.host().appWidgetIds)
+            assertNull(store.read())
+            val row = WidgetEntity(appWidgetId = id, providerPackage = provider.packageName,
+                providerClass = provider.className, pageId = 1, cellIndex = 0, spanX = 1, spanY = 1)
+            assertTrue(isolated.isQuarantined(row))
+            assertFalse(isolated.canAttach(row))
+            isolated.reconcile()
+            assertTrue(id in isolated.host().appWidgetIds)
+        } finally {
+            isolated.host().deleteAppWidgetId(id)
+            context.deleteSharedPreferences(name)
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun malformedLegacyPendingStopsReconciliation() = runBlocking {
+        val directory = File(context.cacheDir, "legacy-widget-${UUID.randomUUID()}").apply { mkdirs() }
+        val wrapped = object : ContextWrapper(context) {
+            override fun getApplicationContext(): Context = this
+            override fun getNoBackupFilesDir(): File = directory
+        }
+        val name = "legacy-widget-${UUID.randomUUID()}"
+        val isolated = WidgetHostManager(wrapped, db.widgetDao(), repo, hostId + 2, name)
+        val id = isolated.host().allocateAppWidgetId()
+        val file = File(directory, "pending_widget.json")
+        try {
+            file.writeText("{broken")
+            isolated.reconcile()
+            assertTrue(id in isolated.host().appWidgetIds)
+            assertTrue(file.exists())
+        } finally {
+            isolated.host().deleteAppWidgetId(id)
+            context.deleteSharedPreferences(name)
+            directory.deleteRecursively()
+        }
     }
 
     @Test
@@ -218,6 +272,28 @@ class WidgetPendingLifecycleTest {
         assertFalse(manager.complete(pending.token))
         assertFalse(pending.appWidgetId in manager.host().appWidgetIds)
         assertTrue(db.widgetDao().all().isEmpty())
+    }
+
+    @Test
+    fun reconciliationPreservesHostIdWithoutLedgerEntry() = runBlocking {
+        val id = manager.host().allocateAppWidgetId()
+        allocated.add(id)
+        manager.reconcile()
+        assertTrue(id in manager.host().appWidgetIds)
+    }
+
+    @Test
+    fun foreignOwnerPreventsAdvanceAndPreservesBindingAfterCancel() = runBlocking {
+        val pending = requireNotNull(manager.begin(provider, 1, 0, 1, 1, 0))
+        allocated.add(pending.appWidgetId)
+        assertTrue(context.getSharedPreferences(stateName, Context.MODE_PRIVATE).edit()
+            .putString("owner:${pending.appWidgetId}", "foreign:token").commit())
+        assertNull(manager.advance(pending.token, WidgetPlacementPhase.BIND, WidgetPlacementPhase.READY))
+        manager.cancel(pending.token)
+        assertNull(manager.pending())
+        assertTrue(pending.appWidgetId in manager.host().appWidgetIds)
+        manager.reconcile()
+        assertTrue(pending.appWidgetId in manager.host().appWidgetIds)
     }
 
     @Test

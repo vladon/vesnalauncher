@@ -98,7 +98,7 @@ class WidgetQuarantineGestureAndRecoveryTest {
             assertEquals(1, created)
 
             available = false
-            workspace.refreshWidgetHosts()
+            workspace.capturePageBitmap().recycle()
             assertTrue(cell.getChildAt(0) is TextView)
             available = true
             workspace.refreshWidgetHosts()

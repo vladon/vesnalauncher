@@ -13,8 +13,6 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.SeekBar
 import android.widget.TextView
 import androidx.core.view.ViewCompat
-import dev.vladon.vesna.launcher.R
-import dev.vladon.vesna.launcher.apps.LauncherApp
 import kotlin.math.roundToInt
 
 /** A separate touch target: scrubbing never competes with app tiles or drawer flings. */
@@ -22,12 +20,12 @@ internal class DrawerFastScroller(context: Context, attrs: AttributeSet) : View(
     private data class Section(val letter: String, val position: Int)
 
     private val density = resources.displayMetrics.density
-    private val trackColor = context.vesnaPaletteColor(R.attr.vesna_outline)
-    private val thumbColor = context.vesnaPaletteColor(R.attr.workspace_page_primary)
-    private val focusColor = context.vesnaPaletteColor(R.attr.home_control_secondary)
+    private var trackColor = 0
+    private var thumbColor = 0
+    private var focusColor = 0
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
-    private var indexedApps: List<LauncherApp>? = null
+    private var indexedApps: List<DrawerEntry>? = null
     private val sections = ArrayList<Section>()
     private var activeSection = 0
     private var jumpedToSection = false
@@ -40,12 +38,19 @@ internal class DrawerFastScroller(context: Context, attrs: AttributeSet) : View(
     private val trackBottom get() = height - trackTop
     private val thumbY get() = trackTop + (trackBottom - trackTop) * activeSection / sections.lastIndex.coerceAtLeast(1)
 
+    fun updateColors(track: Int, thumb: Int, focus: Int) {
+        trackColor = track
+        thumbColor = thumb
+        focusColor = focus
+        invalidate()
+    }
+
     fun bindIndicator(indicator: TextView) {
         this.indicator = indicator
         indicator.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateIndicator() }
     }
 
-    fun index(apps: List<LauncherApp>) {
+    fun index(apps: List<DrawerEntry>) {
         if (apps === indexedApps) return
         endDrag()
         indexedApps = apps
@@ -114,25 +119,28 @@ internal class DrawerFastScroller(context: Context, attrs: AttributeSet) : View(
         invalidate()
     }
 
-    override fun onTouchEvent(event: MotionEvent): Boolean = when (event.actionMasked) {
-        MotionEvent.ACTION_DOWN -> {
-            if (!hasSections || height <= width) false else {
-                parent.requestDisallowInterceptTouchEvent(true)
-                dragging = true
-                select(sectionAt(event.y), force = true)
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!isEnabled) return false
+        return when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                if (!hasSections || height <= width) false else {
+                    parent.requestDisallowInterceptTouchEvent(true)
+                    dragging = true
+                    select(sectionAt(event.y), force = true)
+                    true
+                }
+            }
+            MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
+                if (dragging) select(sectionAt(event.y))
+                if (event.actionMasked == MotionEvent.ACTION_UP) endDrag()
                 true
             }
+            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
+                endDrag()
+                true
+            }
+            else -> true
         }
-        MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
-            if (dragging) select(sectionAt(event.y))
-            if (event.actionMasked == MotionEvent.ACTION_UP) endDrag()
-            true
-        }
-        MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
-            endDrag()
-            true
-        }
-        else -> true
     }
 
     private fun sectionAt(y: Float): Int {
@@ -172,6 +180,7 @@ internal class DrawerFastScroller(context: Context, attrs: AttributeSet) : View(
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (!isEnabled) return false
         val step = when (keyCode) {
             KeyEvent.KEYCODE_DPAD_UP -> -1
             KeyEvent.KEYCODE_DPAD_DOWN -> 1
@@ -190,7 +199,7 @@ internal class DrawerFastScroller(context: Context, attrs: AttributeSet) : View(
     @Suppress("DEPRECATION")
     override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
         super.onInitializeAccessibilityNodeInfo(info)
-        if (!hasSections) return
+        if (!isEnabled || !hasSections) return
         info.rangeInfo = AccessibilityNodeInfo.RangeInfo.obtain(
             AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_INT, 0f, sections.lastIndex.toFloat(), activeSection.toFloat(),
         )
@@ -201,6 +210,7 @@ internal class DrawerFastScroller(context: Context, attrs: AttributeSet) : View(
     }
 
     override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean {
+        if (!isEnabled) return false
         val section = when (action) {
             AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> activeSection - 1
             AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> activeSection + 1

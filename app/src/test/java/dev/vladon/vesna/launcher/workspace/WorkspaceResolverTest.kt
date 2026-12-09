@@ -23,7 +23,7 @@ class WorkspaceResolverTest {
         )
         val apps = listOf(app(keyA), app(keyB)).associateBy { it.key }
         assertEquals(
-            mapOf(0 to CellContent.App(apps.getValue(keyA)), 5 to CellContent.App(apps.getValue(keyB))),
+            mapOf(0 to CellContent.App(apps.getValue(keyA), pinId = 1L), 5 to CellContent.App(apps.getValue(keyB), pinId = 2L)),
             WorkspaceResolver.workspaceLayout(items, apps, emptyList()).cells,
         )
     }
@@ -36,12 +36,13 @@ class WorkspaceResolverTest {
             WorkspaceItem(3, keyC, Container.WORKSPACE, cellIndex = 4, pageId = 2),
             WorkspaceItem(4, keyC, Container.WORKSPACE, cellIndex = 5, folderId = 7),
             WorkspaceItem(5, keyC, Container.DOCK, cellIndex = 1),
-            WorkspaceItem(6, keyC, Container.WORKSPACE, cellIndex = -1),
-            WorkspaceItem(7, keyC, Container.WORKSPACE, cellIndex = GridCanvas.DEFAULT.capacity),
+            WorkspaceItem(6, keyC, Container.WORKSPACE, cellIndex = -1, folderId = 7),
+            WorkspaceItem(7, keyC, Container.DOCK, cellIndex = -1),
+            WorkspaceItem(8, keyC, Container.WORKSPACE, cellIndex = -1, pageId = 3),
         )
         val available = mapOf(keyA to app(keyA))
         val first = WorkspaceResolver.workspaceLayout(items, available, emptyList())
-        assertEquals(mapOf(0 to CellContent.App(app(keyA))), first.cells)
+        assertEquals(mapOf(0 to CellContent.App(app(keyA), pinId = 1L)), first.cells)
         assertEquals(1 shl 3, first.reservedCellsMask)
         val second = WorkspaceResolver.workspaceLayout(items, available, emptyList(), pageId = 2)
         assertTrue(second.cells.isEmpty())
@@ -49,48 +50,117 @@ class WorkspaceResolverTest {
     }
 
     @Test
-    fun `dock items are ordered and stale entries skipped`() {
-        val items = listOf(
-            WorkspaceItem(1, keyB, Container.DOCK, cellIndex = 1),
-            WorkspaceItem(2, keyC, Container.DOCK, cellIndex = 2),
-            WorkspaceItem(3, keyA, Container.DOCK, cellIndex = 0),
-            WorkspaceItem(4, keyA, Container.DOCK, cellIndex = 3),
-        )
-        val dock = WorkspaceResolver.dockLayout(items, mapOf(keyA to app(keyA), keyB to app(keyB)))
-        assertEquals(listOf(DockPin(3, app(keyA)), DockPin(1, app(keyB)), DockPin(4, app(keyA))), dock.pins)
-        // Four saved entries leave four slots on the second page, so a drop at the
-        // trailing column is still an append.
-        assertEquals(3, dock.dropColumn(3, reordering = false))
-        val saturated = WorkspaceResolver.dockLayout(
-            items + listOf(
-                WorkspaceItem(5, keyB, Container.DOCK, cellIndex = 4),
-                WorkspaceItem(6, keyB, Container.DOCK, cellIndex = 5),
-                WorkspaceItem(7, keyB, Container.DOCK, cellIndex = 6),
-                WorkspaceItem(8, keyB, Container.DOCK, cellIndex = 7),
-            ),
-            mapOf(keyA to app(keyA), keyB to app(keyB)),
-        )
-        assertNull("Eight saved entries fill both pages", saturated.dropColumn(8, reordering = false))
-
-        val destination = requireNotNull(dock.dropColumn(3, reordering = true))
-        val reordered = DockOrdering.moveTo(dock.savedOrder, fromSlot = 0, toSlot = dock.savedSlot(destination))
-        assertEquals(listOf(1L, 4L, 3L), reordered.filter { it != 2L })
+    fun `invalid top level pins reserve their page without hiding valid pins`() {
+        val grid = GridCanvas(columns = 3, rows = 4)
+        val visible = WorkspaceItem(1, keyA, Container.WORKSPACE, cellIndex = 0)
+        val expected = mapOf(0 to CellContent.App(app(keyA), pinId = 1L))
+        for (cell in listOf(-1, grid.capacity)) {
+            val invalid = WorkspaceItem(2, keyB, Container.WORKSPACE, cellIndex = cell)
+            for (apps in listOf(mapOf(keyA to app(keyA)), mapOf(keyA to app(keyA), keyB to app(keyB)))) {
+                val layout = WorkspaceResolver.workspaceLayout(listOf(visible, invalid), apps, emptyList(), grid = grid)
+                assertEquals(expected, layout.cells)
+                assertEquals(-1, layout.reservedCellsMask)
+            }
+            val otherPage = WorkspaceResolver.workspaceLayout(
+                listOf(visible, invalid), mapOf(keyA to app(keyA)), emptyList(), pageId = 2, grid = grid,
+            )
+            assertTrue(otherPage.cells.isEmpty())
+            assertEquals(0, otherPage.reservedCellsMask)
+        }
     }
 
     @Test
-    fun `the highlighted dock destination accounts for hidden pins and packs towards start`() {
+    fun `invalid folders reserve their page without hiding valid pins`() {
+        val grid = GridCanvas(columns = 3, rows = 4)
+        val visible = WorkspaceItem(1, keyA, Container.WORKSPACE, cellIndex = 0)
+        val apps = mapOf(keyA to app(keyA))
+        val expected = mapOf(0 to CellContent.App(app(keyA), pinId = 1L))
+        for (cell in listOf(-1, grid.capacity)) {
+            val folder = Folder(id = 7, title = "Tools", cellIndex = cell)
+            val layout = WorkspaceResolver.workspaceLayout(listOf(visible), apps, listOf(folder), grid = grid)
+            assertEquals(expected, layout.cells)
+            assertEquals(-1, layout.reservedCellsMask)
+
+            val otherPage = WorkspaceResolver.workspaceLayout(listOf(visible), apps, listOf(folder.copy(pageId = 2)), grid = grid)
+            assertEquals(expected, otherPage.cells)
+            assertEquals(0, otherPage.reservedCellsMask)
+            val dock = WorkspaceResolver.workspaceLayout(listOf(visible), apps, listOf(folder.copy(container = Container.DOCK)), grid = grid)
+            assertEquals(expected, dock.cells)
+            assertEquals(0, dock.reservedCellsMask)
+        }
+    }
+
+    @Test
+    fun `invalid fractional positions reserve the page even when a cell is already drawn`() {
+        val visible = WorkspaceItem(1, keyA, Container.WORKSPACE, cellIndex = 2)
+        val invalid = WorkspaceItem(2, keyB, Container.WORKSPACE, cellIndex = 2, exactX = 2f, exactY = null)
+        val folder = Folder(id = 7, title = "Tools", cellIndex = 2, exactX = 2f, exactY = null)
+        val apps = mapOf(keyA to app(keyA), keyB to app(keyB))
+        val expected = mapOf(2 to CellContent.App(app(keyA), pinId = 1L))
+        val pinLayout = WorkspaceResolver.workspaceLayout(listOf(visible, invalid), apps, emptyList())
+        assertEquals(expected, pinLayout.cells)
+        assertEquals(-1, pinLayout.reservedCellsMask)
+        val folderLayout = WorkspaceResolver.workspaceLayout(listOf(visible), apps, listOf(folder))
+        assertEquals(expected, folderLayout.cells)
+        assertEquals(-1, folderLayout.reservedCellsMask)
+    }
+
+    @Test
+    fun `fractional hidden pins reserve every covered cell`() {
+        val hidden = WorkspaceItem(1, keyA, Container.WORKSPACE, cellIndex = 4, exactX = 0f, exactY = 1.5f)
+        val hiddenLayout = WorkspaceResolver.workspaceLayout(listOf(hidden), emptyMap(), emptyList())
+        assertEquals((1 shl 4) or (1 shl 8), hiddenLayout.reservedCellsMask)
+
+        val visible = WorkspaceItem(2, keyB, Container.WORKSPACE, cellIndex = 6, exactX = 2f, exactY = 1.5f)
+        val layout = WorkspaceResolver.workspaceLayout(listOf(hidden, visible), mapOf(keyB to app(keyB)), emptyList())
+        assertTrue(layout.reservedCellsMask and (1 shl 10) != 0)
+        assertEquals(CellContent.App(app(keyB), 2f, 1.5f, pinId = 2L), layout.cells[6])
+    }
+
+    @Test
+    fun `unavailable dock identity reserves its physical slot until restored`() {
         val items = listOf(
             WorkspaceItem(1, keyA, Container.DOCK, cellIndex = 0),
             WorkspaceItem(2, keyC, Container.DOCK, cellIndex = 1),
             WorkspaceItem(3, keyB, Container.DOCK, cellIndex = 3),
-            WorkspaceItem(4, keyA, Container.DOCK, cellIndex = 2, folderId = 7),
         )
         val dock = WorkspaceResolver.dockLayout(items, mapOf(keyA to app(keyA), keyB to app(keyB)))
-        val between = requireNotNull(dock.dropColumn(1, reordering = false))
-        val trailing = requireNotNull(dock.dropColumn(3, reordering = false))
-        assertEquals(2, trailing)
-        assertEquals(listOf(1L, 2L, 10L, 3L), DockOrdering.insertAt(dock.savedOrder, 10, dock.savedSlot(between)))
-        assertEquals(listOf(1L, 2L, 3L, 10L), DockOrdering.insertAt(dock.savedOrder, 10, dock.savedSlot(trailing)))
+        assertEquals(1, dock.slotOf(DockIdentity.App(2)))
+        assertNull(dock.entryAt(1))
+        assertNull(dock.entryAt(2))
+        assertEquals(DockIdentity.App(1), dock.entryAt(0)?.identity)
+        assertEquals(DockIdentity.App(3), dock.entryAt(3)?.identity)
+
+        val restored = WorkspaceResolver.dockLayout(items, mapOf(keyA to app(keyA), keyB to app(keyB), keyC to app(keyC)))
+        assertEquals(DockIdentity.App(1), restored.entryAt(0)?.identity)
+        assertEquals(DockIdentity.App(2), restored.entryAt(1)?.identity)
+        assertNull(restored.entryAt(2))
+        assertEquals(DockIdentity.App(3), restored.entryAt(3)?.identity)
+    }
+
+    @Test
+    fun `dock ordering distinguishes app and folder identities with the same id`() {
+        val items = listOf(
+            WorkspaceItem(1, keyC, Container.DOCK, cellIndex = 0),
+            WorkspaceItem(2, keyA, Container.DOCK, cellIndex = 2),
+        )
+        val folder = Folder(id = 1L, title = "Work", cellIndex = 1, container = Container.DOCK)
+        val dock = WorkspaceResolver.dockLayout(items, mapOf(keyA to app(keyA)), listOf(folder))
+
+        assertEquals(listOf(DockIdentity.App(1), DockIdentity.Folder(1), DockIdentity.App(2)), dock.savedOrder)
+        assertEquals(listOf(DockIdentity.Folder(1), DockIdentity.App(2)), dock.entries.map { it.identity })
+        assertEquals(1, dock.slotOf(DockIdentity.Folder(1)))
+        assertNull(dock.entryAt(0))
+        assertEquals(DockIdentity.Folder(1), dock.entryAt(1)?.identity)
+    }
+
+    @Test
+    fun `fractional app and folder positions reach the workspace projection`() {
+        val item = WorkspaceItem(1, keyA, Container.WORKSPACE, cellIndex = 4, exactX = 0f, exactY = 1.5f)
+        val folder = Folder(id = 7, title = "Tools", cellIndex = 6, exactX = 2f, exactY = 1.5f)
+        val result = WorkspaceResolver.workspaceLayout(listOf(item), mapOf(keyA to app(keyA)), listOf(folder))
+        assertEquals(CellContent.App(app(keyA), 0f, 1.5f, pinId = 1L), result.cells[4])
+        assertEquals(CellContent.FolderCell(folder, 0), result.cells[6])
     }
 
     @Test
@@ -100,22 +170,17 @@ class WorkspaceResolverTest {
             WorkspaceItem(2, keyB, Container.WORKSPACE, cellIndex = 2),
         )
         val resolved = WorkspaceResolver.workspaceLayout(items, mapOf(keyA to app(keyA), keyB to app(keyB)), emptyList()).cells
-        assertEquals(CellContent.App(app(keyA)), resolved.getValue(2))
+        assertEquals(CellContent.App(app(keyA), pinId = 1L), resolved.getValue(2))
     }
 
     @Test
-    fun `drop columns respect the two page capacity`() {
-        fun dock(vararg ids: Long): DockLayout = WorkspaceResolver.dockLayout(
-            ids.mapIndexed { index, id -> WorkspaceItem(id, keyA, Container.DOCK, cellIndex = index) },
-            mapOf(keyA to app(keyA)),
-        )
-        val full = dock(1, 2, 3, 4, 5, 6, 7, 8)
-        assertNull("Eight pins fill two four-slot pages", full.dropColumn(5, reordering = false))
-        assertNull("Eight pins also exceed two three-slot pages", full.dropColumn(5, reordering = false, capacityPerPage = 3))
-        assertEquals("Reordering clamps instead of appending", 7, requireNotNull(full.dropColumn(99, reordering = true)))
-        val overflow = dock(1, 2, 3, 4, 5)
-        assertEquals("The overflow page offers append positions", 5, requireNotNull(overflow.dropColumn(5, reordering = false)))
-        assertEquals("A three-slot dock holds six pins across two pages", 5, requireNotNull(overflow.dropColumn(5, reordering = false, capacityPerPage = 3)))
+    fun `drop columns respect configured page capacity and count`() {
+        val dock = WorkspaceResolver.dockLayout(emptyList(), emptyMap())
+        for (slot in 8..12) {
+            assertEquals(slot, dock.dropColumn(slot, capacityPerPage = 5, pageCount = 2))
+        }
+        assertNull(dock.dropColumn(13, capacityPerPage = 5, pageCount = 2))
+        assertNull(dock.dropColumn(16, capacityPerPage = 5, pageCount = 2))
     }
 
     @Test
@@ -136,7 +201,7 @@ class WorkspaceResolverTest {
         val folder = Folder(id = 7L, title = "Work", cellIndex = 3)
 
         assertEquals(
-            CellContent.App(app(keyA).copy(label = "Grid alias", canonicalLabel = "com.a")),
+            CellContent.App(app(keyA).copy(label = "Grid alias", canonicalLabel = "com.a"), pinId = 1L),
             WorkspaceResolver.workspaceLayout(items, apps, listOf(folder)).cells.getValue(0),
         )
         assertEquals(

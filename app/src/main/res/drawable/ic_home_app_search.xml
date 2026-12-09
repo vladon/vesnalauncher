@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android"
+    android:autoMirrored="true">
+    <item android:id="@+id/home_search_dots">
+        <vector
+            android:width="32dp"
+            android:height="24dp"
+            android:viewportWidth="32"
+            android:viewportHeight="24"
+            android:autoMirrored="true">
+            <path
+                android:fillColor="@android:color/white"
+                android:pathData="M4,5a2.5,2.5 0,1 0,0 5a2.5,2.5 0,1 0,0 -5M13.5,5a2.5,2.5 0,1 0,0 5a2.5,2.5 0,1 0,0 -5M4,15a2.5,2.5 0,1 0,0 5a2.5,2.5 0,1 0,0 -5M13.5,15a2.5,2.5 0,1 0,0 5a2.5,2.5 0,1 0,0 -5M23,15a2.5,2.5 0,1 0,0 5a2.5,2.5 0,1 0,0 -5" />
+        </vector>
+    </item>
+    <item android:id="@+id/home_search_magnifier">
+        <vector
+            android:width="32dp"
+            android:height="24dp"
+            android:viewportWidth="32"
+            android:viewportHeight="24"
+            android:autoMirrored="true">
+            <path
+                android:pathData="M23.5,4a4,4 0,1 0,0 8a4,4 0,1 0,0 -8M26.5,11L30.5,15"
+                android:strokeColor="@android:color/white"
+                android:strokeLineCap="round"
+                android:strokeWidth="2" />
+        </vector>
+    </item>
+</layer-list>

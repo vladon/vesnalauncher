@@ -2,10 +2,99 @@ package dev.vladon.vesna.launcher.settings
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.annotation.StringRes
 import androidx.core.content.edit
+import dev.vladon.vesna.launcher.R
+import dev.vladon.vesna.launcher.apps.AppKey
+import dev.vladon.vesna.launcher.data.GestureTargetStore
+import dev.vladon.vesna.launcher.workspace.FolderAction
+import dev.vladon.vesna.launcher.workspace.folderActionFromStorage
+import dev.vladon.vesna.launcher.workspace.isValidFolderAction
+import dev.vladon.vesna.launcher.workspace.toFolderActionStorage
+import java.util.UUID
 
-internal class WorkspacePreferences(private val prefs: SharedPreferences) {
-    constructor(context: Context) : this(context.getSharedPreferences("vesna_launcher", Context.MODE_PRIVATE))
+internal class WorkspacePreferences(
+    private val prefs: SharedPreferences,
+    private val protectedTargets: SharedPreferences? = null,
+) {
+    constructor(context: Context) : this(
+        context.getSharedPreferences("vesna_launcher", Context.MODE_PRIVATE),
+        context.getSharedPreferences("gesture_work_targets", Context.MODE_PRIVATE),
+    ) {
+        migrateInlineTargets()
+        if (!prefs.contains("gesture_defaults_initialized")) {
+            initializeGestureDefaults(context.packageManager.getPackageInfo(context.packageName, 0).let { it.firstInstallTime < it.lastUpdateTime })
+        }
+    }
+
+    private val targetStore = protectedTargets?.let { GestureTargetStore(it) { false } }
+
+    private fun isCanonicalTargetToken(value: String): Boolean {
+        if (!value.startsWith(GestureTargetStore.TOKEN_PREFIX)) return false
+        val id = value.removePrefix(GestureTargetStore.TOKEN_PREFIX)
+        return try {
+            UUID.fromString(id).toString() == id
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+    }
+
+    private fun migrateInlineTargets(): Boolean = synchronized(prefs) {
+        for (key in GESTURE_BINDING_KEYS) {
+            val value = prefs.getString(key, null) ?: continue
+            if (isCanonicalTargetToken(value) ||
+                GestureAction.entries.any { it != GestureAction.JUMP_TO_PAGE && it.preferenceValue == value } ||
+                (value.startsWith("jump_page:") && PageTarget.parse(value.removePrefix("jump_page:")) != null)
+            ) continue
+
+            val encoded = if (value.startsWith("target:work:")) {
+                protectedTargets?.getString(value, null) ?: QUARANTINED_TARGET + value
+            } else {
+                QUARANTINED_TARGET + value
+            }
+            val existing = protectedTargets?.all?.entries?.firstOrNull {
+                it.value == encoded && isCanonicalTargetToken(it.key)
+            }?.key
+            val token = if (existing != null) {
+                if (protectedTargets?.edit()?.putString(existing, encoded)?.commit() != true) return@synchronized false
+                existing
+            } else {
+                targetStore?.protect(encoded) ?: return@synchronized false
+            }
+            if (!commitBindingValue(key, token)) return@synchronized false
+        }
+        true
+    }
+
+    internal fun requireBackupSafe() {
+        check(migrateInlineTargets()) { "Unable to protect gesture targets before backup" }
+    }
+
+    internal fun initializeGestureDefaults(upgradedInstall: Boolean) = synchronized(prefs) {
+        if (prefs.contains("gesture_defaults_initialized")) return@synchronized
+        val editor = prefs.edit()
+        if (!upgradedInstall && prefs.all.isEmpty()) {
+            editor.putString(GestureId.TWO_FINGER_SWIPE_UP.preferenceKey, GestureAction.OPEN_SETTINGS.preferenceValue)
+            editor.putString(GestureId.TWO_FINGER_SWIPE_DOWN.preferenceKey, GestureAction.OPEN_SEARCH.preferenceValue)
+            editor.putString(GestureId.PINCH_IN.preferenceKey, GestureAction.DESKTOP_PREVIEWS.preferenceValue)
+            editor.putString(GestureId.PINCH_OUT.preferenceKey, GestureAction.RECENT_APPS.preferenceValue)
+        }
+        editor.putBoolean("gesture_defaults_initialized", true).apply()
+    }
+
+    var widgetCornerRadiusDp: Int
+        get() = prefs.getInt(WIDGET_CORNER_RADIUS, DEFAULT_WIDGET_CORNER_RADIUS_DP).coerceIn(0, MAX_WIDGET_CORNER_RADIUS_DP)
+        set(value) = prefs.edit { putInt(WIDGET_CORNER_RADIUS, value.coerceIn(0, MAX_WIDGET_CORNER_RADIUS_DP)) }
+
+    var homePadding: Pair<WorkspacePadding, WorkspacePadding>
+        get() = Pair(
+            WorkspacePadding.fromPreference(prefs.getString(HOME_PADDING_HORIZONTAL, null)),
+            WorkspacePadding.fromPreference(prefs.getString(HOME_PADDING_VERTICAL, null)),
+        )
+        set(value) = prefs.edit {
+            putString(HOME_PADDING_HORIZONTAL, value.first.preferenceValue)
+            putString(HOME_PADDING_VERTICAL, value.second.preferenceValue)
+        }
 
     var layoutLocked: Boolean
         get() = prefs.getBoolean(LAYOUT_LOCKED, false)
@@ -31,7 +120,11 @@ internal class WorkspacePreferences(private val prefs: SharedPreferences) {
         get() = HomeSearchBarPlacement.fromPreference(prefs.getString(SEARCH_BAR_PLACEMENT, null))
         set(value) = prefs.edit { putString(SEARCH_BAR_PLACEMENT, value.preferenceValue) }
 
-    /** #180: the Home page transition effect (Instant by default). */
+    var searchBarAssistantEnabled: Boolean
+        get() = prefs.getBoolean(SEARCH_BAR_ASSISTANT_ENABLED, true)
+        set(value) = prefs.edit { putBoolean(SEARCH_BAR_ASSISTANT_ENABLED, value) }
+
+    /** #180: the Home page transition effect (Simple by default). */
     var pageTransition: PageTransition
         get() = PageTransition.fromPreference(prefs.getString(PAGE_TRANSITION, null))
         set(value) = prefs.edit { putString(PAGE_TRANSITION, value.preferenceValue) }
@@ -41,35 +134,81 @@ internal class WorkspacePreferences(private val prefs: SharedPreferences) {
         get() = prefs.getBoolean(PAGE_LOOP, false)
         set(value) = prefs.edit { putBoolean(PAGE_LOOP, value) }
 
-    /** #174: the workspace page indicator style (today's counter dots by default). */
+    /** #174: the workspace page indicator style; absent and unknown values use Line without rewriting them. */
     var pageIndicator: PageIndicator
         get() = PageIndicator.fromPreference(prefs.getString(PAGE_INDICATOR, null))
         set(value) = prefs.edit { putString(PAGE_INDICATOR, value.preferenceValue) }
 
-    /** #181: scrolls the wallpaper with the pages (on by default, Nova's default). */
-    var wallpaperScroll: Boolean
-        get() = prefs.getBoolean(WALLPAPER_SCROLL, true)
-        set(value) = prefs.edit { putBoolean(WALLPAPER_SCROLL, value) }
+    /** #181: unknown modes fall back to the retained legacy wallpaper scroll preference. */
+    var wallpaperScroll: WallpaperScroll
+        get() {
+            val saved = prefs.getString(WALLPAPER_SCROLL_MODE, null)
+            return WallpaperScroll.entries.firstOrNull {
+                it.preferenceValue == saved
+            } ?: if (prefs.getBoolean(WALLPAPER_SCROLL, true)) WallpaperScroll.ON else WallpaperScroll.OFF
+        }
+        set(value) = prefs.edit { putString(WALLPAPER_SCROLL_MODE, value.preferenceValue) }
 
     /**
      * #183: the action bound to a Home gesture. The swipe-down default is the
      * notification expansion (Nova's default) ONLY while the preference is
      * unset — an explicit «Не назначено» (none) persists as "none" and wins.
      */
-    fun gestureBinding(gesture: GestureId): GestureAction {
+    fun gestureBinding(gesture: GestureId): GestureAction = gestureBindingValue(gesture).action
+
+    internal fun bindingFromPreference(value: String?): GestureBinding {
+        val stored = when {
+            value?.startsWith(GestureTargetStore.TOKEN_PREFIX) == true -> targetStore?.resolve(value)
+            value?.startsWith("target:work:") == true -> protectedTargets?.getString(value, null)
+            value?.startsWith("target:") == true -> null
+            else -> return GestureBinding.fromPreference(value)
+        }
+        val key = (stored?.let { folderActionFromStorage(it) } as? FolderAction.App)?.key
+        return GestureBinding(GestureAction.NONE, target = key, targetToken = value)
+    }
+
+    internal fun binding(gesture: GestureId?): GestureBinding =
+        if (gesture == null) homeButtonBindingValue() else gestureBindingValue(gesture)
+
+    internal fun hasUnresolvedLegacyGestureTargets(): Boolean = synchronized(prefs) {
+        fun unresolved(binding: GestureBinding) = binding.isTarget && binding.target == null
+        unresolved(homeButtonBindingValue()) || GestureId.ALL.any { unresolved(gestureBindingValue(it)) }
+    }
+
+    internal fun bindingSnapshot(gesture: GestureId?): String {
+        val current = binding(gesture)
+        return current.targetToken ?: if (current.action == GestureAction.JUMP_TO_PAGE) {
+            "jump_page:${current.pageTarget!!.storageValue}"
+        } else current.action.preferenceValue
+    }
+
+    internal fun forgetProtectedTarget(binding: GestureBinding) {
+        binding.targetToken?.takeIf { it.startsWith("target:work:") }?.let { token ->
+            protectedTargets?.edit()?.remove(token)?.commit()
+        }
+    }
+
+    fun gestureBindingValue(gesture: GestureId): GestureBinding = synchronized(prefs) {
         val stored = prefs.getString(gesture.preferenceKey, null)
         // Preset binding (CAND-202 / R-GESTURE-100.1): the swipe-down expands
         // notifications while the preference is unset; an explicit
-        // «Не назначено» persists and wins. The swipe-up is gated by the
-        // drawer-open toggle (R-GESTURE-100.6) before this lookup.
+        // «Не назначено» persists and wins. An unassigned swipe-up may open
+        // the drawer according to its separate toggle (R-GESTURE-100.6).
         if (stored == null && gesture == GestureId.SWIPE_DOWN) {
-            return GestureAction.EXPAND_NOTIFICATIONS
+            bindingFromPreference(GestureAction.EXPAND_NOTIFICATIONS.preferenceValue)
+        } else {
+            bindingFromPreference(stored)
         }
-        return GestureAction.fromPreference(stored)
     }
 
-    /** R-GESTURE-100.6: whether the swipe-up opens the app drawer (independent
-     * of the gesture-assignment catalog). */
+    var swipeDownNotificationsHapticEnabled: Boolean
+        get() = prefs.getBoolean(SWIPE_DOWN_NOTIFICATIONS_HAPTIC_ENABLED, true)
+        set(value) {
+            prefs.edit { putBoolean(SWIPE_DOWN_NOTIFICATIONS_HAPTIC_ENABLED, value) }
+        }
+
+    /** R-GESTURE-100.6: whether swipe-up opens the app drawer as a fallback
+     * when no action is assigned to it. */
     var drawerOpensBySwipe: Boolean
         get() = prefs.getBoolean(DRAWER_OPENS_BY_SWIPE, true)
         set(value) {
@@ -78,10 +217,15 @@ internal class WorkspacePreferences(private val prefs: SharedPreferences) {
 
     /** R-GESTURE-100.5: the action bound to the device Home button. */
     var homeButtonBinding: GestureAction
-        get() = GestureAction.fromPreference(prefs.getString(HOME_BUTTON_ACTION, null))
+        get() = homeButtonBindingValue().action
         set(value) {
-            prefs.edit { putString(HOME_BUTTON_ACTION, value.preferenceValue) }
+            require(value != GestureAction.JUMP_TO_PAGE) { "Jump to page requires a target" }
+            setActionBinding(null, value)
         }
+
+    fun homeButtonBindingValue(): GestureBinding = synchronized(prefs) {
+        bindingFromPreference(prefs.getString(HOME_BUTTON_ACTION, GestureAction.OPEN_SEARCH.preferenceValue))
+    }
 
     /** R-GESTURE-100.5: the Home button acts only on the main home page. */
     var homeButtonMainPageOnly: Boolean
@@ -90,7 +234,55 @@ internal class WorkspacePreferences(private val prefs: SharedPreferences) {
             prefs.edit { putBoolean(HOME_BUTTON_MAIN_PAGE_ONLY, value) }
         }
     fun setGestureBinding(gesture: GestureId, action: GestureAction) {
-        prefs.edit { putString(gesture.preferenceKey, action.preferenceValue) }
+        require(action != GestureAction.JUMP_TO_PAGE) { "Jump to page requires a target" }
+        setActionBinding(gesture, action)
+    }
+
+    private fun commitBindingValue(key: String, value: String): Boolean {
+        val hadValue = prefs.contains(key)
+        val previous = prefs.getString(key, null)
+        if (prefs.edit().putString(key, value).commit()) return true
+        val restore = prefs.edit()
+        if (hadValue) restore.putString(key, previous) else restore.remove(key)
+        restore.apply()
+        return false
+    }
+
+    internal fun setActionBinding(gesture: GestureId?, action: GestureAction, expected: GestureBinding? = null): Boolean {
+        require(action != GestureAction.JUMP_TO_PAGE) { "Jump to page requires a target" }
+        synchronized(prefs) {
+            val current = binding(gesture)
+            if (expected != null && !current.sameSelectionAs(expected)) return false
+            val success = commitBindingValue(gesture?.preferenceKey ?: HOME_BUTTON_ACTION, action.preferenceValue)
+            if (success) forgetProtectedTarget(current)
+            return success
+        }
+    }
+
+    internal fun setTargetBinding(gesture: GestureId?, target: AppKey, expected: GestureBinding): Boolean {
+        val folderAction = FolderAction.App(target)
+        require(folderAction.isValidFolderAction()) { "Invalid app target" }
+        synchronized(prefs) {
+            val current = binding(gesture)
+            if (!current.sameSelectionAs(expected)) return false
+            val token = targetStore?.protect(folderAction.toFolderActionStorage()!!) ?: return false
+            val success = commitBindingValue(gesture?.preferenceKey ?: HOME_BUTTON_ACTION, token)
+            if (success) forgetProtectedTarget(current)
+            return success
+        }
+    }
+
+    fun setJumpPageBinding(gesture: GestureId?, target: PageTarget, expected: GestureBinding? = null): Boolean {
+        synchronized(prefs) {
+            val current = binding(gesture)
+            if (expected != null && !current.sameSelectionAs(expected)) return false
+            val success = commitBindingValue(
+                gesture?.preferenceKey ?: HOME_BUTTON_ACTION,
+                "${GestureAction.JUMP_TO_PAGE.preferenceValue}:${target.storageValue}",
+            )
+            if (success) forgetProtectedTarget(current)
+            return success
+        }
     }
 
     /**
@@ -106,6 +298,14 @@ internal class WorkspacePreferences(private val prefs: SharedPreferences) {
     var labelFont: LabelFont
         get() = LabelFont.fromPreference(prefs.getString(LABEL_FONT, null))
         set(value) = prefs.edit { putString(LABEL_FONT, value.preferenceValue) }
+
+    var labelShadow: Boolean
+        get() = prefs.getBoolean(LABEL_SHADOW, true)
+        set(value) = prefs.edit { putBoolean(LABEL_SHADOW, value) }
+
+    var labelSingleLine: Boolean
+        get() = prefs.getBoolean(LABEL_SINGLE_LINE, true)
+        set(value) = prefs.edit { putBoolean(LABEL_SINGLE_LINE, value) }
 
     var hideHomeAppNames: Boolean
         get() = prefs.getBoolean(HIDE_HOME_APP_NAMES, false)
@@ -133,9 +333,25 @@ internal class WorkspacePreferences(private val prefs: SharedPreferences) {
     }
 
     companion object {
+        private const val QUARANTINED_TARGET = "quarantined:"
+        private val GESTURE_BINDING_KEYS = GestureId.ALL.map { it.preferenceKey } + HOME_BUTTON_ACTION
+
+        internal fun requireBackupSafe(context: Context) {
+            WorkspacePreferences(
+                context.getSharedPreferences("vesna_launcher", Context.MODE_PRIVATE),
+                context.getSharedPreferences("gesture_work_targets", Context.MODE_PRIVATE),
+            ).requireBackupSafe()
+        }
+
+        const val WIDGET_CORNER_RADIUS = "home_widget_corner_radius"
+        const val DEFAULT_WIDGET_CORNER_RADIUS_DP = 16
+        const val MAX_WIDGET_CORNER_RADIUS_DP = 28
+        const val HOME_PADDING_HORIZONTAL = "home_padding_horizontal"
+        const val HOME_PADDING_VERTICAL = "home_padding_vertical"
         const val LAYOUT_LOCKED = "workspace_layout_locked"
         private const val DRAWER_OPENS_BY_SWIPE = "drawer_opens_by_swipe"
-        private const val HOME_BUTTON_ACTION = "gesture_home_button"
+        private const val SWIPE_DOWN_NOTIFICATIONS_HAPTIC_ENABLED = "gesture_swipe_down_notifications_haptic_enabled"
+        const val HOME_BUTTON_ACTION = "gesture_home_button"
         private const val HOME_BUTTON_MAIN_PAGE_ONLY = "gesture_home_button_main_page_only"
         private const val PIN_NEW_APPS = "workspace_pin_new_apps"
         private const val HIDE_HOME_APP_NAMES = "workspace_hide_app_names"
@@ -145,11 +361,34 @@ internal class WorkspacePreferences(private val prefs: SharedPreferences) {
         /** #177: whether an unlocked session relocks after an app launch or the screen turning off. */
         const val AUTO_RELOCK = "workspace_auto_relock"
         const val SEARCH_BAR_PLACEMENT = "home_search_bar_placement"
+        const val SEARCH_BAR_ASSISTANT_ENABLED = "home_search_bar_assistant_enabled"
         const val PAGE_TRANSITION = "home_page_transition"
         const val PAGE_LOOP = "home_page_loop"
         const val PAGE_INDICATOR = "home_page_indicator"
         const val WALLPAPER_SCROLL = "home_wallpaper_scroll"
+        const val WALLPAPER_SCROLL_MODE = "home_wallpaper_scroll_mode"
         const val LABEL_FONT_SCALE_PERCENT = "home_label_font_scale_percent"
         const val LABEL_FONT = "home_label_font"
+        const val LABEL_SHADOW = "home_label_shadow"
+        const val LABEL_SINGLE_LINE = "home_label_single_line"
+    }
+}
+
+internal enum class WallpaperScroll(val preferenceValue: String, @StringRes val label: Int) {
+    ON("on", R.string.settings_wallpaper_scroll_on),
+    OFF("off", R.string.settings_wallpaper_scroll_off),
+    REVERSE("reverse", R.string.settings_wallpaper_scroll_reverse),
+}
+
+internal enum class WorkspacePadding(val preferenceValue: String, val dp: Int, @StringRes val title: Int) {
+    NONE("none", 0, R.string.settings_padding_none),
+    SMALL("small", 4, R.string.settings_padding_small),
+    MEDIUM("medium", 8, R.string.settings_padding_medium),
+    MEDIUM_12("medium_12", 12, R.string.settings_padding_medium),
+    LARGE_16("large_16", 16, R.string.settings_padding_large),
+    LARGE("large", 24, R.string.settings_padding_large);
+
+    companion object {
+        fun fromPreference(value: String?): WorkspacePadding = entries.firstOrNull { it.preferenceValue == value } ?: NONE
     }
 }

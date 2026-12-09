@@ -14,6 +14,10 @@ import androidx.test.platform.app.InstrumentationRegistry
 import dev.vladon.vesna.launcher.R
 import dev.vladon.vesna.launcher.apps.AppKey
 import dev.vladon.vesna.launcher.apps.LauncherApp
+import dev.vladon.vesna.launcher.settings.IconShapeMode
+import dev.vladon.vesna.launcher.settings.IconCorner
+import dev.vladon.vesna.launcher.settings.IconCornerType
+import dev.vladon.vesna.launcher.settings.CustomIconShape
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -28,12 +32,12 @@ import java.util.concurrent.FutureTask
 class RoundedSquareIconTest {
     @Before
     fun setUp() {
-        IconShape.roundedSquare = true
+        IconShape.mode = IconShapeMode.ROUNDED_SQUARE
     }
 
     @After
     fun tearDown() {
-        IconShape.roundedSquare = false
+        IconShape.mode = IconShapeMode.SYSTEM
     }
 
     @Test
@@ -63,9 +67,24 @@ class RoundedSquareIconTest {
         tile.bind(legacy)
         assertFalse("Legacy artwork is not re-masked", icon.drawable is RoundedSquareIcon)
 
-        IconShape.roundedSquare = false
+        IconShape.mode = IconShapeMode.SYSTEM
         tile.bind(adaptive)
         assertFalse("The system default leaves the system icon alone", icon.drawable is RoundedSquareIcon)
+    }
+
+    @Test
+    fun customCornersAndPolygonOrientationsHaveDistinctMasks() = onMain {
+        val custom = CustomIconShape(listOf(
+            IconCorner(IconCornerType.CROP, 100), IconCorner(percent = 0),
+            IconCorner(percent = 0), IconCorner(percent = 0),
+        ))
+        val bitmap = render(RoundedSquareIcon(adaptiveIcon(), IconShapeMode.CUSTOM, custom))
+        assertEquals(Color.TRANSPARENT, bitmap.getPixel(5, 5))
+        assertEquals(Color.BLUE, bitmap.getPixel(94, 5))
+        val flat = render(RoundedSquareIcon(adaptiveIcon(), IconShapeMode.HEXAGON_FLAT))
+        val point = render(RoundedSquareIcon(adaptiveIcon(), IconShapeMode.HEXAGON_POINT))
+        assertEquals(Color.TRANSPARENT, flat.getPixel(50, 2))
+        assertEquals(Color.BLUE, point.getPixel(50, 2))
     }
 
     /** A blue background and a foreground holding a centered green square and a white work badge. */

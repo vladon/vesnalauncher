@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_drawer_tab_bar_placement">Tab bar placement</string>
+    <string name="settings_drawer_tab_bar_placement_detail">Choose where drawer tabs appear.</string>
+    <string name="settings_drawer_tab_bar_none">None</string>
+    <string name="settings_drawer_tab_bar_top">Top</string>
+    <string name="settings_drawer_tab_bar_bottom">Bottom</string>
+</resources>

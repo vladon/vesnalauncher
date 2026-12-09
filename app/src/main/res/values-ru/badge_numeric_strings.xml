@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_badge_corner_radius">Радиус скругления</string>
+    <string name="settings_badge_corner_radius_value">%1$d%%</string>
+    <string name="settings_badge_corner_radius_decrease">Уменьшить радиус скругления</string>
+    <string name="settings_badge_corner_radius_increase">Увеличить радиус скругления</string>
+    <string name="settings_badge_outline">Контур</string>
+</resources>

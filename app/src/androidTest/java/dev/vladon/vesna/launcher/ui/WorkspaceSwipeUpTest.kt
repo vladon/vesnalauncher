@@ -1,18 +1,25 @@
 package dev.vladon.vesna.launcher.ui
 
+import android.content.Context
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import androidx.room.withTransaction
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.vladon.vesna.launcher.R
-import dev.vladon.vesna.launcher.apps.AppKey
-import dev.vladon.vesna.launcher.apps.LauncherApp
+import dev.vladon.vesna.launcher.VesnaApplication
+import dev.vladon.vesna.launcher.data.WorkspaceItemEntity
+import dev.vladon.vesna.launcher.data.WorkspacePageEntity
 import dev.vladon.vesna.launcher.workspace.CellContent
+import dev.vladon.vesna.launcher.workspace.Container
 import dev.vladon.vesna.launcher.workspace.GridCanvas
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -79,43 +86,142 @@ class WorkspaceSwipeUpTest {
     }
 
     @Test
-    fun aTileHoldStillLiftsWhenTheFingerWandersInsideTheTile() {
-        var swipe: TouchStream? = null
-        ActivityScenario.launch(HomeActivity::class.java).use { home ->
-            SystemClock.sleep(600) // Let the saved layout render before the grid is replaced.
-            var tile: IntArray? = null
-            home.onActivity { activity ->
-                val workspace = activity.findViewById<WorkspaceView>(R.id.workspace)
-                workspace.bind(
-                    GridCanvas.DEFAULT,
-                    mapOf(0 to CellContent.App(LauncherApp(AppKey("qa.hold", "Main"), "Tile"))),
-                )
-                swipe = TouchStream(workspace, realTime = true)
-            }
-            val deadline = SystemClock.uptimeMillis() + 5_000
-            do {
-                home.onActivity { activity ->
-                    val view = activity.findViewById<WorkspaceView>(R.id.workspace).findChildForCell(0)
-                    if (view != null && view.width > 0) tile = intArrayOf(view.left, view.top, view.width, view.height)
-                }
-                if (tile == null) SystemClock.sleep(50)
-            } while (tile == null && SystemClock.uptimeMillis() < deadline)
-            val (left, top, width, height) = requireNotNull(tile) { "The tile never laid out" }
-            val x = left + width / 2f
-            val y = top + height / 2f
-            val stream = swipe!!
+    fun aTileHoldStillLiftsWhenTheFingerWandersInsideTheTile() = verifyWanderingTileHold(15f, 0f)
 
-            stream.press(x, y)
-            SystemClock.sleep(150)
-            // Past the touch slop, but still inside the tile: the hold must stay armed.
-            stream.move(x + 15 * stream.density, y)
-            SystemClock.sleep(700)
-            var dragging = false
-            home.onActivity { dragging = it.findViewById<WorkspaceView>(R.id.workspace).isDragging }
-            assertTrue("A wandering hold must still lift the tile", dragging)
-            stream.cancel(x, y)
-            home.onActivity { dragging = it.findViewById<WorkspaceView>(R.id.workspace).isDragging }
-            assertFalse(dragging)
+    @Test
+    fun aTileHoldStillLiftsAfterAnUpwardWanderInsideTheTile() = verifyWanderingTileHold(0f, -40f, bound = true)
+
+    private fun verifyWanderingTileHold(dxDp: Float, dyDp: Float, bound: Boolean = false) = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val graph = VesnaApplication.graph(context)
+        val db = graph.database
+        val controller = graph.controller
+        val preferences = context.getSharedPreferences("vesna_launcher", Context.MODE_PRIVATE)
+        val initial = withTimeout(10_000) {
+            controller.state.first { state ->
+                state.catalogueReady && state.pageIds.isNotEmpty() &&
+                    state.apps.any { it.key.shortcutId == null && it.key.userSerial == 0L }
+            }
+        }
+        val originalPage = initial.activePageId
+        val app = initial.apps.first { it.key.shortcutId == null && it.key.userSerial == 0L }
+        val originalLocked = if (preferences.contains("workspace_layout_locked")) {
+            preferences.getBoolean("workspace_layout_locked", false)
+        } else null
+        var fixturePage: Long? = null
+        var fixturePin: Long? = null
+        var failure: Throwable? = null
+        try {
+            check(preferences.edit().putBoolean("workspace_layout_locked", false).commit())
+            db.withTransaction {
+                val page = db.workspacePageDao().insert(
+                    WorkspacePageEntity(rank = db.workspacePageDao().getAll().last().rank + 1),
+                )
+                fixturePage = page
+                fixturePin = db.workspaceItemDao().insert(
+                    WorkspaceItemEntity(
+                        packageName = app.key.packageName,
+                        className = app.key.className,
+                        userSerial = app.key.userSerial,
+                        swipePackage = if (bound) app.key.packageName else null,
+                        swipeClass = if (bound) app.key.className else null,
+                        swipeUserSerial = if (bound) app.key.userSerial else null,
+                        container = Container.WORKSPACE.name,
+                        cellIndex = 0,
+                        pageId = page,
+                    ),
+                )
+            }
+            val page = requireNotNull(fixturePage)
+            val pin = requireNotNull(fixturePin)
+            withTimeout(10_000) { controller.state.first { page in it.pageIds } }
+            ActivityScenario.launch(HomeActivity::class.java).use { home ->
+                withTimeout(10_000) {
+                    controller.state.first {
+                        it.mainPageId != null && it.activePageId == it.mainPageId && !it.isDragPagePreview
+                    }
+                }
+                controller.selectWorkspacePage(page)
+                withTimeout(10_000) { controller.state.first { it.activePageId == page } }
+                var tile: IntArray? = null
+                var swipe: TouchStream? = null
+                val deadline = SystemClock.uptimeMillis() + 5_000
+                do {
+                    home.onActivity { activity ->
+                        val workspace = activity.findViewById<WorkspaceView>(R.id.workspace)
+                        val content = workspace.contentAt(0)
+                        val view = workspace.findChildForCell(0)
+                        if (content is CellContent.App && content.pinId == pin && !workspace.isLayoutLocked() &&
+                            view != null && view.isAttachedToWindow && view.width > 0 && view.height > 0
+                        ) {
+                            tile = intArrayOf(view.left, view.top, view.width, view.height)
+                            swipe = TouchStream(workspace, realTime = true)
+                        }
+                    }
+                    if (tile == null) SystemClock.sleep(50)
+                } while (tile == null && SystemClock.uptimeMillis() < deadline)
+                val (left, top, width, height) = requireNotNull(tile) { "The fixture tile never laid out" }
+                val stream = requireNotNull(swipe)
+                val x = left + width / 2f
+                val y = top + height / 2f
+                try {
+                    stream.press(x, y)
+                    SystemClock.sleep(150)
+                    stream.move(x + dxDp * stream.density, y + dyDp * stream.density)
+                    SystemClock.sleep(700)
+                    var dragging = false
+                    home.onActivity { dragging = it.findViewById<WorkspaceView>(R.id.workspace).isDragging }
+                    assertTrue("A wandering hold must still lift the tile", dragging)
+                } finally {
+                    try {
+                        stream.cancel(x, y)
+                    } finally {
+                        home.onActivity { it.findViewById<WorkspaceView>(R.id.workspace).cancelDrag() }
+                    }
+                }
+                var dragging = false
+                home.onActivity { dragging = it.findViewById<WorkspaceView>(R.id.workspace).isDragging }
+                assertFalse(dragging)
+            }
+        } catch (t: Throwable) {
+            failure = t
+            throw t
+        } finally {
+            fun recordCleanupFailure(t: Throwable) {
+                val original = failure
+                if (original == null) failure = t
+                else if (original !== t) original.addSuppressed(t)
+            }
+            try {
+                fixturePage?.let { page ->
+                    try {
+                        controller.selectWorkspacePage(originalPage)
+                        withTimeout(10_000) { controller.state.first { it.activePageId == originalPage } }
+                    } catch (t: Throwable) {
+                        recordCleanupFailure(t)
+                    } finally {
+                        try {
+                            db.withTransaction {
+                                fixturePin?.let { db.workspaceItemDao().deleteById(it) }
+                                db.workspacePageDao().deleteIfEmpty(page)
+                            }
+                            withTimeout(10_000) { controller.state.first { page !in it.pageIds } }
+                        } catch (t: Throwable) {
+                            recordCleanupFailure(t)
+                        }
+                    }
+                }
+            } finally {
+                try {
+                    val editor = preferences.edit()
+                    if (originalLocked == null) editor.remove("workspace_layout_locked")
+                    else editor.putBoolean("workspace_layout_locked", originalLocked)
+                    check(editor.commit())
+                } catch (t: Throwable) {
+                    recordCleanupFailure(t)
+                }
+                failure?.let { throw it }
+            }
         }
     }
 

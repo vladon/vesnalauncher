@@ -131,6 +131,26 @@ class IconPackResolverTest {
     }
 
     @Test
+    fun `cache reloads when source APK path changes`() {
+        var installed = "first"
+        var loads = 0
+        val cache = IconPackCache<String> { loads++; installed }
+
+        cache.prepare("icons", 1L, "first.apk")
+        assertEquals("first", cache.getOrLoad("icons"))
+        assertEquals(1, loads)
+
+        installed = "updated"
+        cache.prepare("icons", 1L, "first.apk")
+        assertEquals("first", cache.getOrLoad("icons"))
+        assertEquals(1, loads)
+
+        cache.prepare("icons", 1L, "second.apk")
+        assertEquals("updated", cache.getOrLoad("icons"))
+        assertEquals(2, loads)
+    }
+
+    @Test
     fun `cache reloads when package version changes or is reinstalled`() {
         var installed: String? = "first"
         var loads = 0

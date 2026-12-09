@@ -1,5 +1,6 @@
 package dev.vladon.vesna.launcher.workspace
 
+import android.content.ComponentName
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -56,6 +57,15 @@ class WidgetHostLifecycleTest {
         assertTrue("Host must hold the allocated ID", id in hostManager.host().appWidgetIds.toList())
         hostManager.host().deleteAppWidgetId(id)
         assertTrue("Deleted ID must leave the host set", id !in hostManager.host().appWidgetIds.toList())
+    }
+
+    @Test
+    fun reconcileKeepsPendingIdUntilNoLongerPending() = runBlocking {
+        val pending = requireNotNull(hostManager.begin(ComponentName("qa", "qa.Widget"), 1, 0, 1, 1, 0))
+        hostManager.reconcile()
+        assertTrue("Pending ID must remain in the host set", pending.appWidgetId in hostManager.host().appWidgetIds.toList())
+        hostManager.cancel(pending.token)
+        assertTrue("Cancelled ID must leave the host set", pending.appWidgetId !in hostManager.host().appWidgetIds.toList())
     }
 
     @Test

@@ -18,4 +18,5 @@ data class AppKey(
     val className: String,
     val userSerial: Long = 0,
     val shortcutId: String? = null,
+    val legacyId: String? = null,
 )

@@ -1,6 +1,7 @@
 package dev.vladon.vesna.launcher.ui
 
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Rect
@@ -8,6 +9,7 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewGroup
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -27,6 +29,8 @@ import dev.vladon.vesna.launcher.settings.HomeSearchBarPlacement
 import dev.vladon.vesna.launcher.settings.WorkspacePreferences
 import dev.vladon.vesna.launcher.workspace.CellContent
 import dev.vladon.vesna.launcher.workspace.Container
+import dev.vladon.vesna.launcher.workspace.DockEntry
+import dev.vladon.vesna.launcher.workspace.DockPages
 import dev.vladon.vesna.launcher.workspace.DockPin
 import dev.vladon.vesna.launcher.workspace.Folder
 import dev.vladon.vesna.launcher.workspace.GridCanvas
@@ -34,6 +38,7 @@ import dev.vladon.vesna.launcher.workspace.LauncherUiState
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -229,6 +234,9 @@ class WorkspaceDropTargetTest {
                         val label = "$placement direction=$direction"
                         val workspaceBounds = root.boundsOf(workspace)
                         val dockBounds = root.boundsOf(dock)
+                        val dockAreaBounds = root.boundsOf(activity.findViewById(R.id.home_dock_area))
+                        val navigationY = dockAreaBounds.bottom - navigation / 2f
+                        assertTrue("Navigation inset must be below the dock: $label", navigationY >= dockBounds.bottom)
                         val (workspaceX, workspaceY) = workspace.cellPoint(fixture.grid, 1)
                         val workspaceRootX = workspaceBounds.left + workspaceX
                         val workspaceRootY = workspaceBounds.top + workspaceY
@@ -263,7 +271,7 @@ class WorkspaceDropTargetTest {
 
                             requireNotNull(workspace.onDragProgress)(
                                 (dockRootX - workspaceBounds.left).toFloat(),
-                                (dockBounds.bottom - navigation / 2f - workspaceBounds.top),
+                                (navigationY - workspaceBounds.top),
                             )
                             assertEquals("Navigation inset is not a dock target: $label", beforeDock, dock.pixel(dockX, dockY))
                             assertEquals(beforeWorkspace, workspace.pixel(workspaceX, workspaceY))
@@ -277,7 +285,8 @@ class WorkspaceDropTargetTest {
                         }
 
                         val dockAnchor = dock.getChildAt(0)
-                        requireNotNull(dock.onDragStarted)(DockPin(fixture.dockPinId, fixture.app), dockAnchor)
+                        val dockEntry = DockEntry.App(DockPin(fixture.dockPinId, fixture.app))
+                        requireNotNull(dock.onDragStarted)(dockEntry, dockAnchor)
                         try {
                             requireNotNull(dock.onDragProgress)(
                                 (workspaceRootX - dockBounds.left).toFloat(),
@@ -285,7 +294,7 @@ class WorkspaceDropTargetTest {
                             )
                             assertNotEquals("Dock-to-workspace preview: $label", beforeWorkspace, workspace.pixel(workspaceX, workspaceY))
                         } finally {
-                            requireNotNull(dock.onDragReleased)(0f, 0f, true, true, fixture.app, dockAnchor)
+                            requireNotNull(dock.onDragReleased)(0f, 0f, true, true, dockEntry, dockAnchor)
                         }
 
                         requireNotNull(drawer.onItemDragStarted)(fixture.app, drawer)
@@ -306,8 +315,9 @@ class WorkspaceDropTargetTest {
                 val visibleDockTop = root.boundsOf(dock).top
                 dock.visibility = View.GONE
                 relayout()
-                assertEquals(0, activity.findViewById<View>(R.id.home_dock_area).height)
-                assertEquals(activity.findViewById<View>(R.id.home_controls).layoutParams.height, workspace.paddingBottom)
+                assertEquals("The hidden dock leaves only the navigation inset", navigation, activity.findViewById<View>(R.id.home_dock_area).height)
+                assertEquals("The workspace avoids the navigation inset", navigation, workspace.paddingBottom)
+                assertEquals("The controls avoid the navigation inset", navigation, (activity.findViewById<View>(R.id.home_controls).layoutParams as ViewGroup.MarginLayoutParams).bottomMargin)
                 val bounds = root.boundsOf(workspace)
                 val lastCell = fixture.grid.capacity - 1
                 val (sampleX, sampleY) = workspace.cellPoint(fixture.grid, lastCell)
@@ -444,15 +454,16 @@ class WorkspaceDropTargetTest {
             val y = (workspaceBounds.top + workspaceY - dockBounds.top).toFloat()
             val source = requireNotNull(dock.childAtPin(1))
             val before = workspace.pixel(workspaceX, workspaceY)
-            requireNotNull(dock.onDragStarted)(dockPin, source)
+            val dockEntry = DockEntry.App(dockPin)
+            requireNotNull(dock.onDragStarted)(dockEntry, source)
             var released = false
             try {
                 requireNotNull(dock.onDragProgress)(x, y)
                 assertNotEquals(before, workspace.pixel(workspaceX, workspaceY))
                 released = true
-                requireNotNull(dock.onDragReleased)(x, y, true, false, dockPin.app, source)
+                requireNotNull(dock.onDragReleased)(x, y, true, false, dockEntry, source)
             } finally {
-                if (!released) requireNotNull(dock.onDragReleased)(0f, 0f, true, true, dockPin.app, source)
+                if (!released) requireNotNull(dock.onDragReleased)(0f, 0f, true, true, dockEntry, source)
             }
         }
         withTimeout(10_000) {
@@ -469,6 +480,60 @@ class WorkspaceDropTargetTest {
     }
 
     @Test
+    fun quarantinedPageRejectsSubgridGroupingPreview(): Unit = withDragFixture { fixture ->
+        fixture.scenario.onActivity { activity ->
+            val root = activity.findViewById<LauncherDragLayer>(R.id.launcher_root)
+            val workspace = activity.findViewById<WorkspaceView>(R.id.workspace)
+            val dock = activity.findViewById<DockView>(R.id.dock)
+            val stateField = HomeActivity::class.java.getDeclaredField("renderedState").apply { isAccessible = true }
+            val render = HomeActivity::class.java.getDeclaredMethod("render", LauncherUiState::class.java).apply { isAccessible = true }
+            val original = stateField.get(activity) as LauncherUiState
+            val pin = original.dock.pins.single { it.id == fixture.dockPinId }
+            val subgrid = original.grid.copy(subgrid = true)
+            try {
+                for ((mask, shouldPreview) in listOf((1 shl 1) to true, -1 to false, (1 shl 1) to true)) {
+                    render.invoke(activity, original.copy(grid = subgrid, reservedWorkspaceCellsMask = mask))
+                    workspace.forceLayout()
+                    workspace.measure(
+                        View.MeasureSpec.makeMeasureSpec(workspace.width, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(workspace.height, View.MeasureSpec.EXACTLY),
+                    )
+                    workspace.layout(workspace.left, workspace.top, workspace.right, workspace.bottom)
+                    assertEquals(mask, workspace.reservedCellsMask)
+                    val target = requireNotNull(workspace.findChildForCell(0))
+                    val previousVisibility = target.visibility
+                    target.visibility = View.INVISIBLE
+                    try {
+                        val workspaceBounds = root.boundsOf(workspace)
+                        val dockBounds = root.boundsOf(dock)
+                        val (targetX, targetY) = workspace.cellPoint(subgrid, 0)
+                        val x = (workspaceBounds.left + targetX - dockBounds.left).toFloat()
+                        val y = (workspaceBounds.top + targetY - dockBounds.top).toFloat()
+                        val before = workspace.pixel(targetX, targetY)
+                        val anchor = requireNotNull(dock.childAtPin(0))
+                        val entry = DockEntry.App(pin)
+                        requireNotNull(dock.onDragStarted)(entry, anchor)
+                        var released = false
+                        try {
+                            requireNotNull(dock.onDragProgress)(x, y)
+                            if (shouldPreview) assertNotEquals("A partially reserved page permits grouping", before, workspace.pixel(targetX, targetY))
+                            else assertEquals("A quarantined page must not preview grouping", before, workspace.pixel(targetX, targetY))
+                            released = true
+                            requireNotNull(dock.onDragReleased)(x, y, true, shouldPreview, entry, anchor)
+                        } finally {
+                            if (!released) requireNotNull(dock.onDragReleased)(0f, 0f, true, true, entry, anchor)
+                        }
+                    } finally {
+                        target.visibility = previousVisibility
+                    }
+                }
+            } finally {
+                render.invoke(activity, original)
+            }
+        }
+    }
+
+    @Test
     fun folderDragSkipsTheHiddenPinAndStillDropsInAnEmptyCell() = withWorkspace { grid, rtl ->
         val folder = Folder(1L, "Fixture folder", 0)
         grid.bind(GridCanvas.DEFAULT, mapOf(0 to CellContent.FolderCell(folder, memberCount = 2)))
@@ -478,8 +543,9 @@ class WorkspaceDropTargetTest {
         val tile = requireNotNull(grid.findChildForCell(0))
         val x = (tile.left + tile.right) / 2
         val y = (tile.top + tile.bottom) / 2
-        val cellWidth = (grid.width - grid.paddingLeft - grid.paddingRight -
-            2 * (8 * grid.resources.displayMetrics.density).toInt()) / GridCanvas.DEFAULT.columns
+        val gutter = if (grid.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE)
+            (8 * grid.resources.displayMetrics.density).toInt() else 0
+        val cellWidth = (grid.width - grid.paddingLeft - grid.paddingRight - 2 * gutter) / GridCanvas.DEFAULT.columns
         val step = if (rtl) -cellWidth else cellWidth
         val reservedX = x + step
         val emptyX = x + 2 * step
@@ -488,7 +554,7 @@ class WorkspaceDropTargetTest {
         assertNull(grid.findChildForCell(1))
         val before = grid.pixels(reservedX, emptyX, y)
         val drops = mutableListOf<Int>()
-        grid.onFolderDragReleased = { _, cell -> if (cell != null) drops += cell }
+        grid.onFolderDragReleased = { _, cell, _, _, _ -> if (cell != null) drops += cell }
 
         fun drag(to: Int, preview: () -> Unit) {
             val down = SystemClock.uptimeMillis()
@@ -545,17 +611,18 @@ class WorkspaceDropTargetTest {
         val x = (tile.left + tile.right) / 2
         val y = (tile.top + tile.bottom) / 2
         val density = grid.resources.displayMetrics.density
-        val cellWidth = (grid.width - grid.paddingLeft - grid.paddingRight - 2 * (8 * density).toInt()) /
+        val gutter = if (grid.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) (8 * density).toInt() else 0
+        val cellWidth = (grid.width - grid.paddingLeft - grid.paddingRight - 2 * gutter) /
             GridCanvas.DEFAULT.columns
-        val cellHeight = (grid.height - grid.paddingTop - grid.paddingBottom - 2 * (8 * density).toInt()) /
+        val cellHeight = (grid.height - grid.paddingTop - grid.paddingBottom - 2 * gutter) /
             GridCanvas.DEFAULT.rows
         val step = if (rtl) -cellWidth else cellWidth
         fun point(cell: Int): Pair<Int, Int> =
             (x + step * (cell % GridCanvas.DEFAULT.columns)) to (y + cellHeight * (cell / GridCanvas.DEFAULT.columns))
-        val sampleX = appTile.left + (3 * density).toInt().coerceAtLeast(1)
+        val sampleX = appTile.left + (8 * density).toInt().coerceAtLeast(1)
         val before = grid.pixel(sampleX, y)
         val drops = mutableListOf<Pair<Folder, Int?>>()
-        grid.onFolderDragReleased = { dropped, cell -> drops += dropped to cell }
+        grid.onFolderDragReleased = { dropped, cell, _, _, _ -> drops += dropped to cell }
 
         // Folder-member drags still require an empty cell.
         val (appX, appY) = point(1)
@@ -607,10 +674,13 @@ class WorkspaceDropTargetTest {
         send(MotionEvent.ACTION_DOWN, x, y)
         try {
             assertTrue(tile.performLongClick())
+            assertTrue("The held folder must start a drag", grid.isDragging)
             send(MotionEvent.ACTION_MOVE, emptyX, emptyY)
+            assertTrue("Moving to the preview page must keep the drag", grid.isDragging)
             grid.bind(GridCanvas.DEFAULT, mapOf(1 to app), isDragPagePreview = true)
+            assertTrue("Replacing preview-page children must keep the drag", grid.isDragging)
             layOut(grid)
-            assertTrue(grid.isDragging)
+            assertTrue("Laying out unchanged preview geometry must keep the drag", grid.isDragging)
             val previewBefore = grid.pixel(sampleX, y)
             send(MotionEvent.ACTION_MOVE, appX, appY)
             assertNotEquals(previewBefore, grid.pixel(sampleX, y))
@@ -743,13 +813,94 @@ class WorkspaceDropTargetTest {
     }
 
     @Test
+    fun paddedDropTargetsKeepWorkProfilesAndHiddenCellsSeparate() = withWorkspace { grid, _ ->
+        val personal = LauncherApp(AppKey("qa.padded.profile", "Main"), "Tile")
+        val work = personal.copy(key = personal.key.copy(userSerial = 10))
+        val cells = mapOf(0 to CellContent.App(personal), 1 to CellContent.App(work))
+        grid.bind(GridCanvas.DEFAULT, cells)
+        grid.reservedCellsMask = 1 shl 2
+        grid.setWorkspacePadding(12, 8)
+        layOut(grid)
+        val first = requireNotNull(grid.findChildForCell(0))
+        val second = requireNotNull(grid.findChildForCell(1))
+        for ((cell, tile) in listOf(0 to first, 1 to second)) {
+            val x = (tile.left + tile.right) / 2f
+            val y = (tile.top + tile.bottom) / 2f
+            assertEquals(cell to cells.getValue(cell), grid.contentAtLocal(x, y))
+        }
+        val step = (second.left - first.left).toFloat()
+        val hiddenX = (second.left + second.right) / 2f + step
+        val hiddenY = (second.top + second.bottom) / 2f
+        assertEquals(2, grid.cellAtLocal(hiddenX, hiddenY))
+        assertNull(grid.findChildForCell(2))
+        assertNull(grid.contentAtLocal(hiddenX, hiddenY))
+        assertNull(grid.folderDropTarget(hiddenX, hiddenY))
+    }
+
+    @Test
+    fun paddingOrOriginChangesCancelStaleDrags() = withWorkspace { grid, _ ->
+        val app = CellContent.App(LauncherApp(AppKey("qa.padding.drag", "Main"), "Tile"))
+        grid.bind(GridCanvas.DEFAULT, mapOf(0 to app))
+        layOut(grid)
+        val released = mutableListOf<Boolean>()
+        grid.onDragReleased = { _, _, _, cancelled, _, _ -> released += cancelled }
+        fun startDrag() {
+            val tile = requireNotNull(grid.findChildForCell(0))
+            val now = SystemClock.uptimeMillis()
+            val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN,
+                (tile.left + tile.right) / 2f, (tile.top + tile.bottom) / 2f, 0)
+            try { grid.dispatchTouchEvent(down) } finally { down.recycle() }
+            assertTrue(tile.performLongClick())
+            assertTrue(grid.isDragging)
+        }
+        startDrag()
+        grid.setWorkspacePadding(8, 0)
+        assertFalse(grid.isDragging)
+        assertEquals(listOf(true), released)
+        layOut(grid)
+        startDrag()
+        grid.setPadding(grid.paddingLeft + 1, grid.paddingTop, grid.paddingRight - 1, grid.paddingBottom)
+        layOut(grid)
+        assertFalse("An origin shift cancels a drag even when cell sizes do not change", grid.isDragging)
+        assertEquals(listOf(true, true), released)
+        assertEquals(app, grid.contentAt(0))
+    }
+
+    @Test
+    fun repeatedRtlResolutionKeepsDragsButDirectionChangesCancelThem() = withWorkspace { grid, rtl ->
+        val app = CellContent.App(LauncherApp(AppKey("qa.direction.drag", "Main"), "Tile"))
+        grid.bind(GridCanvas.DEFAULT, mapOf(0 to app))
+        layOut(grid)
+        val released = mutableListOf<Boolean>()
+        grid.onDragReleased = { _, _, _, cancelled, _, _ -> released += cancelled }
+        val tile = requireNotNull(grid.findChildForCell(0))
+        val now = SystemClock.uptimeMillis()
+        val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN,
+            (tile.left + tile.right) / 2f, (tile.top + tile.bottom) / 2f, 0)
+        try { grid.dispatchTouchEvent(down) } finally { down.recycle() }
+        try {
+            assertTrue(tile.performLongClick())
+            assertTrue(grid.isDragging)
+            grid.onRtlPropertiesChanged(grid.layoutDirection)
+            assertTrue("Resolving the same direction keeps the drag", grid.isDragging)
+            assertTrue(released.isEmpty())
+            grid.layoutDirection = if (rtl) View.LAYOUT_DIRECTION_LTR else View.LAYOUT_DIRECTION_RTL
+            assertFalse("A real direction change cancels the drag", grid.isDragging)
+            assertEquals(listOf(true), released)
+        } finally {
+            if (grid.isDragging) grid.cancelDrag()
+        }
+    }
+
+    @Test
     fun unchangedGeometryKeepsDragsAndHighlightsWhileAResizeEndsThem() = withWorkspace { grid, rtl ->
         val cells = mapOf(0 to CellContent.App(LauncherApp(AppKey("qa.hold.cell", "Main"), "Tile")))
         grid.bind(GridCanvas.DEFAULT, cells)
         layOut(grid)
         val columns = GridCanvas.DEFAULT.columns
         val rows = GridCanvas.DEFAULT.rows
-        val gutter = (8 * grid.resources.displayMetrics.density).toInt()
+        val gutter = if (grid.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE)
+            (8 * grid.resources.displayMetrics.density).toInt() else 0
         val cellWidth = (grid.width - grid.paddingLeft - grid.paddingRight - 2 * gutter) / columns
         val cellHeight = (grid.height - grid.paddingTop - grid.paddingBottom - 2 * gutter) / rows
         // The far end of the bottom row is empty under both geometries below.
@@ -820,17 +971,23 @@ class WorkspaceDropTargetTest {
             controller.state.first { it.pageIds.isNotEmpty() && it.apps.any { app -> app.key.shortcutId == null } }
         }
         val app = initial.apps.first { it.key.shortcutId == null }
-        val dockCount = if (secondDockPage) DockPreferences(context).capacity + 1 else 1
+        val dockCount = if (secondDockPage) initial.dockCapacity + 1 else 1
         val prefs = context.getSharedPreferences("vesna_launcher", Context.MODE_PRIVATE)
         val oldLock = prefs.all[WorkspacePreferences.LAYOUT_LOCKED] as? Boolean
         val oldPlacement = prefs.all[WorkspacePreferences.SEARCH_BAR_PLACEMENT] as? String
         val oldDockVisible = prefs.all["dock_visible"] as? Boolean
         val oldHint = prefs.all["gesture_hint_shown"] as? Boolean
-        val (pageId, pinIds, savedDock) = db.withTransaction {
-            val pageId = pages.insert(WorkspacePageEntity(rank = pages.getAll().last().rank + 1))
+        val (fixturePages, pinIds, savedDock) = db.withTransaction {
+            val lastRank = pages.getAll().last().rank
+            val pageId = pages.insert(WorkspacePageEntity(rank = lastRank + 1))
+            val fixturePages = mutableListOf(pageId)
             val savedDock = items.getAll().filter { it.container == Container.DOCK.name && it.folderId == null }
-            savedDock.forEachIndexed { index, item ->
-                items.updatePlacement(item.id, Container.WORKSPACE.name, initial.grid.capacity + index, pageId)
+            savedDock.chunked(initial.grid.capacity).forEachIndexed { index, chunk ->
+                val stashPage = pages.insert(WorkspacePageEntity(rank = lastRank + index + 2))
+                fixturePages += stashPage
+                chunk.forEachIndexed { cell, item ->
+                    items.updatePlacement(item.id, Container.WORKSPACE.name, cell, stashPage)
+                }
             }
             fun pin(container: Container, cell: Int, page: Long?) = WorkspaceItemEntity(
                 packageName = app.key.packageName,
@@ -842,9 +999,10 @@ class WorkspaceDropTargetTest {
                 pageId = page,
             )
             val workspacePin = items.insert(pin(Container.WORKSPACE, 0, pageId))
-            val dockPins = List(dockCount) { index -> items.insert(pin(Container.DOCK, index, null)) }
-            Triple(pageId, listOf(workspacePin) + dockPins, savedDock)
+            val dockPins = List(dockCount) { index -> items.insert(pin(Container.DOCK, if (index < initial.dockCapacity) index else DockPages.globalSlot(1, 0, initial.dockCapacity), null)) }
+            Triple(fixturePages, listOf(workspacePin) + dockPins, savedDock)
         }
+        val pageId = fixturePages.first()
         try {
             WorkspacePreferences(context).apply {
                 layoutLocked = false
@@ -876,11 +1034,11 @@ class WorkspaceDropTargetTest {
                 controller.selectWorkspacePage(initial.activePageId)
                 db.withTransaction {
                     pinIds.forEach { items.deleteById(it) }
-                    savedDock.forEach { items.updatePlacement(it.id, it.container, it.cellIndex, it.pageId) }
-                    pages.deleteIfEmpty(pageId)
+                    savedDock.forEach { items.updatePlacement(it.id, it.container, it.cellIndex, it.pageId, it.exactX, it.exactY) }
+                    fixturePages.forEach { pages.deleteIfEmpty(it) }
                 }
                 withTimeout(10_000) {
-                    controller.state.first { it.activePageId == initial.activePageId && pageId !in it.pageIds }
+                    controller.state.first { state -> state.activePageId == initial.activePageId && fixturePages.none { it in state.pageIds } }
                 }
             } finally {
                 val editor = prefs.edit()
@@ -921,14 +1079,17 @@ class WorkspaceDropTargetTest {
         Rect(0, 0, view.width, view.height).also { offsetDescendantRectToMyCoords(view, it) }
 
     private fun WorkspaceView.cellPoint(grid: GridCanvas, cell: Int, nearBottom: Boolean = false): Pair<Int, Int> {
-        val gutter = (8 * resources.displayMetrics.density).toInt()
-        val cellWidth = (width - paddingLeft - paddingRight - 2 * gutter) / grid.columns
-        val cellHeight = (height - paddingTop - paddingBottom - 2 * gutter) / grid.rows
+        val density = resources.displayMetrics.density
+        val gutter = if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) (8 * density).toInt() else 0
+        val insetX = (gutter + (workspacePaddingHorizontalDp * density).roundToInt()).coerceAtMost((width - paddingLeft - paddingRight - grid.columns).coerceAtLeast(0) / 2)
+        val insetY = (gutter + (workspacePaddingVerticalDp * density).roundToInt()).coerceAtMost((height - paddingTop - paddingBottom - grid.rows).coerceAtLeast(0) / 2)
+        val cellWidth = (width - paddingLeft - paddingRight - 2 * insetX) / grid.columns
+        val cellHeight = (height - paddingTop - paddingBottom - 2 * insetY) / grid.rows
         val column = grid.columnOf(cell).let {
             if (layoutDirection == View.LAYOUT_DIRECTION_RTL) grid.columns - 1 - it else it
         }
-        val x = paddingLeft + gutter + column * cellWidth + cellWidth / 2
-        val y = paddingTop + gutter + grid.rowOf(cell) * cellHeight +
+        val x = paddingLeft + insetX + column * cellWidth + cellWidth / 2
+        val y = paddingTop + insetY + grid.rowOf(cell) * cellHeight +
             if (nearBottom) cellHeight - 1 else cellHeight / 2
         assertEquals(cell, cellAtLocal(x.toFloat(), y.toFloat()))
         return x to y

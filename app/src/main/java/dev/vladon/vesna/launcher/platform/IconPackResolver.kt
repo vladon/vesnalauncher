@@ -43,14 +43,14 @@ internal class IconPackResolver(context: Context, private val appearance: Appear
     /** Refreshes the selected pack's version at the start of a discovery pass. */
     fun refreshSelectedPack() {
         val pack = appearance.iconPack
-        val updateTime = if (pack == AppearancePreferences.SYSTEM_ICON_PACK) null else try {
-            packageManager.getPackageInfo(pack, 0).lastUpdateTime
+        val info = if (pack == AppearancePreferences.SYSTEM_ICON_PACK) null else try {
+            packageManager.getPackageInfo(pack, 0)
         } catch (_: PackageManager.NameNotFoundException) {
             null
         } catch (_: SecurityException) {
             null
         }
-        cache.prepare(pack, updateTime)
+        cache.prepare(pack, info?.lastUpdateTime, info?.applicationInfo?.publicSourceDir)
     }
 
     /** Installed, visible packs sorted by label for a stable settings list. */
@@ -83,7 +83,7 @@ internal class IconPackResolver(context: Context, private val appearance: Appear
         } }
         if (resId <= 0) return null
         return try {
-            resources.getDrawable(resId, null)
+            resources.getDrawableForDensity(resId, densityDpi, null)
         } catch (_: Resources.NotFoundException) {
             synchronized(packData.drawableIds) { packData.drawableIds.remove(drawableName) }
             null
@@ -115,15 +115,17 @@ internal class IconPackResolver(context: Context, private val appearance: Appear
 internal class IconPackCache<T : Any>(private val load: (String) -> T?) {
     private var packageName: String? = null
     private var updateTime: Long? = null
+    private var sourceDir: String? = null
     private var value: T? = null
 
     @Synchronized
-    fun prepare(pack: String, updateTime: Long?) {
-        if (packageName != pack || this.updateTime != updateTime || updateTime == null) {
+    fun prepare(pack: String, updateTime: Long?, sourceDir: String? = null) {
+        if (packageName != pack || this.updateTime != updateTime || this.sourceDir != sourceDir || updateTime == null) {
             value = null
         }
         packageName = pack
         this.updateTime = updateTime
+        this.sourceDir = sourceDir
     }
 
     @Synchronized
@@ -131,6 +133,7 @@ internal class IconPackCache<T : Any>(private val load: (String) -> T?) {
         if (packageName != pack) {
             packageName = pack
             updateTime = null
+            sourceDir = null
             value = null
         }
         return value ?: load(pack)?.also { value = it }

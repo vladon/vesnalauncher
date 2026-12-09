@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="widget_resize_left_expand" type="id" />
+    <item name="widget_resize_left_shrink" type="id" />
+    <item name="widget_resize_right_expand" type="id" />
+    <item name="widget_resize_right_shrink" type="id" />
+    <item name="widget_resize_top_expand" type="id" />
+    <item name="widget_resize_top_shrink" type="id" />
+    <item name="widget_resize_bottom_expand" type="id" />
+    <item name="widget_resize_bottom_shrink" type="id" />
+    <item name="widget_resize_configure" type="id" />
+    <item name="widget_resize_done" type="id" />
+    <item name="folder_accessibility_open" type="id" />
+    <item name="folder_accessibility_swipe_up" type="id" />
+    <item name="folder_accessibility_swipe_down" type="id" />
+    <item name="folder_accessibility_rename" type="id" />
+    <item name="folder_accessibility_ungroup" type="id" />
+    <item name="workspace_accessibility_add_to_dock" type="id" />
+    <item name="workspace_accessibility_move_to_page" type="id" />
+</resources>

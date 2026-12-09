@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="page_effect_none">Нет</string>
+    <string name="page_effect_simple">Простой</string>
+    <string name="page_effect_cube">Куб</string>
+    <string name="page_effect_card_stack">Стопка карточек</string>
+    <string name="page_effect_tablet">Планшет</string>
+    <string name="page_effect_revolving_door">Вращающаяся дверь</string>
+    <string name="page_effect_flip">Переворот</string>
+    <string name="page_effect_flip_vertical">Вертикальный переворот</string>
+    <string name="page_effect_in_and_out">Внутрь и наружу</string>
+</resources>
