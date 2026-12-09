@@ -14,8 +14,9 @@ android {
         applicationId = "dev.vladon.vesna.launcher"
         minSdk = 26
         targetSdk = 37
-        versionCode = 149
-        versionName = "0.4.144"
+        // Android upgrades require a strictly increasing version code.
+        versionCode = 150
+        versionName = "0.4.145"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
