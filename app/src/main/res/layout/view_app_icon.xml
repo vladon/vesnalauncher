@@ -22,7 +22,7 @@
         android:gravity="center"
         android:maxLines="1"
         android:letterSpacing="0.041667"
-        android:paddingHorizontal="4dp"
+        android:paddingHorizontal="@dimen/app_icon_label_horizontal_padding"
         android:textColor="@color/icon_label_color"
         android:textSize="12sp" />
 </merge>

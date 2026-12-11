@@ -2,5 +2,6 @@
 <resources>
     <dimen name="app_icon_tile_padding">6dp</dimen>
     <dimen name="app_icon_label_gap">4dp</dimen>
+    <dimen name="app_icon_label_horizontal_padding">4dp</dimen>
     <dimen name="app_icon_artwork_size">43.5dp</dimen>
 </resources>

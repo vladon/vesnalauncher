@@ -16,7 +16,6 @@ import androidx.recyclerview.widget.PagerSnapHelper
 import androidx.recyclerview.widget.RecyclerView
 import dev.vladon.vesna.launcher.apps.AppKey
 import dev.vladon.vesna.launcher.settings.DrawerLabelStyle
-import kotlin.math.ceil
 
 /** Each RecyclerView item is a viewport-sized page of drawer entries. */
 internal class DrawerPager(context: Context, attrs: AttributeSet) : RecyclerView(context, attrs) {
@@ -46,12 +45,13 @@ internal class DrawerPager(context: Context, attrs: AttributeSet) : RecyclerView
             for (index in 0 until childCount) (getChildAt(index) as Page).showAppNames(value)
         }
 
-    /** Scales only the artwork of every tile; pages, cells and labels keep their size. */
+    /** Scales artwork; page cells expand when needed to keep it visible. */
     var iconScale = 1f
         set(value) {
             if (field == value) return
             field = value
             for (index in 0 until childCount) (getChildAt(index) as Page).iconScale = value
+            requestLayout()
         }
 
     init {
@@ -167,7 +167,7 @@ internal class DrawerPager(context: Context, attrs: AttributeSet) : RecyclerView
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
         val height = MeasureSpec.getSize(heightSpec) - paddingTop - paddingBottom
         if (height > 0) {
-            val rowHeight = drawerGridMinimumRowHeight(context, labelStyle)
+            val rowHeight = maxOf(drawerGridMinimumRowHeight(context, labelStyle), drawerGridAccessibleRowHeight(context, labelStyle, iconScale))
             val rowCount = requestedRows ?: (height / rowHeight).coerceAtLeast(1)
             if (rows != rowCount || columns != requestedColumns) {
                 val anchor = viewportAppPosition()
@@ -323,15 +323,15 @@ internal class DrawerPager(context: Context, attrs: AttributeSet) : RecyclerView
 
         var iconScale: Float
             get() = cells.iconScale
-            set(value) { cells.iconScale = value }
+            set(value) { cells.iconScale = value; requestLayout() }
 
         override fun onMeasure(widthSpec: Int, heightSpec: Int) {
             val viewportWidth = MeasureSpec.getSize(widthSpec)
             val viewportHeight = MeasureSpec.getSize(heightSpec)
-            val width = maxOf(viewportWidth, columns * ceil(48f * resources.displayMetrics.density).toInt())
+            val width = maxOf(viewportWidth, columns * drawerGridCellWidth(context, style, iconScale))
             if (scroll.minimumWidth != width) scroll.minimumWidth = width
             if (cells.minimumWidth != width) cells.minimumWidth = width
-            val height = maxOf(viewportHeight, rows * drawerGridAccessibleRowHeight(context, style))
+            val height = maxOf(viewportHeight, rows * drawerGridAccessibleRowHeight(context, style, iconScale))
             if (cells.minimumHeight != height) cells.minimumHeight = height
             val scrollParams = scroll.layoutParams
             if (scrollParams.width != width) {

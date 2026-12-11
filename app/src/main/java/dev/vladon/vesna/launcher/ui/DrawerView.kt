@@ -68,7 +68,6 @@ import dev.vladon.vesna.launcher.platform.ShortcutSearchEntry
 import dev.vladon.vesna.launcher.platform.ShortcutSearchSnapshot
 import dev.vladon.vesna.launcher.platform.ShortcutSearchSource
 import dev.vladon.vesna.launcher.platform.ShortcutHostAccess
-import dev.vladon.vesna.launcher.search.searchKey
 import dev.vladon.vesna.launcher.settings.DrawerGrid
 import dev.vladon.vesna.launcher.settings.DrawerLabelStyle
 import dev.vladon.vesna.launcher.settings.DrawerLayoutMode
@@ -197,6 +196,7 @@ class DrawerView @JvmOverloads constructor(
             pager.labelStyle = value
             pager.showAppNames = value.visible
             folderDialog?.labelStyle = value
+            requestLayout()
             post { updateGridCellHeight() }
             for (index in 0 until list.childCount) {
                 (list.getChildAt(index) as? AppIconView)?.setDrawerLabelStyle(value)
@@ -283,7 +283,7 @@ class DrawerView @JvmOverloads constructor(
             requestLayout()
         }
 
-    /** Scales only the artwork of drawer tiles; cells, rows and labels keep their size. */
+    /** Scales artwork; grid cells expand when needed to keep it visible. */
     internal var iconScale = 1f
         set(value) {
             if (field == value) return
@@ -291,6 +291,8 @@ class DrawerView @JvmOverloads constructor(
             adapter.iconScale = value
             pager.iconScale = value
             folderDialog?.iconScale = value
+            requestLayout()
+            post { updateGridCellHeight() }
             for (index in 0 until predictions.childCount) {
                 (predictions.getChildAt(index) as AppIconView).artworkScale = value
             }
@@ -1175,12 +1177,7 @@ class DrawerView @JvmOverloads constructor(
             customTabsVisible = tabBarPlacement != DrawerTabBarPlacement.NONE,
             folderTitle = ::folderTitle,
         )
-        val self = ownLauncher
-        return if (query.isNotBlank() && selectedTabId == DRAWER_APPS_TAB_ID && self != null &&
-            self.key.userSerial in visibleProfiles &&
-            searchKey(self.label).contains(searchKey(query)) &&
-            entries.none { it is DrawerEntry.App && it.app.key == self.key }
-        ) listOf(DrawerEntry.App(self)) + entries else entries
+        return addOwnLauncherSearchResult(entries, ownLauncher, query, selectedTabId, visibleProfiles)
     }
 
     private fun applyFilter(resetScroll: Boolean) {
@@ -2375,7 +2372,7 @@ class DrawerView @JvmOverloads constructor(
         val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         val rows = gridConfiguration?.rows(landscape)
         adapter.gridCellHeight = if (rows == null || adapter.singleColumn || list.height == 0) 0 else maxOf(
-            drawerGridAccessibleRowHeight(context, labelStyle),
+            drawerGridAccessibleRowHeight(context, labelStyle, iconScale),
             (list.height - list.paddingTop - list.paddingBottom).coerceAtLeast(1) / rows,
         )
     }
@@ -2396,7 +2393,7 @@ class DrawerView @JvmOverloads constructor(
         val resultsWidth = (contentWidth - content.paddingLeft - content.paddingRight - list.paddingLeft - list.paddingRight).coerceAtLeast(0)
         val automaticColumns = appGridColumnCount(resultsWidth, density)
         val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        val columns = gridConfiguration?.columns(landscape) ?: automaticColumns
+        val columns = gridConfiguration?.columns(landscape) ?: drawerGridColumnCount(resultsWidth, context, labelStyle, iconScale)
         if (searchColumns != columns) {
             searchColumns = columns
             if (isOpen && isSearchOpen && searchPreferences.limitAppsToOneRow) {
@@ -2410,22 +2407,18 @@ class DrawerView @JvmOverloads constructor(
         val gutter = fastScroller.layoutParams.width
         // Keep the same grid and search header when the rail appears or disappears.
         val gridColumns = if (adapter.singleColumn) 1 else columns
+        val minimumGridWidth = if (adapter.singleColumn) 0 else gridColumns * drawerGridCellWidth(context, labelStyle, iconScale)
+        val hadFastScrollGutter = hasFastScrollGutter
         hasFastScrollGutter = !isSearchOpen && layoutMode != DrawerLayoutMode.PAGED && searchField.text.isNullOrEmpty() &&
             resultsWidth - gutter >= (64 * density).toInt() &&
-            (gridColumns == 1 || if (gridConfiguration == null) appGridColumnCount(resultsWidth - gutter, density) == gridColumns else resultsWidth - gutter >= gridColumns * ceil(48f * density).toInt())
+            (gridColumns == 1 || if (gridConfiguration == null) drawerGridColumnCount(resultsWidth - gutter, context, labelStyle, iconScale) == gridColumns else (resultsWidth - gutter >= minimumGridWidth || resultsWidth < minimumGridWidth))
+        if (hadFastScrollGutter != hasFastScrollGutter) post { syncFastScrollViewport() }
         val endMargin = if (hasFastScrollGutter) gutter else 0
         if ((gridScroller.layoutParams as MarginLayoutParams).marginEnd != endMargin) {
             gridScroller.updateLayoutParams<MarginLayoutParams> { marginEnd = endMargin }
         }
         val viewportWidth = (resultsWidth - endMargin).coerceAtLeast(1) + list.paddingLeft + list.paddingRight
-        val listWidth = if (gridConfiguration != null && !adapter.singleColumn) {
-            maxOf(
-                viewportWidth,
-                gridColumns * ceil(48f * density).toInt() + list.paddingLeft + list.paddingRight,
-            )
-        } else {
-            viewportWidth
-        }
+        val listWidth = if (adapter.singleColumn) viewportWidth else maxOf(viewportWidth, minimumGridWidth + list.paddingLeft + list.paddingRight)
         if (list.minimumWidth != listWidth) {
             list.minimumWidth = listWidth
         }

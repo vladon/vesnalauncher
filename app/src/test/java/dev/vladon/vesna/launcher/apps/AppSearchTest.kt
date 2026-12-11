@@ -118,4 +118,64 @@ class AppSearchTest {
         assertEquals(listOf(camera), search.filter("cam"))
         assertEquals(listOf(chrome), search.filter("chrome"))
     }
+
+    @Test
+    fun `substring results precede fuzzy results while each retains its input order`() {
+        val fuzzyFirst = app("Chorme")
+        val exactFirst = app("My Chrome")
+        val fuzzySecond = app("Chroqe")
+        val exactSecond = app("Chrome Browser")
+        val search = AppSearch(listOf(fuzzyFirst, exactFirst, fuzzySecond, exactSecond))
+
+        assertEquals(listOf(exactFirst, exactSecond, fuzzyFirst, fuzzySecond), search.filter("chrome"))
+    }
+
+    @Test
+    fun `one insertion deletion substitution or transposition matches a partial label`() {
+        val calendar = app("Bright Calendar Pro")
+        val search = AppSearch(listOf(calendar))
+
+        for (query in listOf("calendr", "calxendar", "calindar", "calnedar", "lendxr")) {
+            assertEquals(query, listOf(calendar), search.filter(query))
+        }
+        assertTrue(search.filter("calxndbr").isEmpty())
+    }
+
+    @Test
+    fun `fuzzy matching requires four normalized Unicode code points`() {
+        val search = AppSearch(listOf(app("Cat"), app("😀abx"), app("Calendar")))
+        assertTrue(search.filter("ct").isEmpty())
+        assertTrue(search.filter("😀ac").isEmpty())
+        assertEquals(listOf("😀abx"), search.filter("😀abc").map { it.label })
+        assertEquals(listOf("Calendar"), search.filter("  CALNEDAR  ").map { it.label })
+        assertTrue(search.filter("a".repeat(4096)).isEmpty())
+        val longLabel = "p".repeat(256) + "calendar"
+        val longQuery = "p".repeat(256) + "calnedar"
+        assertEquals(listOf(longLabel), AppSearch(listOf(app(longLabel))).filter(longQuery).map { it.label })
+    }
+
+    @Test
+    fun `fuzzy matching cannot erase significant non Latin diacritics at span edges`() {
+        val marked = AppSearch(listOf(app("Йога"), app("Гора йога тут")))
+        val plain = AppSearch(listOf(app("Иога")))
+        assertTrue(marked.filter("иога").isEmpty())
+        assertTrue(plain.filter("йога").isEmpty())
+        assertTrue(AppSearch(listOf(app("Герой"))).filter("герои").isEmpty())
+        assertTrue(AppSearch(listOf(app("Герои"))).filter("герой").isEmpty())
+        assertTrue(AppSearch(listOf(app("ガクエン"))).filter("カクエン").isEmpty())
+        assertTrue(AppSearch(listOf(app("カクエン"))).filter("ガクエン").isEmpty())
+        assertTrue(AppSearch(listOf(app("е\u0323ога"))).filter("еога").isEmpty())
+        assertTrue(AppSearch(listOf(app("еога"))).filter("е\u0323ога").isEmpty())
+    }
+
+    @Test
+    fun `fuzzy searches include hidden entries and retain separate profile twins`() {
+        val personal = app("Calendar")
+        val work = personal.copy(key = personal.key.copy(userSerial = 10))
+        val exact = app("Calnedar Notes")
+        val search = AppSearch(listOf(personal, work, exact), setOf(personal.key))
+
+        assertEquals(listOf(work, exact), search.filter(null))
+        assertEquals(listOf(exact, personal, work), search.filter("calnedar"))
+    }
 }

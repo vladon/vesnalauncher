@@ -14,7 +14,7 @@ Launcher-facing identities, display records, and the in-memory app search used b
 
 - Profile serial and shortcut ID participate in `AppKey` equality: an app and its shortcuts, and targets in different profiles, remain distinct. [AppKey.kt:AppKey]
 - A renamed `LauncherApp` retains the original publisher label and icon reference. The accessibility label includes the visible and badged labels when both a rename and a profile badge are present. Views must use a fresh drawable from its constant state when displaying an icon in multiple places. [LauncherApp.kt:withVisibleLabel] [LauncherApp.kt:accessibilityLabel] [LauncherApp.kt:LauncherApp]
-- Empty normalized queries browse only non-hidden apps. For a nonempty query, exact normalized label matches include hidden apps, while substring matches exclude them; both retain input order. [AppSearch.kt:filter]
+- Empty normalized queries browse only non-hidden apps. Nonempty substring and one-edit fuzzy searches include hidden apps; substring matches come first, followed by fuzzy-only matches, each in input order. Fuzzy matching requires at least four normalized Unicode code points and preserves significant non-Latin diacritics. [AppSearch.kt:filter]
 - The supplied app list must remain stable: normalized label keys are built lazily and cached by list index. The hidden-key set is copied at construction, so later mutations cannot change searches independently of browsing. [AppSearch.kt:AppSearch] [AppSearch.kt:filter]
 
 ## Side Effects

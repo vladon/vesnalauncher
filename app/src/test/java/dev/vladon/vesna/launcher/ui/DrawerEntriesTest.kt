@@ -1,6 +1,7 @@
 package dev.vladon.vesna.launcher.ui
 
 import dev.vladon.vesna.launcher.apps.AppKey
+import dev.vladon.vesna.launcher.apps.AppSearch
 import dev.vladon.vesna.launcher.apps.LauncherApp
 import dev.vladon.vesna.launcher.data.DRAWER_APPS_TAB_ID
 import dev.vladon.vesna.launcher.data.DRAWER_WORK_TAB_ID
@@ -373,5 +374,61 @@ class DrawerEntriesTest {
         assertEquals(listOf(hidden), entries(DRAWER_APPS_TAB_ID, "Hidden").map { (it as DrawerEntry.App).app })
         val kept = groups.copy(tabs = listOf(tab.copy(keepAppsInMain = true)))
         assertEquals(listOf("Projects"), entries(DRAWER_APPS_TAB_ID, groups = kept).map { it.label })
+    }
+
+    @Test
+    fun fuzzyMatchesRespectHiddenTwinsProfileAvailabilityAndTabs() {
+        val personalTwin = personal.copy(label = "Calendar")
+        val workTwin = work.copy(label = "Calendar")
+        val exact = LauncherApp(AppKey("exact", "Main", 1), "Calnedar Notes")
+        val search = AppSearch(listOf(personalTwin, workTwin, exact), setOf(personalTwin.key))
+
+        fun project(tabId: String = DRAWER_APPS_TAB_ID, paused: Boolean = false, serials: Set<Long> = setOf(1L, 2L)) =
+            drawerEntries(DrawerGroups(), tabId, search.filter(null), search.filter("calnedar"), "calnedar",
+                discovered, 2, paused, serials, foldersEnabled = false) { it.title!! }
+                .filterIsInstance<DrawerEntry.App>().map { it.app }
+
+        assertEquals(listOf(workTwin, exact), search.filter(null))
+        assertEquals(listOf(exact, personalTwin, workTwin), project())
+        assertEquals(listOf(exact, personalTwin), project(paused = true))
+        assertEquals(listOf(exact, personalTwin), project(serials = setOf(1L)))
+        assertEquals(listOf(workTwin), project(tabId = DRAWER_WORK_TAB_ID))
+    }
+
+    @Test
+    fun fuzzyAppResultsStayAfterSubstringResultsWhenFoldersAreShown() {
+        val fuzzy = LauncherApp(AppKey("fuzzy", "Main", 1), "Calendar")
+        val exact = LauncherApp(AppKey("exact", "Main", 1), "Calnedar App")
+        val folder = DrawerFolder(id = "matching-folder", title = "Calnedar Folder")
+        val state = DrawerGroups(folders = DrawerGroups().folders + folder)
+        val search = AppSearch(listOf(fuzzy, exact))
+        val result = drawerEntries(state, DRAWER_APPS_TAB_ID, search.filter(null), search.filter("calnedar"),
+            "calnedar", discovered, 2, false, setOf(1L, 2L), foldersEnabled = true) { it.title!! }
+
+        assertEquals(listOf("Calnedar App", "Calnedar Folder", "Calendar"), result.map { it.label })
+    }
+
+    @Test
+    fun injectedLauncherUsesTheSameSearchOrderingAndEligibilityWithoutDuplicateKeys() {
+        val self = LauncherApp(AppKey("launcher", "Main", 1), "Vesna Launcher")
+        val otherProfile = self.copy(key = self.key.copy(userSerial = 2))
+        val exact = DrawerEntry.App(LauncherApp(AppKey("exact", "Main", 1), "Vesan Maps"))
+        val fuzzy = DrawerEntry.App(LauncherApp(AppKey("fuzzy", "Main", 1), "Vesnn Notes"))
+        val entries = listOf(exact, fuzzy)
+
+        fun inject(query: String, serials: Set<Long> = setOf(1L, 2L), tab: String = DRAWER_APPS_TAB_ID,
+            source: List<DrawerEntry> = entries) =
+            addOwnLauncherSearchResult(source, self, query, tab, serials)
+
+        assertEquals(listOf(DrawerEntry.App(self), exact, fuzzy), inject("vesna"))
+        assertEquals(listOf(exact, DrawerEntry.App(self), fuzzy), inject("vesan"))
+        assertEquals(entries, inject("vse"))
+        assertEquals(entries, inject(" \u00a0 "))
+        assertEquals(entries, inject("vesan", serials = setOf(2L)))
+        assertEquals(entries, inject("vesan", tab = DRAWER_WORK_TAB_ID))
+        val existing = listOf(exact, DrawerEntry.App(self), DrawerEntry.App(otherProfile))
+        assertEquals(existing, inject("vesan", source = existing))
+        assertEquals(listOf(exact, DrawerEntry.App(self), DrawerEntry.App(otherProfile)),
+            inject("vesan", source = listOf(exact, DrawerEntry.App(otherProfile))))
     }
 }

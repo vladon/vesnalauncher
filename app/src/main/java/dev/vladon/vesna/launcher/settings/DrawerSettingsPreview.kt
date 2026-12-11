@@ -79,7 +79,8 @@ import dev.vladon.vesna.launcher.data.drawerProfileIntentFilter
 import dev.vladon.vesna.launcher.ui.AppIconView
 import dev.vladon.vesna.launcher.ui.DrawerEntry
 import dev.vladon.vesna.launcher.ui.folderArtwork
-import dev.vladon.vesna.launcher.ui.appGridColumnCount
+import dev.vladon.vesna.launcher.ui.drawerGridCellWidth
+import dev.vladon.vesna.launcher.ui.drawerGridColumnCount
 import dev.vladon.vesna.launcher.ui.drawerEntries
 import dev.vladon.vesna.launcher.ui.drawerGridAccessibleRowHeight
 import dev.vladon.vesna.launcher.ui.identity
@@ -98,13 +99,13 @@ private fun drawerSettingsSampleHeight(
     val context = LocalContext.current
     val artworkSize = with(density) { context.resources.getDimensionPixelSize(R.dimen.app_icon_artwork_size).toDp() }
     val screenHeight = LocalConfiguration.current.screenHeightDp.dp
-    val labelHeight = with(density) { ((if (layoutMode == DrawerLayoutMode.LIST) 16f else 12f) * labelStyle.fontScalePercent / 100f * (if (labelStyle.singleLine) 1f else 2f) * 1.25f).sp.toDp() }
+    val labelHeight = with(density) { (if (layoutMode == DrawerLayoutMode.LIST) 16.sp else 12.sp).toDp() * labelStyle.fontScalePercent / 100f * (if (labelStyle.singleLine) 1f else 2f) * 1.25f }
     return if (layoutMode == DrawerLayoutMode.LIST) {
         maxOf(64.dp, labelHeight + 16.dp, artworkSize * (iconPercent / 100f) + 12.dp)
     } else if (rows == null) {
         maxOf(88.dp, artworkSize * (iconPercent / 100f) + labelHeight + 16.dp)
     } else {
-        maxOf(with(density) { drawerGridAccessibleRowHeight(context, labelStyle).toDp() }, ((screenHeight - 160.dp).coerceAtLeast(0.dp) / rows).coerceAtMost(160.dp))
+        maxOf(with(density) { drawerGridAccessibleRowHeight(context, labelStyle, iconPercent / 100f).toDp() }, ((screenHeight - 160.dp).coerceAtLeast(0.dp) / rows).coerceAtMost(160.dp))
     }
 }
 
@@ -279,7 +280,7 @@ internal fun DrawerSettingsPreviewContent(
     }
     BoxWithConstraints(modifier.background(surface).clipToBounds().clearAndSetSemantics {}) {
         val previewWidth = maxWidth
-        val columns = grid?.columns(landscape) ?: appGridColumnCount(with(density) { maxWidth.roundToPx() }, density.density)
+        val columns = grid?.columns(landscape) ?: drawerGridColumnCount(with(density) { maxWidth.roundToPx() }, context, labelStyle, iconPercent / 100f)
         val maxTabs = (maxWidth / 72.dp).toInt().coerceAtLeast(1)
         val appsIndex = tabIds.indexOf(DRAWER_APPS_TAB_ID)
         val start = (appsIndex - maxTabs + 1).coerceAtLeast(0)
@@ -349,7 +350,7 @@ internal fun DrawerSettingsPreviewContent(
                 Spacer(Modifier.height(8.dp))
             }
             Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-                Row(Modifier.width(maxOf(previewWidth, 48.dp * (if (layoutMode == DrawerLayoutMode.LIST) 1 else columns))).height(sampleHeight)) {
+                Row(Modifier.width(maxOf(previewWidth, (if (layoutMode == DrawerLayoutMode.LIST) 48.dp else with(density) { drawerGridCellWidth(context, labelStyle, iconPercent / 100f).toDp() } * columns))).height(sampleHeight)) {
                 val count = if (layoutMode == DrawerLayoutMode.LIST) 1 else columns
                 for (index in 0 until count) {
                     val entry = entries.getOrNull(index)
