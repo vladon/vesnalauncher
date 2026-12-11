@@ -2,6 +2,7 @@ package dev.vladon.vesna.launcher.ui
 
 import dev.vladon.vesna.launcher.apps.AppKey
 import dev.vladon.vesna.launcher.apps.LauncherApp
+import dev.vladon.vesna.launcher.apps.matchesFuzzyAppSearch
 import dev.vladon.vesna.launcher.data.DRAWER_APPS_TAB_ID
 import dev.vladon.vesna.launcher.data.DRAWER_WORK_TAB_ID
 import dev.vladon.vesna.launcher.data.DrawerFolder
@@ -43,6 +44,24 @@ internal val DrawerEntry.identity: DrawerIdentity?
         is DrawerEntry.Folder -> DrawerIdentity.Folder(id)
         is DrawerEntry.Shortcut, is DrawerEntry.Status, DrawerEntry.Actions -> null
     }
+
+internal fun addOwnLauncherSearchResult(
+    entries: List<DrawerEntry>,
+    self: LauncherApp?,
+    query: String,
+    tabId: String,
+    visibleSerials: Set<Long>,
+): List<DrawerEntry> {
+    if (self == null || tabId != DRAWER_APPS_TAB_ID || self.key.userSerial !in visibleSerials) return entries
+    val needle = searchKey(query)
+    if (needle.isEmpty() || entries.any { it is DrawerEntry.App && it.app.key == self.key }) return entries
+    val label = searchKey(self.label)
+    if (label.contains(needle)) return listOf(DrawerEntry.App(self)) + entries
+    if (needle.codePointCount(0, needle.length) < 4 || !matchesFuzzyAppSearch(label, needle)) return entries
+    val position = entries.indexOfFirst { it is DrawerEntry.App && !searchKey(it.label).contains(needle) }
+        .let { if (it < 0) entries.size else it }
+    return entries.toMutableList().apply { add(position, DrawerEntry.App(self)) }
+}
 
 internal fun drawerFolderContents(
     groups: DrawerGroups,
@@ -133,5 +152,9 @@ internal fun drawerEntries(
         }
     }.map { DrawerEntry.App(it) }
     if (folderEntries.isEmpty()) return appEntries
+    if (searching) {
+        val (substrings, fuzzy) = appEntries.partition { searchKey(it.label).contains(needle) }
+        return (substrings + folderEntries).sortedBy { it.label.lowercase(Locale.ROOT) } + fuzzy
+    }
     return (appEntries + folderEntries).sortedWith(compareBy<DrawerEntry>({ if (foldersFirst && !searching && it is DrawerEntry.Folder) 0 else 1 }, { it.label.lowercase(Locale.ROOT) }))
 }

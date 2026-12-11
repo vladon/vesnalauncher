@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -38,10 +39,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -49,6 +52,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -229,6 +233,123 @@ class SearchSettingsPreviewTest {
             } finally {
                 instrumentation.removeMonitor(home)
                 instrumentation.removeMonitor(settings)
+            }
+        }
+    }
+
+    @Test
+    fun searchPreviewKeepsChromeReadableAtLargeFontWithConfiguredAndAutomaticGrids() {
+        val drawer = DrawerPreferences(fixtureContext).apply {
+            followsHomeIconScale = false
+            iconScalePercent = 100
+            grid = DrawerGrid(12, 5, 12, 5)
+        }
+        val serial = context.getSystemService(UserManager::class.java).getSerialNumberForUser(Process.myUserHandle())
+        val app = LauncherApp(AppKey("fixture.chrome", ".Main", serial), "Chrome", ColorDrawable(Color.BLUE), badgedLabel = "Chrome (Work)")
+        val catalogue = MutableStateFlow(listOf(app))
+        val artwork = context.resources.getDimensionPixelSize(R.dimen.app_icon_artwork_size)
+
+        for (mode in listOf(LauncherSearchMode.IMMERSIVE, LauncherSearchMode.WINDOW)) {
+            ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    drawer.grid = DrawerGrid(12, 5, 12, 5)
+                    drawer.iconScalePercent = 100
+                    drawer.labelStyle = DrawerLabelStyle(singleLine = true)
+                    val configuration = Configuration(activity.resources.configuration).apply { fontScale = 2f }
+                    val configured = activity.createConfigurationContext(configuration)
+                    val wrapper = object : ContextWrapper(activityContext(activity)) {
+                        override fun getResources() = configured.resources
+                    }
+                    activity.setContent {
+                        CompositionLocalProvider(
+                            LocalContext provides wrapper,
+                            LocalConfiguration provides configuration,
+                            LocalDensity provides Density(configured.resources.displayMetrics.density, 2f),
+                        ) {
+                            VesnaTheme(dark = false) {
+                                Box(Modifier.width(260.dp).height(260.dp)) {
+                                    SearchSettingsPreview(
+                                        mode = mode,
+                                        modeLabel = activity.getString(if (mode == LauncherSearchMode.IMMERSIVE)
+                                            R.string.search_settings_mode_immersive else R.string.search_settings_mode_window),
+                                        limitApps = true, folders = false, microresults = false, shortcuts = false,
+                                        privateKeyboard = true, externalActions = false, hiddenApps = emptySet(),
+                                        height = 260.dp, wallpaperActive = false, catalogue = catalogue,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                setQuery("Chrome")
+                val single = awaitAction("Chrome (Work)")
+                var layoutDiagnostic = "Layout not inspected"
+                fun layout(): TextLayoutResult? {
+                    var result: TextLayoutResult? = null
+                    scenario.onActivity { activity ->
+                        fun root(view: View): RootForTest? {
+                            if (view is RootForTest) return view
+                            if (view is ViewGroup) {
+                                for (index in 0 until view.childCount) {
+                                    root(view.getChildAt(index))?.let { return it }
+                                }
+                            }
+                            return null
+                        }
+                        val nodes = root(activity.window.decorView)?.semanticsOwner
+                            ?.getAllSemanticsNodes(mergingEnabled = false)
+                        val chromeNodes = nodes.orEmpty().filter { candidate ->
+                            candidate.config.getOrNull(SemanticsProperties.Text)?.any { it.text == "Chrome" } == true
+                        }
+                        val node = chromeNodes.firstOrNull { candidate ->
+                            candidate.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action != null &&
+                                generateSequence(candidate) { it.parent }.any { ancestor ->
+                                    ancestor.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("Chrome (Work)") == true
+                                }
+                        }
+                        val results = mutableListOf<TextLayoutResult>()
+                        node?.config?.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(results)
+                        result = results.firstOrNull()
+                        layoutDiagnostic = "Chrome text nodes=${chromeNodes.size}, result text node with layout action=${node != null}, " +
+                            (result?.let { "size=${it.size}, constraints=${it.layoutInput.constraints}, " +
+                                "firstLineEllipsized=${it.isLineEllipsized(0)}, didOverflowWidth=${it.didOverflowWidth}, " +
+                                "multiParagraph.width=${it.multiParagraph.width}, lineCount=${it.lineCount}, " +
+                                "lastLineVisibleEnd=${if (it.lineCount > 0) it.getLineEnd(it.lineCount - 1, visibleEnd = true) else null}" }
+                                ?: "no layout result")
+                    }
+                    return result
+                }
+                fun readable(result: TextLayoutResult): Boolean = !result.didOverflowWidth && !result.didOverflowHeight &&
+                    result.lineCount > 0 && (0 until result.lineCount).none { result.isLineEllipsized(it) } &&
+                    result.getLineEnd(result.lineCount - 1, visibleEnd = true) == "Chrome".length
+                fun readable(): Boolean = layout()?.let(::readable) == true
+                val initiallyReadable = until { readable() }
+                assertTrue("Chrome label was not readable: $layoutDiagnostic", initiallyReadable)
+                assertTouchTarget(single)
+                val singleBounds = Rect().also(single::getBoundsInScreen)
+                assertTrue(until { previewArtworkSize(scenario, "Chrome (Work)") == (artwork to artwork) })
+
+                scenario.onActivity { drawer.labelStyle = DrawerLabelStyle(singleLine = false) }
+                assertTrue("Two-line result did not become taller and remain readable", until {
+                    val node = action("Chrome (Work)")
+                    val bounds = node?.let { Rect().also(it::getBoundsInScreen) }
+                    bounds != null && bounds.height() > singleBounds.height() && readable()
+                })
+                assertTouchTarget(awaitAction("Chrome (Work)"))
+                scenario.onActivity { drawer.iconScalePercent = 125 }
+                val scaled = (artwork * 1.25f).roundToInt()
+                assertTrue(until { previewArtworkSize(scenario, "Chrome (Work)") == (scaled to scaled) })
+                scenario.onActivity { drawer.grid = null }
+                assertTrue("Chrome was not readable with the automatic grid", until {
+                    action("Chrome (Work)") != null && readable()
+                })
+                val previousFontSize = requireNotNull(layout()).layoutInput.style.fontSize.value
+                scenario.onActivity { drawer.labelStyle = DrawerLabelStyle(fontScalePercent = 130, singleLine = true) }
+                assertTrue("Chrome did not remain readable with the larger label font", until {
+                    val updated = layout()
+                    updated != null && updated.layoutInput.style.fontSize.value > previousFontSize &&
+                        readable(updated) && action("Chrome (Work)") != null
+                })
             }
         }
     }
@@ -598,6 +719,35 @@ class SearchSettingsPreviewTest {
                     instrumentation.removeMonitor(monitor)
                 }
             }
+        }
+    }
+
+    @Test
+    fun previewFindsInjectedLauncherWithATranspositionAlongsideAnExactResult() {
+        val serial = context.getSystemService(UserManager::class.java).getSerialNumberForUser(Process.myUserHandle())
+        val exact = LauncherApp(AppKey("preview.exact", "Main", serial), "Vesan Maps")
+        val catalogue = MutableStateFlow(listOf(exact))
+        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                val wrapper = activityContext(activity)
+                activity.setContent {
+                    CompositionLocalProvider(LocalContext provides wrapper) {
+                        VesnaTheme(dark = false) {
+                            SearchSettingsPreview(
+                                mode = LauncherSearchMode.IMMERSIVE,
+                                modeLabel = activity.getString(R.string.search_settings_mode_immersive),
+                                limitApps = false, folders = false, microresults = false, shortcuts = false,
+                                privateKeyboard = true, externalActions = false, hiddenApps = emptySet(),
+                                height = 300.dp, wallpaperActive = false, catalogue = catalogue,
+                            )
+                        }
+                    }
+                }
+            }
+            awaitAction(launcherLabel())
+            setQuery("vesan")
+            awaitAction(exact.label)
+            awaitAction(launcherLabel())
         }
     }
 

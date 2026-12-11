@@ -61,6 +61,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
@@ -77,9 +78,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -101,12 +104,13 @@ import dev.vladon.vesna.launcher.platform.ShortcutHostAccess
 import dev.vladon.vesna.launcher.platform.ShortcutSearchEntry
 import dev.vladon.vesna.launcher.platform.ShortcutSearchSnapshot
 import dev.vladon.vesna.launcher.platform.ShortcutSearchSource
-import dev.vladon.vesna.launcher.search.searchKey
 import dev.vladon.vesna.launcher.ui.DrawerEntry
 import dev.vladon.vesna.launcher.ui.FolderPreviewDrawable
 import dev.vladon.vesna.launcher.ui.HomeActivity
 import dev.vladon.vesna.launcher.ui.SearchProviderCache
-import dev.vladon.vesna.launcher.ui.appGridColumnCount
+import dev.vladon.vesna.launcher.ui.addOwnLauncherSearchResult
+import dev.vladon.vesna.launcher.ui.drawerGridCellWidth
+import dev.vladon.vesna.launcher.ui.drawerGridColumnCount
 import dev.vladon.vesna.launcher.ui.applySearchKeyboardPrivacy
 import dev.vladon.vesna.launcher.ui.calculateSearch
 import dev.vladon.vesna.launcher.ui.drawerEntries
@@ -169,11 +173,13 @@ internal fun SearchSettingsPreview(
     val workspacePreferences = remember(context) { WorkspacePreferences(context.getSharedPreferences("vesna_launcher", Context.MODE_PRIVATE)) }
     var drawerIconPercent by remember(drawerPreferences, workspacePreferences) { mutableIntStateOf(if (drawerPreferences.followsHomeIconScale) workspacePreferences.iconScalePercent else drawerPreferences.iconScalePercent) }
     var drawerGrid by remember(drawerPreferences) { mutableStateOf(drawerPreferences.grid) }
+    var drawerLabelStyle by remember(drawerPreferences) { mutableStateOf(drawerPreferences.labelStyle) }
     var drawerPlacement by remember(drawerPreferences) { mutableStateOf(drawerPreferences.tabBarPlacement) }
     DisposableEffect(drawerPreferences, workspacePreferences) {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             drawerPlacement = drawerPreferences.tabBarPlacement
             if (key == null || key == DrawerPreferences.GRID) drawerGrid = drawerPreferences.grid
+            if (key == null || key.startsWith("drawer_label_")) drawerLabelStyle = drawerPreferences.labelStyle
             if (key == null || key == "workspace_icon_scale_percent" || key == DrawerPreferences.ICON_SCALE_PERCENT || key == DrawerPreferences.FOLLOWS_HOME_ICON_SCALE) {
                 drawerIconPercent = if (drawerPreferences.followsHomeIconScale) workspacePreferences.iconScalePercent else drawerPreferences.iconScalePercent
             }
@@ -465,19 +471,19 @@ internal fun SearchSettingsPreview(
             BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
                 val previewWidth = maxWidth
                 val columns = drawerGrid?.columns(configuration.orientation == Configuration.ORIENTATION_LANDSCAPE)
-                    ?: appGridColumnCount(with(density) { maxWidth.roundToPx() }, density.density)
+                    ?: drawerGridColumnCount(with(density) { maxWidth.roundToPx() }, context, drawerLabelStyle, drawerIconPercent / 100f)
                 val shown = if (limitApps && projected.size > columns && projected.any { it is DrawerEntry.App }) {
                     projected.filterIsInstance<DrawerEntry.App>().take(columns) + projected.filterIsInstance<DrawerEntry.Folder>()
                 } else projected
                 val rows = shown.chunked(columns)
                 Box(Modifier.fillMaxSize().horizontalScroll(rememberScrollState())) {
-                LazyColumn(state = listState, modifier = Modifier.width(maxOf(previewWidth, 48.dp * columns)).fillMaxSize()) {
+                LazyColumn(state = listState, modifier = Modifier.width(maxOf(previewWidth, with(density) { drawerGridCellWidth(context, drawerLabelStyle, drawerIconPercent / 100f).toDp() } * columns)).fillMaxSize()) {
                     items(rows) { row ->
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
                             row.forEach { entry ->
                                 when (entry) {
-                                    is DrawerEntry.App -> PreviewTile(entry.app.label, entry.app.accessibilityLabel, entry.app.icon, artworkSize, Modifier.weight(1f)) { launchApp(entry.app) }
-                                    is DrawerEntry.Folder -> PreviewFolderTile(entry, artworkSize, Modifier.weight(1f)) { openFolder(entry) }
+                                    is DrawerEntry.App -> PreviewTile(entry.app.label, entry.app.accessibilityLabel, entry.app.icon, artworkSize, drawerLabelStyle, Modifier.weight(1f)) { launchApp(entry.app) }
+                                    is DrawerEntry.Folder -> PreviewFolderTile(entry, artworkSize, drawerLabelStyle, Modifier.weight(1f)) { openFolder(entry) }
                                     else -> Unit
                                 }
                             }
@@ -543,19 +549,19 @@ internal fun SearchSettingsPreview(
 }
 
 @Composable
-private fun PreviewTile(label: String, accessibilityLabel: String, icon: Drawable?, artworkSize: Dp, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun PreviewTile(label: String, accessibilityLabel: String, icon: Drawable?, artworkSize: Dp, labelStyle: DrawerLabelStyle, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Column(
         modifier.heightIn(min = 88.dp).vesnaFocusRing().clickable(role = Role.Button, onClick = onClick)
             .semantics(mergeDescendants = true) { contentDescription = accessibilityLabel }.padding(4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         PreviewIcon(icon, Modifier.width(artworkSize).aspectRatio(1f))
-        Text(label, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        PreviewLabel(label, labelStyle)
     }
 }
 
 @Composable
-private fun PreviewFolderTile(folder: DrawerEntry.Folder, artworkSize: Dp, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun PreviewFolderTile(folder: DrawerEntry.Folder, artworkSize: Dp, labelStyle: DrawerLabelStyle, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val description = stringResource(R.string.drawer_folder_accessibility, folder.label)
     Column(
         modifier.heightIn(min = 88.dp).vesnaFocusRing().clickable(role = Role.Button, onClick = onClick)
@@ -571,8 +577,17 @@ private fun PreviewFolderTile(folder: DrawerEntry.Folder, artworkSize: Dp, modif
                 image.setImageDrawable(artwork)
             },
         )
-        Text(folder.label, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        PreviewLabel(folder.label, labelStyle)
     }
+}
+
+@Composable
+private fun PreviewLabel(label: String, style: DrawerLabelStyle) {
+    val density = LocalDensity.current
+    val fontSize = with(density) { (12.sp.toPx() * style.fontScalePercent / 100f).toSp() }
+    val lineHeight = with(density) { (16.sp.toPx() * style.fontScalePercent / 100f).toSp() }
+    val lines = if (style.singleLine) 1 else 2
+    Text(label, modifier = Modifier.fillMaxWidth().alpha(if (style.visible) 1f else 0f), color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodySmall.copy(fontSize = fontSize, lineHeight = lineHeight), textAlign = TextAlign.Center, minLines = lines, maxLines = lines, overflow = TextOverflow.Ellipsis)
 }
 
 @Composable
@@ -622,10 +637,7 @@ private fun previewEntries(context: Context, search: AppSearch, groups: DrawerGr
         groups.cachedAutoMembers(), work, work != null && work !in profiles.availableSerials,
         visibleSerials, folders, false, customTabsVisible = placement != DrawerTabBarPlacement.NONE, folderTitle = { drawerFolderTitle(context, it) },
     )
-    val self = current.ownLauncher
-    return if (query.isNotBlank() && self != null && self.key.userSerial in visibleSerials &&
-        searchKey(self.label).contains(searchKey(query)) && entries.none { it is DrawerEntry.App && it.app.key == self.key }
-    ) listOf(DrawerEntry.App(self)) + entries else entries
+    return addOwnLauncherSearchResult(entries, current.ownLauncher, query, DRAWER_APPS_TAB_ID, visibleSerials)
 }
 
 private fun previewOwnLauncher(context: Context, eligible: Set<Long>): LauncherApp? = try {

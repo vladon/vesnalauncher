@@ -1255,6 +1255,83 @@ class DrawerSettingsPreviewTest {
     }
 
     @Test
+    fun drawerGridPreviewKeepsLargeTextAndArtworkAtDenseSettings() {
+        val app = LauncherApp(AppKey("test.chrome", "Chrome", 1), "Chrome", ColorDrawable(Color.RED))
+        val grid = DrawerGrid(12, 5, 12, 5)
+        val labelStyle = mutableStateOf(DrawerLabelStyle(singleLine = true))
+        val iconPercent = mutableStateOf(100)
+        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                val configuration = Configuration(activity.resources.configuration).apply { fontScale = 2f }
+                val configured = activity.createConfigurationContext(configuration)
+                activity.setContent {
+                    CompositionLocalProvider(
+                        LocalContext provides configured,
+                        LocalConfiguration provides configuration,
+                        LocalDensity provides Density(configured.resources.displayMetrics.density, configuration.fontScale),
+                    ) {
+                        VesnaTheme(dark = false) {
+                            DrawerSettingsPreviewContent(
+                                apps = listOf(app), hiddenApps = emptySet(),
+                                access = DrawerProfileAccess(setOf(1L), true, personalSerial = 1L),
+                                groups = DrawerGroups(), layoutMode = DrawerLayoutMode.GRID,
+                                placement = DrawerTabBarPlacement.NONE, iconPercent = iconPercent.value,
+                                labelStyle = labelStyle.value, background = DrawerBackgroundMode.THEME,
+                                style = SurfaceStyle(), palette = LauncherPalette.VESNA, themeMode = ThemeMode.LIGHT,
+                                grid = grid,
+                                modifier = Modifier.width(260.dp).height(
+                                    drawerSettingsPreviewHeight(
+                                        DrawerLayoutMode.GRID, DrawerTabBarPlacement.NONE, iconPercent.value,
+                                        labelStyle = labelStyle.value, grid = grid,
+                                    ),
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+            for (singleLine in listOf(true, false)) for (percent in listOf(100, 125)) {
+                scenario.onActivity {
+                    labelStyle.value = labelStyle.value.copy(singleLine = singleLine)
+                    iconPercent.value = percent
+                }
+                assertTrue(until {
+                    tiles(scenario).singleOrNull()?.let {
+                        it.scale == percent / 100f && it.maxLines == if (singleLine) 1 else 2
+                    } == true
+                })
+                scenario.onActivity { activity ->
+                    var tile: AppIconView? = null
+                    fun visit(view: View) {
+                        if (view is AppIconView && view.findViewById<TextView>(R.id.app_label).text.toString() == "Chrome") tile = view
+                        if (view is ViewGroup) for (index in 0 until view.childCount) visit(view.getChildAt(index))
+                    }
+                    visit(activity.window.decorView)
+                    val rendered = requireNotNull(tile)
+                    val art = rendered.findViewById<ImageView>(R.id.app_icon)
+                    val label = rendered.findViewById<TextView>(R.id.app_label)
+                    val expected = ((43.5f * activity.resources.displayMetrics.density).roundToInt() * percent / 100f).roundToInt()
+                    assertEquals(expected, art.width)
+                    assertEquals(expected, art.height)
+                    assertEquals(if (singleLine) 1 else 2, label.maxLines)
+                    val textLayout = requireNotNull(label.layout)
+                    assertEquals(0, textLayout.getEllipsisCount(0))
+                    assertTrue(textLayout.getLineBottom(textLayout.lineCount - 1) <= label.height - label.compoundPaddingTop - label.compoundPaddingBottom)
+                    val labelPosition = IntArray(2)
+                    val tilePosition = IntArray(2)
+                    label.getLocationOnScreen(labelPosition)
+                    rendered.getLocationOnScreen(tilePosition)
+                    assertTrue(labelPosition[1] + label.height <= tilePosition[1] + rendered.height)
+                    assertTrue(generateSequence(rendered as View?) { it.parent as? View }.any {
+                        it.importantForAccessibility == View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                    })
+                    assertTrue("Five configured columns must retain their width beyond the preview", rendered.width * 5 > (260 * rendered.resources.displayMetrics.density).roundToInt())
+                }
+            }
+        }
+    }
+
+    @Test
     fun drawerPreviewUpdatesFolderOrderWhenFoldersFirstChanges() {
         val app = LauncherApp(AppKey("test.order", "Alpha", 1), "Alpha", ColorDrawable(Color.RED))
         val folder = DrawerFolder(id = "test:folder", title = "Zulu")

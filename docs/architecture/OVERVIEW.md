@@ -146,8 +146,7 @@ default page without rewriting their cell positions.
   folder cell route through `LauncherController.addToFolder` (two `HomeActivity`
   paths). That UI flow is source-verified but unverified on device; folder
   pagination is not implemented.
-- Icon packs, widgets, themes, and fuzzy search matching are not implemented;
-  drawer search is case-insensitive substring only.
+- Icon packs, widgets and themes were not implemented at that baseline. Current drawer app search also supports one-edit fuzzy matches after substring matches.
 - A dedicated backup/restore feature does not exist; the manifest keeps the
   platform `allowBackup` default, whose scope is an open ADR candidate
   ([../engineering/BACKLOG.md](../engineering/BACKLOG.md#adr-backup-1-backup-and-privacy-policy)).
