@@ -1,6 +1,7 @@
 package dev.vladon.vesna.launcher.ui
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
@@ -92,6 +93,19 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+internal fun openWorkProfileSettings(context: Context, security: Boolean = false) {
+    val actions = if (security) listOf(Settings.ACTION_SECURITY_SETTINGS, Settings.ACTION_SETTINGS) else listOf(Settings.ACTION_SETTINGS)
+    for (action in actions) {
+        try {
+            context.startActivity(Intent(action))
+            return
+        } catch (_: ActivityNotFoundException) {
+        } catch (_: SecurityException) {
+        }
+    }
+    Toast.makeText(context, R.string.drawer_work_settings_unavailable, Toast.LENGTH_SHORT).show()
+}
 
 /**
  * Full-height app drawer above Home. Opens by button or swipe-up, and closes
@@ -691,6 +705,19 @@ class DrawerView @JvmOverloads constructor(
         workPausedBanner = findViewById(R.id.drawer_work_paused)
         workResumeButton = findViewById(R.id.drawer_work_resume)
         workResumeButton.setOnClickListener {
+            if (workProfileLocked && !workAppsPaused) {
+                val serial = workProfileUserSerial ?: return@setOnClickListener
+                val epoch = profileAccessEpoch
+                drawerScope?.launch {
+                    val access = withContext(Dispatchers.IO) { readProfileAccess(setOf(serial)) }
+                    if (epoch == profileAccessEpoch && !profileAccessPending && serial == workProfileUserSerial &&
+                        serial !in access.availableSerials && serial !in access.quietSerials &&
+                        serial !in access.nonWorkSerials && (access.workSerial == null || access.workSerial == serial) &&
+                        (!access.inventoryComplete || serial in access.reportedSerials || serial in access.unidentifiedSerials)
+                    ) openWorkProfileSettings(context, security = true) else refreshWorkLock()
+                }
+                return@setOnClickListener
+            }
             val resume = onResumeWorkApps
             if (resume != null) {
                 resume.invoke()
@@ -701,7 +728,9 @@ class DrawerView @JvmOverloads constructor(
                         try {
                             val userManager = context.getSystemService(UserManager::class.java)
                             val profile = serial?.let { userManager?.getUserForSerialNumber(it) }
-                            if (profile == null || userManager == null) true else {
+                            if (profile == null || userManager == null || serial != workProfileUserSerial ||
+                                profile == Process.myUserHandle() || profile !in userManager.userProfiles ||
+                                !userManager.isQuietModeEnabled(profile)) false else {
                                 userManager.requestQuietModeEnabled(false, profile)
                                 false
                             }
@@ -713,7 +742,7 @@ class DrawerView @JvmOverloads constructor(
                             true
                         }
                     }
-                    if (openSettings) context.startActivity(Intent(Settings.ACTION_SETTINGS))
+                    if (openSettings && serial == workProfileUserSerial) openWorkProfileSettings(context)
                     refreshWorkLock()
                 }
             }
@@ -970,8 +999,11 @@ class DrawerView @JvmOverloads constructor(
         findViewById<TextView>(R.id.drawer_work_paused_text).setText(
             if (workAppsPaused) R.string.drawer_work_paused else R.string.drawer_work_locked,
         )
-        workResumeButton.isVisible = workAppsPaused && !workProfileLocked &&
-            (onResumeWorkApps != null || (workProfileUserSerial != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P))
+        workResumeButton.setText(if (workProfileLocked && !workAppsPaused) R.string.drawer_work_open_security_settings else R.string.drawer_work_resume)
+        workResumeButton.contentDescription = workResumeButton.text
+        workResumeButton.isVisible = (workProfileLocked && !workAppsPaused && workProfileUserSerial != null) ||
+            (workAppsPaused && !workProfileLocked &&
+                (onResumeWorkApps != null || (workProfileUserSerial != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)))
         turnOffRow.isVisible = workTabActive && !unavailable && workProfileUserSerial?.let { it in eligibleProfileSerials } == true && onTurnOffWorkApps != null
     }
 

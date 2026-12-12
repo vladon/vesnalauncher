@@ -56,7 +56,13 @@ class WorkPausedBannerTest {
             val deadline = SystemClock.uptimeMillis() + 5_000
             var ready = false
             while (!ready && SystemClock.uptimeMillis() < deadline) {
-                scenario.onActivity { ready = it.findViewById<Button>(R.id.drawer_work_resume).visibility == View.VISIBLE }
+                scenario.onActivity { activity ->
+                    val drawer = activity.findViewById<DrawerView>(R.id.drawer)
+                    val resume = activity.findViewById<Button>(R.id.drawer_work_resume)
+                    ready = drawer.workAppsPaused && !drawer.profileAccessPending &&
+                        resume.visibility == View.VISIBLE &&
+                        resume.text == instrumentation.targetContext.getString(R.string.drawer_work_resume)
+                }
                 if (!ready) SystemClock.sleep(50)
             }
             assertTrue("A verified quiet profile must offer resume", ready)

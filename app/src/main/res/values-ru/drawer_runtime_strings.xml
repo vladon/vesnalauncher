@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="drawer_work_locked">Разблокируйте рабочий профиль, чтобы увидеть рабочие приложения</string>
+    <string name="drawer_work_locked">Рабочие приложения заблокированы. Возможно, вы сможете разблокировать рабочий профиль в настройках Android.</string>
+    <string name="drawer_work_open_security_settings">Открыть настройки безопасности</string>
+    <string name="drawer_work_settings_unavailable">Настройки Android недоступны</string>
     <string name="drawer_folder_accessibility">Папка: %1$s</string>
 </resources>
