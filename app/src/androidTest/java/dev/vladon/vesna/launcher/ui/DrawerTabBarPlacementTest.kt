@@ -379,7 +379,10 @@ class DrawerTabBarPlacementTest {
                         val banner = it.findViewById<View>(R.id.drawer_work_paused)
                         locked = banner.isShown && !it.workAppsPaused &&
                             banner.findViewById<TextView>(R.id.drawer_work_paused_text).text.toString() == context.getString(R.string.drawer_work_locked) &&
-                            !banner.findViewById<View>(R.id.drawer_work_resume).isShown
+                            banner.findViewById<TextView>(R.id.drawer_work_resume).let { button ->
+                                button.isShown && button.text.toString() == context.getString(R.string.drawer_work_open_security_settings) &&
+                                    button.contentDescription == button.text
+                            }
                     }
                     locked && keys() == setOf(personal.key)
                 })

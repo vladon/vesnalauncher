@@ -1874,7 +1874,7 @@ class HomeActivity : ComponentActivity() {
                             userManager.requestQuietModeEnabled(true, handle)
                             applyWorkPausedState()
                         } catch (e: SecurityException) {
-                            startActivity(Intent(Settings.ACTION_SETTINGS))
+                            openWorkProfileSettings(this)
                         }
                     }
                 }
@@ -1886,11 +1886,22 @@ class HomeActivity : ComponentActivity() {
         // dimmed tiles (no banner, no resume affordance).
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
         val serial = drawer.workProfileUserSerial
-        val pausedProfile = serial?.let { userManager.getUserForSerialNumber(it) }
-            ?.takeIf { profile ->
-                profile != Process.myUserHandle() && profile in userManager.userProfiles &&
-                    userManager.isQuietModeEnabled(profile)
-            }
+        val pausedProfile = try {
+            serial?.let { userManager.getUserForSerialNumber(it) }
+                ?.takeIf { profile ->
+                    profile != Process.myUserHandle() && profile in userManager.userProfiles &&
+                        userManager.isQuietModeEnabled(profile)
+                }
+        } catch (_: SecurityException) {
+            drawer.refreshProfileAccess()
+            return
+        } catch (_: IllegalStateException) {
+            drawer.refreshProfileAccess()
+            return
+        } catch (_: IllegalArgumentException) {
+            drawer.refreshProfileAccess()
+            return
+        }
         drawer.workAppsPaused = pausedProfile != null
         drawer.onResumeWorkApps = pausedProfile?.let { profile ->
             resume@{
@@ -1898,16 +1909,21 @@ class HomeActivity : ComponentActivity() {
                 try {
                     if (drawer.workProfileUserSerial != expectedSerial ||
                         userManager.getUserForSerialNumber(expectedSerial) != profile ||
-                        profile !in userManager.userProfiles
-                    ) return@resume
+                        profile !in userManager.userProfiles || !userManager.isQuietModeEnabled(profile)
+                    ) {
+                        drawer.refreshProfileAccess()
+                        return@resume
+                    }
                     // Quiet mode is toggleable only by the foreground default
                     // launcher (Vesna's normal role) or privileged callers.
                     userManager.requestQuietModeEnabled(false, profile)
                     applyWorkPausedState()
                 } catch (e: SecurityException) {
-                    // Not the default launcher here: route to the system control
-                    // that resumes the profile (the acceptance's allowed route).
-                    startActivity(Intent(Settings.ACTION_SETTINGS))
+                    openWorkProfileSettings(this)
+                } catch (_: IllegalArgumentException) {
+                    drawer.refreshProfileAccess()
+                } catch (_: IllegalStateException) {
+                    drawer.refreshProfileAccess()
                 }
             }
         }

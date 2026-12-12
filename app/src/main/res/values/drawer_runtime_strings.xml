@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="drawer_work_locked">Unlock your work profile to see work apps</string>
+    <string name="drawer_work_locked">Work apps are locked. You may be able to unlock your work profile in Android settings.</string>
+    <string name="drawer_work_open_security_settings">Open security settings</string>
+    <string name="drawer_work_settings_unavailable">Android settings are unavailable</string>
     <string name="drawer_folder_accessibility">Folder: %1$s</string>
 </resources>
