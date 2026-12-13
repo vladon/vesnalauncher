@@ -40,7 +40,7 @@ class DrawerLabelPreferencesTest {
             override fun getSharedPreferences(name: String, mode: Int): SharedPreferences = raw
         }
         fun start(upgraded: Boolean): LabelFont {
-            WorkspacePreferences(raw).initializeGestureDefaults(upgraded)
+            WorkspacePreferences(raw).initializeDefaults(upgraded)
             DockPreferences(raw) { upgraded }.initializeIconScaleLink()
             return DrawerPreferences(isolated) { upgraded }.labelStyle.font
         }

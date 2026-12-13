@@ -28,6 +28,77 @@ class SettingsResetTest {
 
     @After fun cleanUp() { base.deleteSharedPreferences(name) }
 
+    @Test fun upgradeKeepsHomeAndDockGeometryAcrossRestartsUntilReset() {
+        val home = WorkspacePreferences(prefs)
+        val dock = DockPreferences(prefs) { true }
+        prefs.edit().putBoolean("workspace_seeded", true).apply()
+        home.initializeDefaults(upgradedInstall = true)
+        dock.initializeIconScaleLink()
+        val drawer = DrawerPreferences(context) { true }
+        assertTrue(dock.showLabels)
+        assertEquals(WorkspacePadding.MEDIUM to WorkspacePadding.LARGE, home.homePadding)
+        assertEquals(110, home.iconScalePercent)
+        assertFalse(dock.followsHomeIconScale)
+        assertEquals(110, dock.effectiveIconScalePercent(home.iconScalePercent))
+        assertTrue(drawer.followsHomeIconScale)
+        assertEquals(110, drawer.iconScalePercent)
+
+        dock.showLabels = false
+        home.homePadding = WorkspacePadding.NONE to WorkspacePadding.SMALL
+        home.iconScalePercent = 103
+        WorkspacePreferences(prefs).initializeDefaults(upgradedInstall = true)
+        assertFalse(dock.showLabels)
+        assertEquals(WorkspacePadding.NONE to WorkspacePadding.SMALL, home.homePadding)
+        assertEquals(103, home.iconScalePercent)
+        assertEquals(110, dock.iconScalePercent)
+
+        assertTrue(home.resetSettings())
+        WorkspacePreferences(prefs).initializeDefaults(upgradedInstall = true)
+        assertFalse(dock.showLabels)
+        assertEquals(WorkspacePadding.NONE to WorkspacePadding.NONE, home.homePadding)
+        assertEquals(110, home.iconScalePercent)
+        assertEquals(110, dock.iconScalePercent)
+        assertEquals(110, drawer.iconScalePercent)
+        assertTrue(dock.followsHomeIconScale)
+    }
+
+    @Test fun upgradeConvertsIndependentArtworkSizesWithoutChangingLabelAndPaddingChoices() {
+        val home = WorkspacePreferences(prefs)
+        val dock = DockPreferences(prefs) { true }
+        home.iconScalePercent = 120
+        home.hideHomeAppNames = true
+        dock.iconScalePercent = 80
+        dock.showLabels = false
+        home.homePadding = WorkspacePadding.NONE to WorkspacePadding.MEDIUM
+        prefs.edit().putInt(DrawerPreferences.ICON_SCALE_PERCENT, 130)
+            .putBoolean(DrawerPreferences.FOLLOWS_HOME_ICON_SCALE, false).apply()
+        home.initializeDefaults(upgradedInstall = true)
+        val drawer = DrawerPreferences(context) { true }
+        assertEquals(132, home.iconScalePercent)
+        assertEquals(88, dock.effectiveIconScalePercent(home.iconScalePercent))
+        assertFalse(drawer.followsHomeIconScale)
+        assertEquals(143, drawer.iconScalePercent)
+        assertTrue(home.hideHomeAppNames)
+        assertFalse(dock.showLabels)
+        assertEquals(WorkspacePadding.NONE to WorkspacePadding.MEDIUM, home.homePadding)
+    }
+
+    @Test fun freshInstallKeepsItsOwnLayoutOnLaterUpdates() {
+        val home = WorkspacePreferences(prefs)
+        home.initializeDefaults(upgradedInstall = false)
+        val dock = DockPreferences(prefs) { false }
+        dock.initializeIconScaleLink()
+        WorkspacePreferences(prefs).initializeDefaults(upgradedInstall = true)
+        assertFalse(dock.showLabels)
+        assertTrue(dock.followsHomeIconScale)
+        assertEquals(WorkspacePadding.NONE to WorkspacePadding.NONE, home.homePadding)
+        assertEquals(110, home.iconScalePercent)
+        assertEquals(110, dock.iconScalePercent)
+        assertEquals(110, DrawerPreferences(context) { true }.iconScalePercent)
+        home.iconScalePercent = 95
+        assertEquals(95, dock.effectiveIconScalePercent(home.iconScalePercent))
+    }
+
     @Test fun resetRestoresDefaultsOnUpgradeWithoutLosingPrivateOrLayoutState() {
         val workspace = WorkspacePreferences(prefs)
         val drawer = DrawerPreferences(context) { true }

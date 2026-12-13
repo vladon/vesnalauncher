@@ -133,7 +133,7 @@ internal class DockPreferences internal constructor(
         private const val BACKGROUND_DRAW_BEHIND_NAVIGATION_BAR = BACKGROUND_KEY_PREFIX + "draw_behind_navigation_bar"
         private const val BACKGROUND_PADDING = BACKGROUND_KEY_PREFIX + "padding"
         private const val DOCK_VISIBLE = "dock_visible"
-        private const val DOCK_SHOW_LABELS = "dock_show_labels"
+        const val DOCK_SHOW_LABELS = "dock_show_labels"
         const val ICON_SCALE_PERCENT = "dock_icon_scale_percent"
         const val FOLLOWS_HOME_ICON_SCALE = "dock_icon_follows_home_icon_scale"
     }

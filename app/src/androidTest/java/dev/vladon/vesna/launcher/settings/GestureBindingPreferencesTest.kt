@@ -207,25 +207,25 @@ class GestureBindingPreferencesTest {
         val restoredStore = context.getSharedPreferences(restoredName, Context.MODE_PRIVATE)
         try {
             val fresh = WorkspacePreferences(freshStore)
-            fresh.initializeGestureDefaults(false)
+            fresh.initializeDefaults(false)
             assertEquals(GestureAction.OPEN_SETTINGS, fresh.gestureBinding(GestureId.TWO_FINGER_SWIPE_UP))
             assertEquals(GestureAction.OPEN_SEARCH, fresh.gestureBinding(GestureId.TWO_FINGER_SWIPE_DOWN))
             assertEquals(GestureAction.DESKTOP_PREVIEWS, fresh.gestureBinding(GestureId.PINCH_IN))
             assertEquals(GestureAction.RECENT_APPS, fresh.gestureBinding(GestureId.PINCH_OUT))
             fresh.setGestureBinding(GestureId.PINCH_IN, GestureAction.NONE)
-            WorkspacePreferences(freshStore).initializeGestureDefaults(true)
+            WorkspacePreferences(freshStore).initializeDefaults(true)
             assertEquals(GestureAction.NONE, WorkspacePreferences(freshStore).gestureBinding(GestureId.PINCH_IN))
 
             val upgraded = WorkspacePreferences(upgradedStore)
-            upgraded.initializeGestureDefaults(true)
+            upgraded.initializeDefaults(true)
             assertEquals(GestureAction.NONE, upgraded.gestureBinding(GestureId.TWO_FINGER_SWIPE_UP))
             assertEquals(GestureAction.NONE, upgraded.gestureBinding(GestureId.PINCH_OUT))
-            WorkspacePreferences(upgradedStore).initializeGestureDefaults(false)
+            WorkspacePreferences(upgradedStore).initializeDefaults(false)
             assertEquals(GestureAction.NONE, upgraded.gestureBinding(GestureId.TWO_FINGER_SWIPE_DOWN))
 
             assertTrue(restoredStore.edit().putString(GestureId.PINCH_IN.preferenceKey, GestureAction.OPEN_DRAWER.preferenceValue).commit())
             val restored = WorkspacePreferences(restoredStore)
-            restored.initializeGestureDefaults(false)
+            restored.initializeDefaults(false)
             assertEquals(GestureAction.OPEN_DRAWER, restored.gestureBinding(GestureId.PINCH_IN))
             assertEquals(GestureAction.NONE, restored.gestureBinding(GestureId.PINCH_OUT))
         } finally {
@@ -349,24 +349,28 @@ class GestureBindingPreferencesTest {
     @Test
     fun protectedTargetsAreExcludedFromCloudAndDeviceTransfer() {
         val resources = InstrumentationRegistry.getInstrumentation().targetContext.resources
-        fun exclusions(id: Int): Int {
-            val parser = resources.getXml(id)
-            try {
-                var result = 0
-                var event = parser.eventType
-                while (event != XmlPullParser.END_DOCUMENT) {
-                    if (event == XmlPullParser.START_TAG && parser.name == "exclude" &&
-                        parser.getAttributeValue(null, "domain") == "sharedpref" &&
-                        parser.getAttributeValue(null, "path") == "gesture_work_targets.xml"
-                    ) result++
-                    event = parser.next()
+        fun preferenceAllowlist(id: Int): Map<String, Set<String>> {
+            val paths = mutableMapOf<String, MutableSet<String>>()
+            resources.getXml(id).use { parser ->
+                var section = ""
+                while (parser.next() != XmlPullParser.END_DOCUMENT) {
+                    if (parser.eventType != XmlPullParser.START_TAG) continue
+                    when (parser.name) {
+                        "full-backup-content", "cloud-backup", "device-transfer" -> section = parser.name
+                        "include" -> if (parser.getAttributeValue(null, "domain") == "sharedpref") {
+                            paths.getOrPut(section) { mutableSetOf() }
+                                .add(parser.getAttributeValue(null, "path").orEmpty())
+                        }
+                    }
                 }
-                return result
-            } finally {
-                parser.close()
             }
+            return paths
         }
-        assertEquals(1, exclusions(R.xml.backup_rules))
-        assertEquals(2, exclusions(R.xml.data_extraction_rules))
+        val allowed = setOf("vesna_launcher.xml")
+        assertEquals(mapOf("full-backup-content" to allowed), preferenceAllowlist(R.xml.backup_rules))
+        assertEquals(
+            mapOf("cloud-backup" to allowed, "device-transfer" to allowed),
+            preferenceAllowlist(R.xml.data_extraction_rules),
+        )
     }
 }

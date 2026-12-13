@@ -63,7 +63,8 @@ The Android package name is `dev.vladon.vesna.launcher`.
   Enable **Show keyboard on open** to focus search and open the keyboard
   each time the drawer opens. It is off by default.
 - **Icon sizes.** Choose the artwork size for Home, for the dock and for the
-  app drawer separately in Vesna settings. The drawer matches Home by default;
+  app drawer separately in Vesna settings. New installs and Reset settings use
+  110% (about 48 dp). The dock and drawer match Home by default;
   turn **Match Home icon size** off to pick its own size. Only the artwork
   changes: cells, labels and shortcuts stay where they are. Dock pins keep
   their order, and Home cells adjust so the dock stays below them.
