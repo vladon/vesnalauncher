@@ -1,6 +1,6 @@
 # Architecture Overview
 
-Vesna Launcher (currently 0.4.1) is a single Gradle module (`:app`) with clearly
+At the 0.4.1 baseline, Vesna Launcher used a single Gradle module (`:app`) with clearly
 separated packages. The module split mirrors architectural concerns, not Gradle
 boundaries: more Gradle modules are added only when a second build output (e.g. a
 shared library) actually exists.
@@ -138,18 +138,10 @@ default page without rewriting their cell positions.
 
 ## Known limitations (0.4.1)
 
-- Fixed single 4×5 workspace page in all orientations; on small landscape heights
-  icons shrink. Page management via drag (research candidate `HOME-104`) is not
-  implemented — see the engineering roadmap
-  ([../engineering/ROADMAP.md](../engineering/ROADMAP.md)).
-- Folders exist on the single page, including drag-into-folder: drops onto a
-  folder cell route through `LauncherController.addToFolder` (two `HomeActivity`
-  paths). That UI flow is source-verified but unverified on device; folder
-  pagination is not implemented.
-- Icon packs, widgets and themes were not implemented at that baseline. Current drawer app search also supports one-edit fuzzy matches after substring matches.
-- A dedicated backup/restore feature does not exist; the manifest keeps the
-  platform `allowBackup` default, whose scope is an open ADR candidate
-  ([../engineering/BACKLOG.md](../engineering/BACKLOG.md#adr-backup-1-backup-and-privacy-policy)).
+At that baseline, Home had a single fixed 4×5 page. Folders supported
+adding apps by drag, but not pagination. Icon packs, widgets, themes and
+explicit layout export were not yet available. Android backup still used
+the platform defaults.
 
-Current verification state and the engineering baseline live in
-[../engineering/PROJECT_STATUS.md](../engineering/PROJECT_STATUS.md).
+For subsequent releases, see the [roadmap](../engineering/ROADMAP.md#shipped-foundations)
+and [verification records](../engineering/REQUIREMENTS_TRACEABILITY.md).
