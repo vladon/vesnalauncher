@@ -13,6 +13,8 @@ import android.os.Build
 import android.os.Process
 import android.os.UserHandle
 import android.os.UserManager
+import dev.vladon.vesna.launcher.data.DrawerProfileAccess
+import dev.vladon.vesna.launcher.data.drawerProfileAccess
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
@@ -93,15 +95,34 @@ internal fun shortcutConfigProfileAccessible(context: Context, profile: UserHand
     }
 }
 
+internal class WidgetWorkRecovery(val paused: Boolean, val recover: () -> Unit)
+
+internal fun DrawerProfileAccess.unavailableWidgetWorkSerial(): Long? {
+    if (!inventoryComplete || personalSerial !in availableSerials) return null
+    return workSerial?.takeIf { it !in availableSerials && it in verifiedWorkProfileSerials() }
+}
+
 internal data class WidgetCatalogSnapshot(
     val providers: List<WidgetCatalogProvider>,
     val profiles: Set<UserHandle>,
+    val workRecovery: WidgetWorkRecovery?,
 )
 
-internal suspend fun loadWidgetCatalogSnapshot(context: Context): WidgetCatalogSnapshot {
+internal suspend fun loadWidgetCatalogSnapshot(
+    context: Context,
+    onRecoverWork: (Long, Boolean) -> Unit,
+): WidgetCatalogSnapshot {
     currentCoroutineContext().ensureActive()
     val profiles = accessibleWidgetProfiles(context)
-    return WidgetCatalogSnapshot(loadWidgetCatalog(context, profiles), profiles.toSet())
+    // Do not replace an accessible secondary catalog or guess a profile type on older Android.
+    val recovery = if (Build.VERSION.SDK_INT >= 35 && profiles.singleOrNull() == Process.myUserHandle()) {
+        val access = drawerProfileAccess(context)
+        access.unavailableWidgetWorkSerial()?.let { serial ->
+            val paused = serial in access.quietSerials
+            WidgetWorkRecovery(paused) { onRecoverWork(serial, paused) }
+        }
+    } else null
+    return WidgetCatalogSnapshot(loadWidgetCatalog(context, profiles), profiles.toSet(), recovery)
 }
 
 internal suspend fun loadWidgetCatalog(context: Context): List<WidgetCatalogProvider> {

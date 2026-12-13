@@ -596,6 +596,8 @@
     <string name="widget_picker_loading">Загрузка виджетов и ярлыков…</string>
     <string name="widget_picker_empty">Нет доступных виджетов или ярлыков</string>
     <string name="widget_picker_unavailable">Виджеты и ярлыки больше недоступны</string>
+    <string name="widget_picker_work_paused">Рабочие приложения приостановлены. Включите их, чтобы увидеть рабочие виджеты.</string>
+    <string name="widget_picker_work_locked">Разблокируйте рабочий профиль, чтобы увидеть рабочие виджеты.</string>
     <string name="widget_picker_work_shortcuts_unavailable">Настраиваемые рабочие ярлыки недоступны: не удаётся проверить блокировку рабочего профиля.</string>
     <string name="widget_picker_no_room">Нет места для этого виджета</string>
     <string name="widget_cell_description">Виджет</string>

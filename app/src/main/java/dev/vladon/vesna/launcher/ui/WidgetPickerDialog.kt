@@ -35,6 +35,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Icon
@@ -132,6 +133,7 @@ internal fun WidgetCatalog(
     onPick: (AppWidgetProviderInfo) -> Unit,
     onShortcut: (Long, LauncherActivityInfo) -> Unit,
     selectionEnabled: Boolean = true,
+    workRecovery: WidgetWorkRecovery? = null,
 ) {
     val context = LocalContext.current
     val colors = if (overviewUsesDarkSystemPalette(context)) context.paletteColors(LauncherPalette.SYSTEM).dark else MaterialTheme.colorScheme
@@ -158,10 +160,10 @@ internal fun WidgetCatalog(
         val personalSerial = remember(context) {
             context.getSystemService(android.os.UserManager::class.java).getSerialNumberForUser(Process.myUserHandle())
         }
-        val hasWorkProfile = remember(context, providers) {
+        val hasWorkProfile = workRecovery != null || remember(context, providers) {
             accessibleWidgetProfiles(context).any { it != Process.myUserHandle() }
         }
-        WidgetCatalogContent(providers, personalSerial, hasWorkProfile, expanded, onExpand, onPick, onShortcut, selectionEnabled)
+        WidgetCatalogContent(providers, personalSerial, hasWorkProfile, expanded, onExpand, onPick, onShortcut, selectionEnabled, workRecovery)
     }
 }
 
@@ -175,13 +177,15 @@ internal fun WidgetCatalogContent(
     onPick: (AppWidgetProviderInfo) -> Unit,
     onShortcut: (Long, LauncherActivityInfo) -> Unit,
     selectionEnabled: Boolean = true,
+    workRecovery: WidgetWorkRecovery? = null,
 ) {
-    var workTab by remember { mutableStateOf(false) }
+    var workTab by remember(hasWorkProfile, expanded || workRecovery == null) { mutableStateOf(false) }
+    val recovery = if (workTab) workRecovery else null
     var personalQuery by remember(expanded) { mutableStateOf("") }
     var workQuery by remember(expanded) { mutableStateOf("") }
     val query = if (workTab) workQuery else personalQuery
     var openPackage by remember(query, workTab) { mutableStateOf<WidgetProviderKey?>(null) }
-    val visible = remember(providers, query, workTab, personalSerial) {
+    val visible = if (recovery != null) emptyList() else remember(providers, query, workTab, personalSerial) {
         filterWidgetCatalog(filterWidgetProfile(providers, personalSerial, workTab) { it.userSerial }, query)
     }
     val colors = MaterialTheme.colorScheme
@@ -189,8 +193,8 @@ internal fun WidgetCatalogContent(
 
     Column(Modifier.fillMaxWidth().then(if (expanded) Modifier.fillMaxHeight() else Modifier)) {
         if (expanded) {
-            CatalogSearch(query) { if (workTab) workQuery = it else personalQuery = it }
-            if (hasWorkProfile && !searching) {
+            if (recovery == null) CatalogSearch(query) { if (workTab) workQuery = it else personalQuery = it }
+            if (hasWorkProfile && (!searching || recovery != null)) {
                 Spacer(Modifier.height(16.dp))
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp).selectableGroup(),
@@ -226,7 +230,7 @@ internal fun WidgetCatalogContent(
                 Spacer(Modifier.height(12.dp))
             }
         }
-        if (expanded && workTab) {
+        if (expanded && workTab && recovery == null) {
             Text(
                 text = stringResource(R.string.widget_picker_work_shortcuts_unavailable),
                 modifier = Modifier.padding(bottom = 8.dp).clip(RoundedCornerShape(8.dp)).background(colors.surfaceContainerHighest).padding(12.dp),
@@ -237,7 +241,29 @@ internal fun WidgetCatalogContent(
         LazyColumn(
             modifier = Modifier.fillMaxWidth().then(if (expanded) Modifier.weight(1f) else Modifier.heightIn(min = 88.dp, max = 88.dp)),
         ) {
-            if (visible.isEmpty()) {
+            if (recovery != null) {
+                item(key = "work-recovery") {
+                    Column(
+                        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.extraLarge)
+                            .background(colors.surfaceContainerHigh).padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        Text(
+                            stringResource(if (recovery.paused) R.string.widget_picker_work_paused else R.string.widget_picker_work_locked),
+                            color = colors.onSurface,
+                            style = MaterialTheme.typography.bodyMedium,
+                            textAlign = TextAlign.Center,
+                        )
+                        Button(onClick = recovery.recover, modifier = Modifier.vesnaFocusRing()) {
+                            Text(
+                                stringResource(if (recovery.paused) R.string.drawer_work_resume else R.string.drawer_work_open_security_settings),
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                }
+            } else if (visible.isEmpty()) {
                 item(key = "empty") {
                     Text(stringResource(R.string.widget_picker_empty), Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(colors.surfaceContainerHighest).padding(16.dp), color = colors.onSurface)
                 }
