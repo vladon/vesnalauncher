@@ -24,7 +24,9 @@ import android.widget.TextView
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.Insets
@@ -41,6 +43,7 @@ import dev.vladon.vesna.launcher.R
 import dev.vladon.vesna.launcher.settings.AppearancePreferences
 import dev.vladon.vesna.launcher.settings.LauncherPalette
 import dev.vladon.vesna.launcher.settings.ThemeMode
+import dev.vladon.vesna.launcher.settings.VesnaTheme
 import dev.vladon.vesna.launcher.workspace.WidgetFixtureProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -483,36 +486,120 @@ class HomeEditOverviewTest {
         }
     }
 
+    private fun AccessibilityNodeInfo.findVisible(predicate: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
+        if (isVisibleToUser && predicate(this)) return this
+        for (index in 0 until childCount) getChild(index)?.findVisible(predicate)?.let { return it }
+        return null
+    }
+
+    private fun find(predicate: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
+        return automation.rootInActiveWindow?.findVisible(predicate)
+    }
+
+    private fun await(description: String, predicate: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo {
+        val deadline = SystemClock.uptimeMillis() + 5_000
+        do {
+            find(predicate)?.let { return it }
+            SystemClock.sleep(50)
+        } while (SystemClock.uptimeMillis() < deadline)
+        throw AssertionError("Could not find $description")
+    }
+
+    private fun bounds(node: AccessibilityNodeInfo) = Rect().also(node::getBoundsInScreen)
+
+    private fun clickable(node: AccessibilityNodeInfo): AccessibilityNodeInfo =
+        generateSequence(node) { it.parent }.firstOrNull { it.isClickable }
+            ?: throw AssertionError("Accessible label has no clickable ancestor")
+
+    private fun profileControl(node: AccessibilityNodeInfo): AccessibilityNodeInfo =
+        generateSequence(node) { it.parent }.firstOrNull { it.isSelected || it.isClickable }
+            ?: throw AssertionError("Profile label has no selected or clickable ancestor")
+
+    @Test
+    fun pausedAndLockedWorkCatalogOfferRecoveryWithoutExposingWidgets() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val work = context.getString(R.string.drawer_tab_work)
+        val personal = context.getString(R.string.widget_picker_tab_personal)
+        val warning = context.getString(R.string.widget_picker_work_shortcuts_unavailable)
+        val empty = context.getString(R.string.widget_picker_empty)
+        val search = context.getString(R.string.widget_picker_search_hint)
+        val minTarget = (48 * context.resources.displayMetrics.density).roundToInt()
+        fun label(text: String) = await(text) { it.text?.toString() == text }
+
+        ActivityScenario.launch(HomeActivity::class.java).use { scenario ->
+            val expanded = mutableStateOf(true)
+            val dark = mutableStateOf(false)
+            val paused = mutableStateOf(true)
+            val recovered = AtomicReference<Boolean?>()
+            lateinit var dialog: HomeEditOverview
+            scenario.onActivity { activity ->
+                val user = Process.myUserHandle()
+                val serial = activity.getSystemService(UserManager::class.java).getSerialNumberForUser(user)
+                val info = AppWidgetManager.getInstance(activity).getInstalledProvidersForProfile(user)
+                    .first { it.provider == ComponentName(activity, WidgetFixtureProvider::class.java) }
+                val widgets = listOf(WidgetPickerEntry(info, "Clock", "1 × 1"))
+                val providers = listOf(
+                    WidgetCatalogProvider("personal.first", serial, "Personal publisher", lazy { null }, widgets),
+                    WidgetCatalogProvider("work.first", serial + 1, "Work publisher", lazy { null }, widgets),
+                )
+                val catalog = ComposeView(activity).apply {
+                    setContent {
+                        CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.7f)) {
+                            VesnaTheme(dark = dark.value) {
+                                val isPaused = paused.value
+                                WidgetCatalogContent(
+                                    providers, serial, hasWorkProfile = true, expanded = expanded.value,
+                                    onExpand = { expanded.value = true }, onPick = {}, onShortcut = { _, _ -> },
+                                    workRecovery = WidgetWorkRecovery(paused = isPaused) { recovered.set(isPaused) },
+                                )
+                            }
+                        }
+                    }
+                }
+                dialog = HomeEditOverview(activity, "Main page", true, null, null, {}, catalog, expanded, null)
+                dialog.show()
+            }
+            try {
+                for (isDark in listOf(false, true)) for (isPaused in listOf(true, false)) {
+                    scenario.onActivity {
+                        dark.value = isDark
+                        paused.value = isPaused
+                    }
+                    val message = context.getString(if (isPaused) R.string.widget_picker_work_paused else R.string.widget_picker_work_locked)
+                    val action = context.getString(if (isPaused) R.string.drawer_work_resume else R.string.drawer_work_open_security_settings)
+                    assertTrue(clickable(label(work)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                    label(message)
+                    assertTrue(profileControl(label(work)).isSelected)
+                    assertNull("Stale work provider", find { it.text?.contains("Work publisher") == true })
+                    assertNull("Shortcut warning", find { it.text?.toString() == warning })
+                    assertNull("Empty catalog", find { it.text?.toString() == empty })
+                    assertNull("Work search", find { it.isEditable || it.contentDescription?.toString() == search })
+                    val button = clickable(label(action))
+                    val target = bounds(button)
+                    assertTrue("$action needs a 48dp target", target.width() >= minTarget && target.height() >= minTarget)
+                    assertTrue(button.isEnabled && button.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                    assertEquals(action, isPaused, recovered.getAndSet(null))
+
+                    assertTrue(clickable(label(personal)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                    await("personal search") { it.isEditable }
+                    await("personal provider") { it.text?.contains("Personal publisher") == true }
+                    assertTrue(profileControl(label(personal)).isSelected)
+                    assertNull(find { it.text?.toString() == message || it.text?.toString() == action })
+                }
+            } finally {
+                scenario.onActivity { dialog.dismiss() }
+            }
+        }
+    }
+
     @Test
     fun expandedCatalogSearchPrecedesRtlProfilesAndKeepsResultsPrivate() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val automation = instrumentation.uiAutomation
         lateinit var dialog: HomeEditOverview
         lateinit var catalog: ComposeView
-        fun AccessibilityNodeInfo.findVisible(predicate: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
-            if (isVisibleToUser && predicate(this)) return this
-            for (index in 0 until childCount) getChild(index)?.findVisible(predicate)?.let { return it }
-            return null
-        }
-        fun find(predicate: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
-            if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
-            return automation.rootInActiveWindow?.findVisible(predicate)
-        }
-        fun await(description: String, predicate: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo {
-            val deadline = SystemClock.uptimeMillis() + 5_000
-            do {
-                find(predicate)?.let { return it }
-                SystemClock.sleep(50)
-            } while (SystemClock.uptimeMillis() < deadline)
-            throw AssertionError("Could not find $description")
-        }
-        fun bounds(node: AccessibilityNodeInfo) = Rect().also(node::getBoundsInScreen)
-        fun clickable(node: AccessibilityNodeInfo): AccessibilityNodeInfo =
-            generateSequence(node) { it.parent }.firstOrNull { it.isClickable }
-                ?: throw AssertionError("Accessible label has no clickable ancestor")
-        fun profileControl(node: AccessibilityNodeInfo): AccessibilityNodeInfo =
-            generateSequence(node) { it.parent }.firstOrNull { it.isSelected || it.isClickable }
-                ?: throw AssertionError("Profile label has no selected or clickable ancestor")
         fun setSearch(text: String) {
             val field = await("catalog search") { it.isEditable }
             val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }

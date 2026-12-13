@@ -1904,28 +1904,46 @@ class HomeActivity : ComponentActivity() {
         }
         drawer.workAppsPaused = pausedProfile != null
         drawer.onResumeWorkApps = pausedProfile?.let { profile ->
-            resume@{
-                val expectedSerial = serial ?: return@resume
-                try {
-                    if (drawer.workProfileUserSerial != expectedSerial ||
-                        userManager.getUserForSerialNumber(expectedSerial) != profile ||
-                        profile !in userManager.userProfiles || !userManager.isQuietModeEnabled(profile)
-                    ) {
-                        drawer.refreshProfileAccess()
-                        return@resume
-                    }
-                    // Quiet mode is toggleable only by the foreground default
-                    // launcher (Vesna's normal role) or privileged callers.
-                    userManager.requestQuietModeEnabled(false, profile)
-                    applyWorkPausedState()
-                } catch (e: SecurityException) {
-                    openWorkProfileSettings(this)
-                } catch (_: IllegalArgumentException) {
-                    drawer.refreshProfileAccess()
-                } catch (_: IllegalStateException) {
-                    drawer.refreshProfileAccess()
-                }
+            {
+                if (serial != null && serial == drawer.workProfileUserSerial) resumeWorkApps(serial, profile)
+                else drawer.refreshProfileAccess()
             }
+        }
+    }
+
+    private fun resumeWorkApps(serial: Long, expectedProfile: android.os.UserHandle? = null) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+        try {
+            val profile = userManager.getUserForSerialNumber(serial)
+            if (profile == null || profile == Process.myUserHandle() ||
+                (expectedProfile != null && profile != expectedProfile) ||
+                profile !in userManager.userProfiles || !userManager.isQuietModeEnabled(profile)
+            ) {
+                drawer.refreshProfileAccess()
+                return
+            }
+            // Android may start a credential challenge instead of resuming immediately.
+            userManager.requestQuietModeEnabled(false, profile)
+            applyWorkPausedState()
+        } catch (_: SecurityException) {
+            openWorkProfileSettings(this)
+        } catch (_: IllegalArgumentException) {
+            drawer.refreshProfileAccess()
+        } catch (_: IllegalStateException) {
+            drawer.refreshProfileAccess()
+        }
+    }
+
+    private fun recoverWidgetWorkProfile(overview: HomeEditOverview, serial: Long, paused: Boolean) {
+        if (homeEditOverview !== overview || !overview.isShowing) return
+        overview.lifecycleScope.launch {
+            val access = withContext(Dispatchers.IO) { drawerProfileAccess(applicationContext) }
+            if (homeEditOverview !== overview || !overview.isShowing ||
+                !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            ) return@launch
+            overview.dismiss()
+            if (access.unavailableWidgetWorkSerial() != serial || (serial in access.quietSerials) != paused) return@launch
+            if (paused) resumeWorkApps(serial) else openWorkProfileSettings(this@HomeActivity, security = true)
         }
     }
 
@@ -7064,7 +7082,7 @@ class HomeActivity : ComponentActivity() {
             return actual.activePageId
         }
         val catalogExpanded = androidx.compose.runtime.mutableStateOf(false)
-        val catalogProviders = androidx.compose.runtime.mutableStateOf<List<WidgetCatalogProvider>?>(null)
+        val catalogSnapshot = androidx.compose.runtime.mutableStateOf<WidgetCatalogSnapshot?>(null)
         val catalog = if (layoutLocked) null else {
             androidx.compose.ui.platform.ComposeView(this).apply {
                 setViewTreeLifecycleOwner(this@HomeActivity)
@@ -7072,7 +7090,8 @@ class HomeActivity : ComponentActivity() {
                 setContent {
                     VesnaTheme(dark = appliedThemeMode.isDark(isSystemInDarkTheme()), palette = palette) {
                         WidgetCatalog(
-                            providers = catalogProviders.value,
+                            providers = catalogSnapshot.value?.providers,
+                            workRecovery = catalogSnapshot.value?.workRecovery,
                             expanded = catalogExpanded.value,
                             selectionEnabled = catalogSelectionEnabled.value,
                             onExpand = { catalogExpanded.value = true },
@@ -7247,7 +7266,7 @@ class HomeActivity : ComponentActivity() {
                     overview.dismiss()
                 }
                 val snapshot = withContext(Dispatchers.IO) {
-                    loadWidgetCatalogSnapshot(applicationContext)
+                    loadWidgetCatalogSnapshot(applicationContext) { serial, paused -> recoverWidgetWorkProfile(overview, serial, paused) }
                 }
                 if (homeEditOverview !== overview ||
                     !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
@@ -7265,7 +7284,7 @@ class HomeActivity : ComponentActivity() {
                         snapshot.providers.mapTo(mutableSetOf()) { it.userSerial },
                     )
                 ) {
-                    catalogProviders.value = snapshot.providers
+                    catalogSnapshot.value = snapshot
                 }
             }
         }

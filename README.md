@@ -139,7 +139,10 @@ The Android package name is `dev.vladon.vesna.launcher`.
   **Unlock** action for the current session; **Automatically relock**
   (on by default) relocks after launching an app or turning the screen off.
 - **Work profiles.** Launch work apps from badged icons. Removing a work copy
-  leaves its personal counterpart's pins in place.
+  leaves its personal counterpart's pins in place. On Android 15 and later,
+  if the widget picker has no accessible secondary profile, its **Work** tab
+  lets you turn on paused work apps or open Android security settings for a
+  locked work profile. Reopen the picker after unlocking.
 - **Appearance and accessibility.** Choose System, Light, or Dark, pick the
   system icon shape or a rounded square, and decide whether to show app
   names. Use **Home screen → Hide app names on Home** to hide labels on Home

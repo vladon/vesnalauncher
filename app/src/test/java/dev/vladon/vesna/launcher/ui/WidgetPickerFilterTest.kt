@@ -1,6 +1,8 @@
 package dev.vladon.vesna.launcher.ui
 
+import dev.vladon.vesna.launcher.data.DrawerProfileAccess
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -10,6 +12,23 @@ class WidgetPickerFilterTest {
     private data class Row(val widget: String, val provider: String)
 
     private val labels: (Row) -> Pair<String, String> = { it.widget to it.provider }
+
+    @Test
+    fun `recovery requires a verified unavailable work profile and a current personal profile`() {
+        val locked = DrawerProfileAccess(
+            availableSerials = setOf(0L), complete = false, reportedSerials = setOf(0L, 11L),
+            personalSerial = 0L, inventoryComplete = true, workSerial = 11L,
+        )
+        assertEquals(11L, locked.unavailableWidgetWorkSerial())
+        assertEquals(11L, locked.copy(quietSerials = setOf(11L)).unavailableWidgetWorkSerial())
+        assertNull(locked.copy(availableSerials = setOf(0L, 11L)).unavailableWidgetWorkSerial())
+        assertNull(locked.copy(reportedSerials = setOf(0L)).unavailableWidgetWorkSerial())
+        assertNull(locked.copy(inventoryComplete = false).unavailableWidgetWorkSerial())
+        assertNull(locked.copy(personalSerial = null).unavailableWidgetWorkSerial())
+        assertNull(locked.copy(nonWorkSerials = setOf(11L)).unavailableWidgetWorkSerial())
+        assertNull(locked.copy(unidentifiedSerials = setOf(11L)).unavailableWidgetWorkSerial())
+        assertNull(locked.copy(legacyOtherSerials = setOf(11L)).unavailableWidgetWorkSerial())
+    }
 
     @Test
     fun `empty query keeps everything`() {
