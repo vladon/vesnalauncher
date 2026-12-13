@@ -149,6 +149,13 @@
     <string name="settings_layout_restore_detail">Replace the current Home layout from an exported file. The file is previewed and confirmed before anything changes.</string>
     <string name="settings_layout_nova">Import from Nova Launcher</string>
     <string name="settings_layout_nova_detail">Migrate apps, folders and dock order from a Nova backup file (.novabackup). Previewed and confirmed before anything changes.</string>
+    <string name="settings_reset">Reset settings</string>
+    <string name="settings_reset_detail">Return launcher settings to their defaults without removing your layout or saved content.</string>
+    <string name="settings_reset_title">Reset settings?</string>
+    <string name="settings_reset_message">Appearance, behavior and gesture assignments will return to their defaults. You can’t undo this.\n\nYour pages, pins, folders, widgets and saved content will stay. Hidden apps will stay hidden.</string>
+    <string name="settings_reset_confirm">Reset</string>
+    <string name="settings_reset_failed">Couldn’t reset settings. Try again.</string>
+    <string name="settings_reset_success">Settings reset</string>
     <string name="layout_restore_title">Restore layout</string>
     <string name="layout_restore_summary">The file holds %1$d pages, %2$d Home pins, %3$d dock pins and %4$d folders.</string>
     <string name="layout_restore_folders">Folders: %1$s</string>

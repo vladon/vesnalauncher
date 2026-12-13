@@ -1,6 +1,6 @@
 # Engineering Roadmap
 
-**Release baseline: [v0.4.148](https://github.com/vladon/vesnalauncher/releases/tag/v0.4.148) (version code 153).**
+**Release baseline: [v0.4.149](https://github.com/vladon/vesnalauncher/releases/tag/v0.4.149) (version code 154).**
 The original P0 checks and P1 foundations are complete for their recorded scopes.
 No new feature is scheduled. The [backlog](BACKLOG.md) owns item status and
 scope; the [traceability matrix](REQUIREMENTS_TRACEABILITY.md) links behavior
@@ -36,7 +36,7 @@ Other verification gaps, not release commitments:
 | Area | Decision or prerequisite |
 | --- | --- |
 | [ENG-105: condition-triggered cards](BACKLOG.md#eng-105-cards-surface) | Define when cards appear and whether location is needed, including a manual alternative and privacy limits. Existing Feed cards and notification badges do not approve location-based triggers. |
-| [ENG-106: backup and reset](BACKLOG.md#eng-106-backuprestore-policy) | Review the separate [transfer snapshot proposal](../adr/0002-backup-and-privacy.md) before changing Android backup policy. A general reset needs a defined scope, confirmation and recovery behavior. Neither decision blocks the existing file export. |
+| [ENG-106: backup and reset](BACKLOG.md#eng-106-backuprestore-policy) | Review the separate [transfer snapshot proposal](../adr/0002-backup-and-privacy.md) before changing Android backup policy. A whole-launcher wipe would need separate scope, confirmation and recovery rules. Neither decision blocks the existing file export. |
 | [ENG-107: research](BACKLOG.md#eng-107-research-matrix-fix-ups-research-branch-not-trunk) | Compare the [original handoff](RESEARCH_HANDOFF.md#known-weaknesses-in-the-research-matrix) with the [later matrix](https://github.com/vladon/vesnalauncher/blob/abfaf600207e7addf1a0e265383904acd2b45f17/docs/clean-room/COVERAGE_MATRIX.md) before adopting a requirement. Resolve ambiguous IDs or missing scenarios on the research branch, then pin the evidence and agree on acceptance criteria. |
 
 The original research approval covers order preservation (`R-DRAWER-100.4`)
@@ -51,7 +51,7 @@ Update the backlog and traceability matrix with each change.
 | ENG-101 · Home | [Stable page IDs and migration](../adr/0001-workspace-page-identity.md), [configurable grid](verification/VESNA-QA-WORKSPACE-GRID.md) and [cross-page folder drops](verification/VESNA-QA-CROSS-PAGE-FOLDER-DROPS.md). |
 | ENG-102 · Widgets | [Host lifecycle](verification/VESNA-QA-WIDGET-HOST-MECHANISM.md), [placement](verification/VESNA-QA-WIDGET-PLACEMENT.md), [removal with Undo](verification/VESNA-QA-WIDGET-REMOVAL.md) and [recovery for widgets with unverified ownership](https://github.com/vladon/vesnalauncher/pull/301). |
 | ENG-103 · Folders | [Drag-in and vertical scrolling](verification/VESNA-QA-ENG-103.md) remain available. [Folder pages](https://github.com/vladon/vesnalauncher/pull/288) now default to [horizontal scrolling unless configured otherwise](../../app/src/main/java/dev/vladon/vesna/launcher/settings/FolderPreferences.kt), with [RTL ordering](https://github.com/vladon/vesnalauncher/pull/297). |
-| ENG-104 · Settings | [Navigation and direct links](verification/VESNA-QA-SETTINGS-NAVIGATION.md), [Settings search](verification/VESNA-QA-SETTINGS-SEARCH.md) and [gesture bindings](verification/VESNA-QA-GESTURE-BINDINGS.md). |
+| ENG-104 · Settings | [Navigation and direct links](verification/VESNA-QA-SETTINGS-NAVIGATION.md), [Settings search](verification/VESNA-QA-SETTINGS-SEARCH.md) and [gesture bindings](verification/VESNA-QA-GESTURE-BINDINGS.md). In 0.4.149, [Reset settings](../../app/src/androidTest/java/dev/vladon/vesna/launcher/settings/SettingsResetTest.kt) restores preferences without removing the layout or saved content. |
 | ENG-106 · Layout portability | [File export and restore](verification/VESNA-QA-BACKUP-EXPORT.md), [Nova layout import](https://github.com/vladon/vesnalauncher/pull/287) and [restore safeguards for Work pins and widgets](https://github.com/vladon/vesnalauncher/pull/307). Android has separate [backup and transfer rules](../../app/src/main/res/xml/data_extraction_rules.xml). |
 | Appearance and notifications | [Icon pack switching](https://github.com/vladon/vesnalauncher/pull/292), [notification dots](verification/VESNA-QA-BADGE-DOTS.md) and [customization](https://github.com/vladon/vesnalauncher/pull/308). Vesna remains the default palette; System is optional. |
 | Search and Work profiles | [Typo-tolerant app search and large-text layouts](https://github.com/vladon/vesnalauncher/pull/310) in 0.4.146, then Work recovery in the drawer (0.4.147) and Android 15+ widget picker (0.4.148). |

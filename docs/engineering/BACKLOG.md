@@ -248,8 +248,11 @@ distinguish three scopes:
   verification. Neither the local restore nor the ENG-102 simulation proves
   paired-device transfer.
 
-General Settings reset (`BACKUP-101`) is not part of file restore and has no
-approved implementation here.
+**Settings reset (0.4.149):** Settings → Home screen → Reset settings
+restores launcher preferences after confirmation. It keeps the layout,
+hidden apps, saved content, search providers, media choices and Android
+permissions. This is separate from file restore and does not implement
+the whole-launcher wipe tracked under `BACKUP-101`.
 
 ### ENG-107: Research-matrix fix-ups (research branch, not trunk)
 

@@ -32,6 +32,33 @@ class DrawerLabelPreferencesTest {
     }
 
     @Test
+    fun startupBeforeDrawerUsesTheResetFontOnlyOnFreshInstalls() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "drawer-startup-${UUID.randomUUID()}"
+        val raw = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+        val isolated = object : ContextWrapper(context) {
+            override fun getSharedPreferences(name: String, mode: Int): SharedPreferences = raw
+        }
+        fun start(upgraded: Boolean): LabelFont {
+            WorkspacePreferences(raw).initializeGestureDefaults(upgraded)
+            DockPreferences(raw) { upgraded }.initializeIconScaleLink()
+            return DrawerPreferences(isolated) { upgraded }.labelStyle.font
+        }
+        try {
+            val fresh = start(upgraded = false)
+            assertEquals(LabelFont.CONDENSED, fresh)
+            raw.edit().clear().apply()
+            assertEquals(LabelFont.INTER_MEDIUM, start(upgraded = true))
+            raw.edit().clear().putString(DrawerPreferences.LABEL_FONT, LabelFont.LIGHT.preferenceValue).apply()
+            assertEquals(LabelFont.LIGHT, start(upgraded = false))
+            assertTrue(WorkspacePreferences(raw).resetSettings())
+            assertEquals(fresh, start(upgraded = true))
+        } finally {
+            context.deleteSharedPreferences(name)
+        }
+    }
+
+    @Test
     fun preciseDrawerScaleAndIndependentValueSurviveLinkChanges() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val name = "drawer-scale-${UUID.randomUUID()}"
