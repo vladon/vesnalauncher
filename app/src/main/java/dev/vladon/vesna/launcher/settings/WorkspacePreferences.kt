@@ -74,12 +74,59 @@ internal class WorkspacePreferences(
         if (prefs.contains("gesture_defaults_initialized")) return@synchronized
         val editor = prefs.edit()
         if (!upgradedInstall && prefs.all.isEmpty()) {
-            editor.putString(GestureId.TWO_FINGER_SWIPE_UP.preferenceKey, GestureAction.OPEN_SETTINGS.preferenceValue)
-            editor.putString(GestureId.TWO_FINGER_SWIPE_DOWN.preferenceKey, GestureAction.OPEN_SEARCH.preferenceValue)
-            editor.putString(GestureId.PINCH_IN.preferenceKey, GestureAction.DESKTOP_PREVIEWS.preferenceValue)
-            editor.putString(GestureId.PINCH_OUT.preferenceKey, GestureAction.RECENT_APPS.preferenceValue)
+            putFreshDefaults(editor)
         }
         editor.putBoolean("gesture_defaults_initialized", true).apply()
+    }
+
+    private fun putFreshDefaults(editor: SharedPreferences.Editor) {
+        // Once gesture presets are saved, the drawer can no longer distinguish a fresh install from a restore.
+        editor.putString(DrawerPreferences.LABEL_FONT, LabelFont.CONDENSED.preferenceValue)
+        editor.putString(GestureId.TWO_FINGER_SWIPE_UP.preferenceKey, GestureAction.OPEN_SETTINGS.preferenceValue)
+        editor.putString(GestureId.TWO_FINGER_SWIPE_DOWN.preferenceKey, GestureAction.OPEN_SEARCH.preferenceValue)
+        editor.putString(GestureId.PINCH_IN.preferenceKey, GestureAction.DESKTOP_PREVIEWS.preferenceValue)
+        editor.putString(GestureId.PINCH_OUT.preferenceKey, GestureAction.RECENT_APPS.preferenceValue)
+    }
+
+    /** Only launcher preferences, never layout migration keys, hidden apps or first-run state. */
+    internal fun resetSettings(): Boolean = synchronized(prefs) {
+        val before = prefs.all
+        val editor = prefs.edit()
+        for (key in before.keys) if (isLauncherSetting(key)) editor.remove(key)
+        // These defaults otherwise depend on upgrade history or an entirely empty file.
+        putFreshDefaults(editor)
+        editor.putBoolean("gesture_defaults_initialized", true)
+            .putBoolean(DockPreferences.FOLLOWS_HOME_ICON_SCALE, true)
+            .putBoolean(LauncherSearchPreferences.FOLDERS, false)
+            .putBoolean(DrawerPreferences.FOLDERS_FIRST, true)
+            .putString(DrawerPreferences.TAB_BAR_PLACEMENT, DrawerTabBarPlacement.NONE.preferenceValue)
+            .putString(DrawerPreferences.GRID, DrawerPreferences.DEFAULT_GRID)
+            .putBoolean(DrawerPreferences.LABELS_INITIALIZED, true)
+            .putBoolean(DrawerPreferences.WORK_APPS_IN_OWN_TAB, true)
+        if (editor.commit()) return@synchronized true
+
+        // Android publishes changes in memory even if writing the preference file fails.
+        val rollback = prefs.edit()
+        for (key in prefs.all.keys + before.keys) {
+            if (!isLauncherSetting(key)) continue
+            when (val value = before[key]) {
+                null -> rollback.remove(key)
+                is Boolean -> rollback.putBoolean(key, value)
+                is Int -> rollback.putInt(key, value)
+                is String -> rollback.putString(key, value)
+            }
+        }
+        rollback.apply()
+        false
+    }
+
+    private fun isLauncherSetting(key: String): Boolean = when (key) {
+        DrawerPreferences.HIDDEN_APPS -> false
+        LAYOUT_LOCKED, AUTO_RELOCK, PIN_NEW_APPS, HIDE_HOME_APP_NAMES, ICON_SCALE_PERCENT,
+        HOME_BUTTON_MAIN_PAGE_ONLY, SWIPE_DOWN_NOTIFICATIONS_HAPTIC_ENABLED, "gesture_defaults_initialized",
+        AppearancePreferences.SHOW_APP_NAMES, AppearancePreferences.PALETTE, AppearancePreferences.PALETTE_CUSTOM_SEED,
+        "notification_dots_enabled", "dock_visible", "dock_show_labels" -> true
+        else -> key in GESTURE_BINDING_KEYS || SETTING_PREFIXES.any(key::startsWith)
     }
 
     var widgetCornerRadiusDp: Int
@@ -335,6 +382,10 @@ internal class WorkspacePreferences(
     companion object {
         private const val QUARANTINED_TARGET = "quarantined:"
         private val GESTURE_BINDING_KEYS = GestureId.ALL.map { it.preferenceKey } + HOME_BUTTON_ACTION
+        private val SETTING_PREFIXES = listOf(
+            "home_", "dock_icon_", DockPreferences.BACKGROUND_KEY_PREFIX, DockPreferences.PADDING_KEY_PREFIX,
+            "drawer_", "folder_", "launcher_search_", "feed_", "popup_", "badge_", "theme_", "icon_", "style_",
+        )
 
         internal fun requireBackupSafe(context: Context) {
             WorkspacePreferences(

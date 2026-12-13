@@ -606,6 +606,7 @@ class SettingsActivity : ComponentActivity() {
                                 if (prepared) controller.finishLayoutRestore()
                             }
                         },
+                        onResetSettings = ::resetSettings,
                         drawerLayoutMode = drawerLayoutMode,
                         onDrawerLayoutModeSelected = ::changeDrawerLayoutMode,
                         drawerTabBarPlacement = drawerTabBarPlacement,
@@ -873,6 +874,14 @@ class SettingsActivity : ComponentActivity() {
         } catch (_: SecurityException) {
             Toast.makeText(this, R.string.settings_badge_test_permission_denied, Toast.LENGTH_SHORT).show()
         }
+    }
+
+    private suspend fun resetSettings(): Boolean = withContext(kotlinx.coroutines.NonCancellable) {
+        if (!VesnaApplication.graph(this@SettingsActivity).controller.resetSettings()) return@withContext false
+        NotificationBadges.clear()
+        Toast.makeText(applicationContext, R.string.settings_reset_success, Toast.LENGTH_SHORT).show()
+        if (!themeRecreationRequested && !isFinishing && !isDestroyed) recreate()
+        true
     }
 
     private fun selectTheme(mode: ThemeMode) {

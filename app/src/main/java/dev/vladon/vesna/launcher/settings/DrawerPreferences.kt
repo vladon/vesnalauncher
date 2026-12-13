@@ -69,7 +69,7 @@ internal class DrawerPreferences(
                 info.firstInstallTime < info.lastUpdateTime
             }
             val legacy = wasUpdated || prefs.contains(LABELS_INITIALIZED) || prefs.contains(LAYOUT_MODE)
-            prefs.edit { putString(GRID, if (legacy) "auto" else "6,5,5,6") }
+            prefs.edit { putString(GRID, if (legacy) "auto" else DEFAULT_GRID) }
         }
     }
 
@@ -258,6 +258,7 @@ internal class DrawerPreferences(
         private const val LEGACY_WORK_TAB = "drawer_work_tab"
         internal const val FOLDERS_FIRST = "drawer_folders_first"
         internal const val GRID = "drawer_grid"
+        internal const val DEFAULT_GRID = "6,5,5,6"
         internal const val LABELS_INITIALIZED = "drawer_labels_initialized"
         internal const val LABEL_VISIBLE = "drawer_label_visible"
         internal const val LABEL_FONT_SCALE_PERCENT = "drawer_label_font_scale_percent"

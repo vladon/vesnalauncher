@@ -614,6 +614,61 @@ class RestoredPublishedShortcutTest {
         }
     }
 
+    @Test fun resettingSettingsKeepsPagesFolderMembersWidgetsAndDockGeometry() = runBlocking {
+        db.workspaceStateDao().set(WorkspaceStateEntity(seeded = true, initialized = true))
+        val secondPage = requireNotNull(repository.createPage())
+        repository.setDockGeometry(3, 1)
+        val folderId = db.folderDao().insert(FolderEntity(title = "Tools", cellIndex = 2, pageId = secondPage))
+        val dao = db.workspaceItemDao()
+        dao.insert(WorkspaceItemEntity(
+            packageName = parent.key.packageName, className = parent.key.className,
+            container = "WORKSPACE", cellIndex = 0, folderId = folderId, pageId = secondPage,
+        ))
+        dao.insert(WorkspaceItemEntity(
+            packageName = parent.key.packageName, className = parent.key.className,
+            container = "DOCK", cellIndex = 1,
+        ))
+        assertTrue(repository.commitWidget(dev.vladon.vesna.launcher.data.WidgetEntity(
+            appWidgetId = 99, providerPackage = "provider", providerClass = "Widget",
+            pageId = secondPage, cellIndex = 19, spanX = 1, spanY = 1,
+        )))
+        discovery.apps = listOf(parent)
+        val controller = startController()
+        val pages = db.workspacePageDao().getAll()
+        val state = db.workspaceStateDao().get()
+        val folders = db.folderDao().getAll()
+        val items = dao.getAll()
+        val widgets = db.widgetDao().observeAll().first()
+
+        assertTrue(controller.resetSettings())
+        assertEquals(pages, db.workspacePageDao().getAll())
+        assertEquals(state, db.workspaceStateDao().get())
+        assertEquals(folders, db.folderDao().getAll())
+        assertEquals(items, dao.getAll())
+        assertEquals(widgets, db.widgetDao().observeAll().first())
+    }
+
+    @Test fun resettingSettingsReleasesGestureOnlyShortcutsButKeepsFeedAndExternalPins() = runBlocking {
+        platform.setInstalled(publisher, true)
+        platform.put(publisher, "external", "External", pinned = true, dynamic = false)
+        platform.put(publisher, "gesture", "Gesture")
+        platform.put(publisher, "shared", "Shared")
+        discovery.apps = listOf(parent)
+        val controller = startController()
+        val preferences = WorkspacePreferences(context)
+        assertTrue(controller.saveFeedCards(listOf(FeedCard("Saved", listOf(action("shared"))))))
+        assertTrue(controller.saveGestureBinding(null, GestureAction.NONE, action("gesture"), preferences.homeButtonBindingValue()))
+        assertTrue(controller.saveGestureBinding(
+            GestureId.PINCH_IN, GestureAction.NONE, action("shared"), preferences.gestureBindingValue(GestureId.PINCH_IN),
+        ))
+        assertEquals(setOf("external", "gesture", "shared"), launcher.shortcuts.pinnedIds(publisher))
+
+        assertTrue(controller.resetSettings())
+        assertFalse(preferences.homeButtonBindingValue().isTarget)
+        assertEquals(GestureAction.DESKTOP_PREVIEWS, preferences.gestureBinding(GestureId.PINCH_IN))
+        assertEquals(setOf("external", "shared"), launcher.shortcuts.pinnedIds(publisher))
+    }
+
     @Test fun gestureShortcutsSharePinsAndReleaseOnlyOwnedUnusedPins() = runBlocking {
         platform.setInstalled(publisher, true)
         platform.put(publisher, "external", "External", pinned = true, dynamic = false)

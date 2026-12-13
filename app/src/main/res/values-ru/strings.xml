@@ -149,6 +149,13 @@
     <string name="settings_layout_restore_detail">Заменить текущий макет рабочего стола из экспортированного файла. Файл предварительно показывается и подтверждается до любых изменений.</string>
     <string name="settings_layout_nova">Импорт из Nova Launcher</string>
     <string name="settings_layout_nova_detail">Перенести приложения, папки и порядок дока из файла резервной копии Nova (.novabackup). Перед применением будет показан предпросмотр с подтверждением.</string>
+    <string name="settings_reset">Сбросить настройки</string>
+    <string name="settings_reset_detail">Вернуть настройки лаунчера по умолчанию, сохранив макет и данные.</string>
+    <string name="settings_reset_title">Сбросить настройки?</string>
+    <string name="settings_reset_message">Внешний вид, поведение лаунчера и действия для жестов вернутся к значениям по умолчанию. Отменить сброс нельзя.\n\nСтраницы, закреплённые значки, папки, виджеты и сохранённые данные останутся. Скрытые приложения останутся скрытыми.</string>
+    <string name="settings_reset_confirm">Сбросить</string>
+    <string name="settings_reset_failed">Не удалось сбросить настройки. Попробуйте ещё раз.</string>
+    <string name="settings_reset_success">Настройки сброшены</string>
     <string name="layout_restore_title">Восстановить макет</string>
     <string name="layout_restore_summary">В файле: страниц — %1$d, значков на рабочем столе — %2$d, в доке — %3$d, папок — %4$d.</string>
     <string name="layout_restore_folders">Папки: %1$s</string>

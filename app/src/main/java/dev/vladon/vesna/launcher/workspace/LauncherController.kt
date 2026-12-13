@@ -636,21 +636,35 @@ class LauncherController(
         withContext(Dispatchers.IO + NonCancellable) {
             shortcutMutationMutex.withLock {
                 val saved = workspaceRepository.bindJumpPage(gesture, target, expected)
-                if (saved) {
-                    gesturePreferences.forgetProtectedTarget(expected)
-                    val publishers = buildSet {
-                        expected.target?.takeIf { it.shortcutId != null }?.let { add(ShortcutPublisher(it)) }
-                        if (expected.isTarget && expected.target == null) addAll(appLauncher.shortcuts.pinnedPublishers())
-                    }
-                    for (publisher in publishers) {
-                        val synced = try { syncAndroidPins(publisher) } catch (_: Exception) { false }
-                        if (synced) pendingPinSync.remove(publisher) else pendingPinSync.add(publisher)
-                    }
-                    shortcutRevision.update { it + 1 }
-                }
+                if (saved) releaseGestureTargets(listOf(expected))
                 saved
             }
         }
+
+    internal suspend fun resetSettings(): Boolean = withContext(Dispatchers.IO + NonCancellable) {
+        shortcutMutationMutex.withLock {
+            val previous = GestureId.ALL.map { gesturePreferences.gestureBindingValue(it) } +
+                gesturePreferences.homeButtonBindingValue()
+            if (!gesturePreferences.resetSettings()) return@withLock false
+            releaseGestureTargets(previous)
+            true
+        }
+    }
+
+    private suspend fun releaseGestureTargets(previous: List<GestureBinding>) {
+        val publishers = buildSet {
+            for (binding in previous) {
+                gesturePreferences.forgetProtectedTarget(binding)
+                binding.target?.takeIf { it.shortcutId != null }?.let { add(ShortcutPublisher(it)) }
+            }
+            if (previous.any { it.isTarget && it.target == null }) addAll(appLauncher.shortcuts.pinnedPublishers())
+        }
+        for (publisher in publishers) {
+            val synced = try { syncAndroidPins(publisher) } catch (_: Exception) { false }
+            if (synced) pendingPinSync.remove(publisher) else pendingPinSync.add(publisher)
+        }
+        shortcutRevision.update { it + 1 }
+    }
 
     private fun gestureShortcutKeys(): Set<AppKey> = buildSet {
         gesturePreferences.homeButtonBindingValue().target?.takeIf { it.shortcutId != null }?.let(::add)

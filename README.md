@@ -112,6 +112,9 @@ The Android package name is `dev.vladon.vesna.launcher`.
 - **Layout files.** Export your layout to a file and preview it before
   restoring. The file includes cropped custom icons, but not original photos,
   widgets, or work-profile items. You can also import a Nova layout backup.
+- **Reset settings.** Choose **Settings → Home screen → Reset settings** to
+  restore launcher preferences and gesture defaults. Confirming can't be
+  undone. Your pages, dock, pins, folders, widgets and hidden apps stay intact.
 - **Notification badges.** With notification access, choose dots, numbers,
   or dynamic badges in Vesna settings.
 - **Label typography.** A slider (80–130%) and a font choice (Inter Medium,

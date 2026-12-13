@@ -2474,6 +2474,66 @@ class SettingsSearchLayoutTest {
     }
 
     @Test
+    fun resetSettingsFromSearchRequiresConfirmationAndRunsOnce() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val automation = instrumentation.uiAutomation
+        val page = mutableStateOf(SettingsPage.ROOT)
+        val target = mutableStateOf<Int?>(null)
+        val query = mutableStateOf("")
+        val resets = AtomicInteger()
+        val attempts = AtomicInteger()
+        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+            composeGridFixture(
+                scenario, grid = mutableStateOf(null), pageState = page,
+                searchTargetState = target, queryState = query,
+                onNavigate = { next, highlighted ->
+                    page.value = next
+                    target.value = highlighted
+                    query.value = ""
+                },
+                onResetSettings = {
+                    if (attempts.incrementAndGet() == 1) false else {
+                        resets.incrementAndGet()
+                        true
+                    }
+                },
+            ) { GridResizeResult.APPLIED }
+            fun root() = automation.freshGridRoot()
+            fun visible(id: Int) = root()?.findVisible { it.text?.toString() == context.getString(id) } != null
+            fun button(id: Int) = root()?.findVisibleClickableLabel(context.getString(id))
+            fun click(id: Int) {
+                assertTrue(requireNotNull(button(id)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            }
+
+            val title = context.getString(R.string.settings_reset)
+            assertTrue(until { root()?.findVisible { it.isEditable }?.setQuery(title) == true })
+            assertTrue(until { query.value == title && button(R.string.settings_reset) != null })
+            click(R.string.settings_reset)
+            assertTrue(until {
+                page.value == SettingsPage.HOME_SCREEN && target.value == R.string.settings_reset &&
+                    visible(R.string.settings_search_match) && button(R.string.settings_reset) != null
+            })
+            click(R.string.settings_reset)
+            assertTrue(until { visible(R.string.settings_reset_title) && visible(R.string.settings_reset_message) })
+            assertEquals(0, resets.get())
+            click(R.string.settings_workspace_grid_cancel)
+            assertTrue(until { button(R.string.settings_reset) != null })
+            assertEquals(0, attempts.get())
+            assertEquals(0, resets.get())
+
+            click(R.string.settings_reset)
+            assertTrue(until { button(R.string.settings_reset_confirm) != null })
+            click(R.string.settings_reset_confirm)
+            assertTrue(until { visible(R.string.settings_reset_failed) })
+            assertEquals(0, resets.get())
+            click(R.string.settings_reset_confirm)
+            assertTrue(until { button(R.string.settings_reset) != null })
+            assertEquals(1, resets.get())
+        }
+    }
+
+    @Test
     fun backupDirectoryOpensRealLayoutControlsAtLargeTextInRtl() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
@@ -2778,6 +2838,7 @@ homeButtonBinding = dev.vladon.vesna.launcher.settings.GestureAction.NONE,
  folderHorizontalPaging = false,
  onFolderHorizontalPagingChanged = {},
                                 onConfirmRestore = { true },
+                                onResetSettings = { true },
                                 drawerLayoutMode = DrawerLayoutMode.GRID,
                                 onDrawerLayoutModeSelected = {},
                                 drawerTabBarPlacement = DrawerTabBarPlacement.NONE,
@@ -5582,6 +5643,7 @@ homeButtonBinding = dev.vladon.vesna.launcher.settings.GestureAction.NONE,
  folderHorizontalPaging = false,
  onFolderHorizontalPagingChanged = {},
                                         onConfirmRestore = { true },
+                                        onResetSettings = { true },
                                         drawerLayoutMode = DrawerLayoutMode.GRID,
                                         onDrawerLayoutModeSelected = {},
                                         drawerTabBarPlacement = DrawerTabBarPlacement.NONE,
@@ -5774,6 +5836,7 @@ homeButtonBinding = dev.vladon.vesna.launcher.settings.GestureAction.NONE,
         onBadgeTest: () -> Unit = {},
         defaultHome: MutableState<DefaultHomeState> = mutableStateOf(DefaultHomeState.AVAILABLE),
         onSetDefaultHome: () -> Unit = {},
+        onResetSettings: suspend () -> Boolean = { true },
         resize: suspend (GridCanvas) -> GridResizeResult,
     ) {
         scenario.onActivity { activity ->
@@ -5883,6 +5946,7 @@ homeButtonBinding = dev.vladon.vesna.launcher.settings.GestureAction.NONE,
  folderHorizontalPaging = false,
  onFolderHorizontalPagingChanged = {},
                             onConfirmRestore = { true },
+                            onResetSettings = onResetSettings,
                             drawerLayoutMode = DrawerLayoutMode.GRID,
                             onDrawerLayoutModeSelected = {},
                             drawerTabBarPlacement = DrawerTabBarPlacement.NONE,

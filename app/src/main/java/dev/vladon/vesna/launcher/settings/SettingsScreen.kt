@@ -313,6 +313,7 @@ internal fun SettingsScreen(
     onRestoreLayout: suspend (String) -> LayoutRestoreAttempt,
     onNovaRestoreLayout: suspend (String) -> LayoutRestoreAttempt,
     onConfirmRestore: suspend (LayoutRestorePreview) -> Boolean,
+    onResetSettings: suspend () -> Boolean,
     drawerLayoutMode: DrawerLayoutMode,
     onDrawerLayoutModeSelected: (DrawerLayoutMode) -> Unit,
     drawerTabBarPlacement: DrawerTabBarPlacement,
@@ -854,6 +855,10 @@ internal fun SettingsScreen(
                                             searchTarget == R.string.settings_layout_restore,
                                             searchTarget == R.string.settings_layout_nova,
                                         )
+                                        Spacer(Modifier.height(8.dp))
+                                        SearchTarget(searchTarget == R.string.settings_reset, revealTop = true) {
+                                            ResetSettingsRow(onResetSettings)
+                                        }
                                     }
                                 }
                                 SettingsPage.DOCK -> BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -1202,6 +1207,7 @@ private fun SettingsDirectory(
                     SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_layout_export, R.string.settings_backup_restore_detail),
                     SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_layout_restore, R.string.settings_layout_restore_detail),
                     SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_layout_nova, R.string.settings_layout_nova_detail),
+                    SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_reset, R.string.settings_reset_detail),
                     SearchEntry(SettingsPage.DOCK, R.string.settings_show_dock, R.string.settings_show_dock_detail),
                     SearchEntry(SettingsPage.DOCK, R.string.settings_dock_background, R.string.settings_dock_background_detail),
                     SearchEntry(SettingsPage.DOCK, R.string.settings_dock_background_color, R.string.settings_dock_background_color_detail),
@@ -2826,6 +2832,63 @@ private fun SettingsActionRow(title: String, detail: String, onClick: () -> Unit
         modifier = Modifier
             .vesnaFocusRing(radius = 12.dp)
             .clickable(onClick = onClick),
+    )
+}
+
+@Composable
+private fun ResetSettingsRow(onResetSettings: suspend () -> Boolean) {
+    var confirming by rememberSaveable { mutableStateOf(false) }
+    var resetting by remember { mutableStateOf(false) }
+    SettingsActionRow(
+        title = stringResource(R.string.settings_reset),
+        detail = stringResource(R.string.settings_reset_detail),
+        onClick = { confirming = true },
+    )
+    if (!confirming && !resetting) return
+
+    val scope = rememberCoroutineScope()
+    var failed by rememberSaveable { mutableStateOf(false) }
+    val dismiss = { if (!resetting) confirming = false }
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text(stringResource(R.string.settings_reset_title)) },
+        text = {
+            key(failed) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (failed) {
+                        Text(
+                            stringResource(R.string.settings_reset_failed),
+                            Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    Text(stringResource(R.string.settings_reset_message))
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    if (!resetting) {
+                        confirming = false
+                        resetting = true
+                        failed = false
+                        scope.launch {
+                            failed = !onResetSettings()
+                            confirming = failed
+                            resetting = false
+                        }
+                    }
+                },
+                enabled = !resetting,
+                modifier = Modifier.vesnaFocusRing(),
+            ) { Text(stringResource(R.string.settings_reset_confirm)) }
+        },
+        dismissButton = {
+            TextButton(onClick = dismiss, enabled = !resetting, modifier = Modifier.vesnaFocusRing()) {
+                Text(stringResource(R.string.settings_workspace_grid_cancel))
+            }
+        },
     )
 }
 
