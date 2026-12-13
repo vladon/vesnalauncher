@@ -28,9 +28,9 @@ The Android package name is `dev.vladon.vesna.launcher`.
 ## Features
 
 - **Home and dock.** Add, switch, and reorder Home pages. Move shortcuts and
-  folders between pages. Keep favorites in the dock: **Dock capacity** in Home
-  screen settings picks the slots per dock page (2–8), extra pins flow onto a
-  second dock page in order, and a swipe across the dock flips pages. Vesna
+  folders between pages. Keep favorites in the dock. Choose 2–8 icons per
+  page and 1–5 dock pages. Swipe across the dock to change pages. Reducing
+  either setting hides pins in those slots without deleting them. Vesna
   saves your layout locally and restores it after a restart. Turn **Show dock**
   off in Home screen settings to hide the dock; it keeps its pins and returns
   with them when you turn it back on. **Home screen orientation** follows the
@@ -42,8 +42,8 @@ The Android package name is `dev.vladon.vesna.launcher`.
 - **App shortcuts.** With Vesna set as the default Home app, hold a Home icon
   and choose an action offered by the app to open it or add it to Home.
   Use **Edit name** to rename a Home pin without changing its drawer name.
-- **App drawer and search.** Swipe up, quickly or as a slow drag across most of
-  the screen, or tap the app-grid button. Search by name with or without accents,
+- **App drawer and search.** Swipe up on Home to open the drawer by
+  default. You can change the gesture in Settings. Search by name with or without accents,
   and find app names with one typo when the query has at least four characters.
   Substring matches appear before typo matches. Press Enter to open a single
   result. When a search matches nothing,
@@ -78,11 +78,9 @@ The Android package name is `dev.vladon.vesna.launcher`.
   system artwork, work badges stay, and no icon-shape mask is applied on top
   of pack art. Selecting System restores the original artwork without
   uninstalling the pack.
-- **Palette.** In Vesna settings, pick a curated accent palette: the Vesna
-  green, which is the default, Ocean blue-teal, or Sunset amber. Each palette
-  ships contrast-checked Light and Dark colors and applies to Home, the dock,
-  the app drawer, dialogs and Settings; the choice is independent of the
-  Light, Dark or System theme.
+- **Palette.** Vesna green is the default. Choose Ocean, Sunset, System,
+  Local Wallpaper, or Custom colors independently of the Light, Dark, or
+  System theme.
 - **Drag and drop.** Drag apps from the drawer to the workspace or dock. Move
   pins between the workspace and dock. Drop an app on another in the workspace
   to create a folder. In the open folder, hold and drag a shortcut onto another
@@ -102,18 +100,20 @@ The Android package name is `dev.vladon.vesna.launcher`.
   discards the selection. Unlock the Home layout to make changes.
 - **Folder sorting.** Hold a closed Home folder and choose **Sort alphabetically**
   to save an order based on the shortcut names. Opening a folder never sorts it.
+- **Folder navigation.** In **Folders → Scroll direction**, choose Horizontal
+  (the default for new installations) or Vertical.
 - **Remove a folder.** Hold a closed folder and choose **Ungroup folder** to
   put its shortcuts back on that page, or **Remove folder and shortcuts** to
   unpin them without uninstalling any apps. Use **Undo** while it's offered
   to bring the folder back to its original cell.
-- **Notification badges.** A dot on app icons marks packages with active
-  notifications (the per-profile dots need the notification access granted
-  inside that profile). Turn **Notification badges** off in Vesna settings;
-  the toggle deep-links to the system notification-access grant.
-- **Work tab.** On devices with a managed profile the app drawer shows an
-  **Apps | Work** tab bar: the Work tab lists only managed-profile apps
-  alphabetically with badges, the Apps tab excludes them, and the pause
-  affordance rides the tab.
+- **Widgets.** Choose **Add widget** on Home to browse and place widgets.
+  If Vesna cannot verify a restored widget’s identity, you can add it again
+  or remove it.
+- **Layout files.** Export your layout to a file and preview it before
+  restoring. The file includes cropped custom icons, but not original photos,
+  widgets, or work-profile items. You can also import a Nova layout backup.
+- **Notification badges.** With notification access, choose dots, numbers,
+  or dynamic badges in Vesna settings.
 - **Label typography.** A slider (80–130%) and a font choice (Inter Medium,
   Inter Regular, Nunito) for Home and dock labels; the drawer keeps its own
   appearance, and icons, cells and touch targets are unaffected.
@@ -138,11 +138,12 @@ The Android package name is `dev.vladon.vesna.launcher`.
 - **Session unlock.** When the Home layout is locked, the notice offers an
   **Unlock** action for the current session; **Automatically relock**
   (on by default) relocks after launching an app or turning the screen off.
-- **Work profiles.** Launch work apps from badged icons. Removing a work copy
-  leaves its personal counterpart's pins in place. On Android 15 and later,
-  if the widget picker has no accessible secondary profile, its **Work** tab
-  lets you turn on paused work apps or open Android security settings for a
-  locked work profile. Reopen the picker after unlocking.
+- **Work profiles.** With the tab bar enabled, you can show work apps in
+  their own tab or alongside personal apps. Removing
+  a work copy leaves its personal counterpart’s pins in place. The drawer
+  and, on Android 15 and later, the widget picker offer to turn on paused
+  work apps or open Android security settings for a locked profile. Reopen
+  the picker after unlocking.
 - **Appearance and accessibility.** Choose System, Light, or Dark, pick the
   system icon shape or a rounded square, and decide whether to show app
   names. Use **Home screen → Hide app names on Home** to hide labels on Home
@@ -545,8 +546,7 @@ The Android package name is `dev.vladon.vesna.launcher`.
 </details>
 
 See the [product overview](PRODUCT.md) and [engineering roadmap](docs/engineering/ROADMAP.md)
-for project scope and future work. Widgets, icon packs, and fuzzy search are
-planned or deferred.
+for shipped features, outstanding checks, and decisions about future work.
 
 ## Design
 

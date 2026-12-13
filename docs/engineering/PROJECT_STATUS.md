@@ -6,8 +6,9 @@ squash merge). Post-merge CI run 44385854347 is green.
 `dev.vladon.vesna.launcher`.
 **Date of baseline:** 2026-11-18.
 
-This document is the engineering handoff baseline: what exists in the code today,
-what is verified, and what is not. Requirement-level traceability lives in
+This is the historical handoff and a record of follow-up checks. For the
+released feature set and remaining work, see the [roadmap](ROADMAP.md).
+Requirement-level traceability lives in
 [REQUIREMENTS_TRACEABILITY.md](REQUIREMENTS_TRACEABILITY.md); the research input
 is summarized in [RESEARCH_HANDOFF.md](RESEARCH_HANDOFF.md).
 
@@ -21,23 +22,23 @@ key decisions, and data flow.
 
 ## Implemented capabilities (source-verified)
 
-Every item below was verified by reading the implementation at the baseline
-commit. The "Verification" column names exactly what the baseline audit
-exercised; everything else is source-verified only.
+The table combines the 0.4.1 audit with later verification records. Layout
+limits, schema versions and test counts refer to the builds checked, not
+to the latest release.
 
 | Capability | Implementation anchors | Verification |
 |---|---|---|
 | HOME role | `HomeActivity` declares `CATEGORY_HOME` (`singleTask`, `excludeFromRecents`); `HomeRoleChecker` (RoleManager on API 29+, `resolveActivity` fallback) and the system "choose home app" intent | Source only at the audit baseline; **device-verified** afterwards by the [VESNA-QA-002 run](verification/VESNA-QA-002.md) (2026-11-18, API 35 AVD) |
 | Workspace | Fixed 4×5 grid (`GridCanvas`), placement via `WorkspaceResolver` + `WorkspaceRepository`, Room-backed; compact cells make room for enlarged labels without moving pins | `GridCanvasTest`, `WorkspaceResolverTest`, and [Home labels at large text sizes](#home-labels-at-large-text-sizes) |
-| Workspace pages (unreleased) | **Home options** adds, reorders, and removes eligible pages. Swipe or use the arrows to step through up to eight 4×5 pages, or use the dots or **Home options → Go to page…** to jump directly. **Shortcut options → Move to page…** moves a shortcut or folder to another page with room. Vesna restores the last selected page. | Android 8 and 15 emulator verification; see [Workspace page controls](#workspace-page-controls), [Jump to a Home page](#jump-to-a-home-page), [Reorder Home pages](#reorder-home-pages), [Move a shortcut between pages](#move-a-shortcut-between-pages), and [Move a folder between pages](#move-a-folder-between-pages). |
+| Workspace pages | **Home options** adds, reorders, and removes eligible pages. Swipe or use the arrows to step through up to eight 4×5 pages, or use the dots or **Home options → Go to page…** to jump directly. **Shortcut options → Move to page…** moves a shortcut or folder to another page with room. Vesna restores the last selected page. | Android 8 and 15 emulator verification; see [Workspace page controls](#workspace-page-controls), [Jump to a Home page](#jump-to-a-home-page), [Reorder Home pages](#reorder-home-pages), [Move a shortcut between pages](#move-a-shortcut-between-pages), and [Move a folder between pages](#move-a-folder-between-pages). |
 | Dock | Four slots aligned with workspace columns, ordering and reorder rules in `DockOrdering` | `DockOrderingTest` (9 tests) |
 | First-run seeding | `SeedPlanner` fills dock and first page once; a persisted "seeded" flag prevents re-seeding; user-emptied workspaces are never re-seeded | `SeedPlannerTest` (4 tests) |
 | App discovery | `LauncherApps`-based `AppDiscovery` across the main and managed profiles, sorted by `label.lowercase(Locale.ROOT)`, single `<queries>` manifest entry (no `QUERY_ALL_PACKAGES`) | Source only; discovery needs system services and is deliberately not exercised by tests |
-| App drawer access (unreleased) | Tap the labeled app-grid button above the dock or swipe up. Close with the drawer button or Android Back. The drawer fits up to four columns to the available width and keeps its scroll position when apps change. | Android 8 and 15 emulator verification; see [App drawer access](#app-drawer-access), [Narrow drawer layouts](#narrow-drawer-layouts), and [Drawer refresh](#drawer-refresh). |
-| Home options (unreleased) | A named overflow button above the dock opens Settings, wallpaper, and applicable launcher and page actions without a long-press. | Android 8 and 15 emulator verification; see [Home options](#home-options). |
+| App drawer access | Tap the labeled app-grid button above the dock or swipe up. Close with the drawer button or Android Back. The drawer fits up to four columns to the available width and keeps its scroll position when apps change. | Android 8 and 15 emulator verification; see [App drawer access](#app-drawer-access), [Narrow drawer layouts](#narrow-drawer-layouts), and [Drawer refresh](#drawer-refresh). |
+| Home options | A named overflow button above the dock opens Settings, wallpaper, and applicable launcher and page actions without a long-press. | Android 8 and 15 emulator verification; see [Home options](#home-options). |
 | Drawer search | Start typing with a keyboard anywhere in the open drawer. Press **Enter** in the search field to open the sole match. Substring search ignores case, repeated spaces, Latin accents and the dots on Russian `ё`, without changing labels or drawer order. **Clear search** restores the grid and returns focus to the field. | See [Keyboard search](#keyboard-search), [Drawer search matching](#drawer-search-matching) and [Drawer search recovery](#drawer-search-recovery). |
 | Drag-and-drop | App pins move across workspace and dock. Folders can be dragged to empty cells on their current Home page. | Android 8 and 15 folder-drag verification; see [Move a folder on the same page](#move-a-folder-on-the-same-page) and [Requirements traceability](REQUIREMENTS_TRACEABILITY.md#data-and-platform-behaviors-without-research-ids). |
-| Shortcut options (unreleased) | On a focused app or folder tile, press **Shift+F10** or the **Menu** key. Android accessibility exposes **Shortcut options**. Touch long-press and drag remain available. | See [Shortcut options](#shortcut-options) for Android 8 and 15 emulator verification. |
+| Shortcut options | On a focused app or folder tile, press **Shift+F10** or the **Menu** key. Android accessibility exposes **Shortcut options**. Touch long-press and drag remain available. | See [Shortcut options](#shortcut-options) for Android 8 and 15 emulator verification. |
 | Folders | `Folder` cell and a Material 3 `FolderDialog` with a responsive member grid; both rename actions use `FolderRenameDialog` | `WorkspaceResolverFolderTest` covers the projection. Device and Room tests cover member removal, rollback, and uninstall-driven dissolution. See [Compact folder layouts](#compact-folder-layouts), [Rename a folder](#rename-a-folder), and [Folder verification](REQUIREMENTS_TRACEABILITY.md#folders). |
 | Package events | `PackageChangeMonitor` uses profile-scoped `LauncherApps` callbacks; disabled apps retain their pins | [VESNA-QA-003A](verification/VESNA-QA-003.md) verified drawer changes after install, update, disable/re-enable, and uninstall. [VESNA-QA-003C](verification/VESNA-QA-003C.md) verified work-profile pinning and uninstall. [VESNA-QA-003D](verification/VESNA-QA-003D.md) verified uninstall across all three containers. [VESNA-QA-003F](verification/VESNA-QA-003F.md) verified disable/re-enable retains placements across a launcher restart. All four records use API 35. |
 | Persistence | Room `vesna-launcher.db`, schema version 4. The 3→4 migration adds stable workspace page IDs without changing the dock or existing cells. | Production Room migrated a copy of the signed 0.4.2 database on API 35 with all 18 placements, the folder, and the seeding flag intact. See [ADR-PAGE-1](../adr/0001-workspace-page-identity.md). Historical API 35 migration and reboot evidence is in [VESNA-QA-004](BACKLOG.md#vesna-qa-004-migration-and-restart-verification-done). |
@@ -45,14 +46,10 @@ exercised; everything else is source-verified only.
 | Appearance | **Vesna settings → Appearance → Theme** offers System, Light and Dark. Vesna saves the mode locally and applies it to Settings and native launcher surfaces independently of the wallpaper. | See [Appearance](#appearance) for Android 8 and 15 emulator verification. |
 | App names | **Vesna settings → Appearance → Show app names** hides or restores app labels on Home, in the dock, in the drawer, and in folders. Folder titles, accessible app names, and icon positions stay the same. | See [App names](#app-names) for Android 8 and 15 emulator verification. |
 
-**Explicitly not implemented:** widgets, icon packs, fuzzy search, drawer
-search-result match highlighting, search beyond substring. The Android manifest
-sets `android:allowBackup="true"` (platform default behavior), but a dedicated
-backup/restore feature does not exist; the backup/privacy ADR candidate in
-[BACKLOG.md](BACKLOG.md#adr-backup-1-backup-and-privacy-policy) must decide
-whether platform backup stays enabled and what its scope is. There is no
-monetization of any kind — no ads, subscriptions, paid features, in-app
-purchases, or analytics/tracking SDKs.
+**Since the baseline:** widgets, icon packs, typo-tolerant app search and
+file export/restore have shipped. See the [shipped foundations](ROADMAP.md#shipped-foundations)
+and the [backup policy](../adr/0002-backup-and-privacy.md) for the distinction
+between user-selected files and Android-managed backup.
 
 ## Quality status at the baseline
 
