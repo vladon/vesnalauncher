@@ -12,6 +12,7 @@ import dev.vladon.vesna.launcher.workspace.folderActionFromStorage
 import dev.vladon.vesna.launcher.workspace.isValidFolderAction
 import dev.vladon.vesna.launcher.workspace.toFolderActionStorage
 import java.util.UUID
+import kotlin.math.roundToInt
 
 internal class WorkspacePreferences(
     private val prefs: SharedPreferences,
@@ -23,7 +24,7 @@ internal class WorkspacePreferences(
     ) {
         migrateInlineTargets()
         if (!prefs.contains("gesture_defaults_initialized")) {
-            initializeGestureDefaults(context.packageManager.getPackageInfo(context.packageName, 0).let { it.firstInstallTime < it.lastUpdateTime })
+            initializeDefaults(context.packageManager.getPackageInfo(context.packageName, 0).let { it.firstInstallTime < it.lastUpdateTime })
         }
     }
 
@@ -70,16 +71,45 @@ internal class WorkspacePreferences(
         check(migrateInlineTargets()) { "Unable to protect gesture targets before backup" }
     }
 
-    internal fun initializeGestureDefaults(upgradedInstall: Boolean) = synchronized(prefs) {
+    // v0.4.145 introduced both the gesture marker and the new icon geometry.
+    internal fun initializeDefaults(upgradedInstall: Boolean) = synchronized(prefs) {
         if (prefs.contains("gesture_defaults_initialized")) return@synchronized
         val editor = prefs.edit()
-        if (!upgradedInstall && prefs.all.isEmpty()) {
+        if (upgradedInstall && prefs.all.isNotEmpty()) {
+            preserveLegacyLayout(editor)
+        } else if (!upgradedInstall && prefs.all.isEmpty()) {
             putFreshDefaults(editor)
         }
         editor.putBoolean("gesture_defaults_initialized", true).apply()
     }
 
+    private fun preserveLegacyLayout(editor: SharedPreferences.Editor) {
+        // Home visibility still gates the separate dock switch.
+        if (!prefs.contains(DockPreferences.DOCK_SHOW_LABELS)) {
+            editor.putBoolean(DockPreferences.DOCK_SHOW_LABELS, true)
+        }
+        if (!prefs.contains(HOME_PADDING_HORIZONTAL)) {
+            editor.putString(HOME_PADDING_HORIZONTAL, WorkspacePadding.MEDIUM.preferenceValue)
+        }
+        if (!prefs.contains(HOME_PADDING_VERTICAL)) {
+            editor.putString(HOME_PADDING_VERTICAL, WorkspacePadding.LARGE.preferenceValue)
+        }
+
+        // The old 80–130% settings scaled 48 dp artwork instead of 43.5 dp.
+        fun convertScale(key: String) {
+            val percent = prefs.getInt(key, IconScale.DEFAULT).coerceIn(80, 130)
+            editor.putInt(key, (percent * 48f / 43.5f).roundToInt())
+        }
+        convertScale(ICON_SCALE_PERCENT)
+        convertScale(DockPreferences.ICON_SCALE_PERCENT)
+        convertScale(DrawerPreferences.ICON_SCALE_PERCENT)
+    }
+
     private fun putFreshDefaults(editor: SharedPreferences.Editor) {
+        editor.putInt(ICON_SCALE_PERCENT, 110)
+        editor.putInt(DockPreferences.ICON_SCALE_PERCENT, 110)
+        editor.putInt(DrawerPreferences.ICON_SCALE_PERCENT, 110)
+        editor.putBoolean(DockPreferences.FOLLOWS_HOME_ICON_SCALE, true)
         // Once gesture presets are saved, the drawer can no longer distinguish a fresh install from a restore.
         editor.putString(DrawerPreferences.LABEL_FONT, LabelFont.CONDENSED.preferenceValue)
         editor.putString(GestureId.TWO_FINGER_SWIPE_UP.preferenceKey, GestureAction.OPEN_SETTINGS.preferenceValue)
@@ -96,7 +126,6 @@ internal class WorkspacePreferences(
         // These defaults otherwise depend on upgrade history or an entirely empty file.
         putFreshDefaults(editor)
         editor.putBoolean("gesture_defaults_initialized", true)
-            .putBoolean(DockPreferences.FOLLOWS_HOME_ICON_SCALE, true)
             .putBoolean(LauncherSearchPreferences.FOLDERS, false)
             .putBoolean(DrawerPreferences.FOLDERS_FIRST, true)
             .putString(DrawerPreferences.TAB_BAR_PLACEMENT, DrawerTabBarPlacement.NONE.preferenceValue)
@@ -125,7 +154,7 @@ internal class WorkspacePreferences(
         LAYOUT_LOCKED, AUTO_RELOCK, PIN_NEW_APPS, HIDE_HOME_APP_NAMES, ICON_SCALE_PERCENT,
         HOME_BUTTON_MAIN_PAGE_ONLY, SWIPE_DOWN_NOTIFICATIONS_HAPTIC_ENABLED, "gesture_defaults_initialized",
         AppearancePreferences.SHOW_APP_NAMES, AppearancePreferences.PALETTE, AppearancePreferences.PALETTE_CUSTOM_SEED,
-        "notification_dots_enabled", "dock_visible", "dock_show_labels" -> true
+        "notification_dots_enabled", "dock_visible", DockPreferences.DOCK_SHOW_LABELS -> true
         else -> key in GESTURE_BINDING_KEYS || SETTING_PREFIXES.any(key::startsWith)
     }
 
