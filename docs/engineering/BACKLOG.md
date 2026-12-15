@@ -13,7 +13,7 @@ Status vocabulary: **proposed** (defined, not yet approved for implementation),
 Listing an item here implies no approval and no product/privacy decision; gates
 are named explicitly.
 
-**Planning snapshot — 2026-12-13, [v0.4.148](https://github.com/vladon/vesnalauncher/releases/tag/v0.4.148).**
+**Planning snapshot — 2026-12-14, [v0.4.150](https://github.com/vladon/vesnalauncher/releases/tag/v0.4.150).**
 No new feature is scheduled for the next release.
 The [engineering items](#engineering-work-items) and [candidate register](#candidate-register)
 separate shipped work from unresolved scope. Dated QA records and issue
@@ -280,7 +280,7 @@ and privacy requirements.
 
 | ID | Area | Shipped scope and limits |
 |---|---|---|
-| CAND-201 | Appearance and theming | [Icon sizes](verification/VESNA-QA-ICON-SIZES.md), [shape](verification/VESNA-QA-ICON-SHAPE.md), [palettes](verification/VESNA-QA-PALETTES.md), [drawer background](verification/VESNA-QA-DRAWER-BACKGROUND.md) and typography shipped. [#308](https://github.com/vladon/vesnalauncher/pull/308) expanded customization, including System, Wallpaper and Custom palette choices. |
+| CAND-201 | Appearance and theming | [Icon sizes](verification/VESNA-QA-ICON-SIZES.md), [shape](verification/VESNA-QA-ICON-SHAPE.md), [palettes](verification/VESNA-QA-PALETTES.md), [drawer background](verification/VESNA-QA-DRAWER-BACKGROUND.md) and typography shipped. [#308](https://github.com/vladon/vesnalauncher/pull/308) expanded customization, including System, Wallpaper and Custom palette choices. [#315](https://github.com/vladon/vesnalauncher/pull/315) restored larger default icons and added one-time migration for pre-customization layouts. See the [Pixel verification](ROADMAP.md#pixel-9a-verification). |
 | CAND-202 | Essential gestures | [Gesture bindings](verification/VESNA-QA-GESTURE-BINDINGS.md) and [swipe down](verification/VESNA-QA-SWIPE-DOWN-NOTIFICATIONS.md) shipped, followed by assignable swipe up, the drawer swipe option and the main-page Home-button scope in 0.4.124–0.4.125. Some [system actions](../../app/src/main/java/dev/vladon/vesna/launcher/settings/GestureSettings.kt) require the optional actions-only accessibility service, not permission to read screen content. |
 | CAND-203 | Icon packs | [Installed ADW-format packs](verification/VESNA-QA-ICON-PACK.md) shipped with system-art fallback and retained profile badges. [#286](https://github.com/vladon/vesnalauncher/issues/286) fixed switching without restart. |
 | CAND-204 | Dock, grid and folders | [Grid resizing](verification/VESNA-QA-WORKSPACE-GRID.md), [dock capacity and paging](verification/VESNA-QA-DOCK-CAPACITY.md) and [optional folder paging](#eng-103-folder-pagination-and-drag-into-verification) shipped. No further capacity increase is scheduled. |

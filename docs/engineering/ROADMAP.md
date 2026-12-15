@@ -1,6 +1,6 @@
 # Engineering Roadmap
 
-**Release baseline: [v0.4.149](https://github.com/vladon/vesnalauncher/releases/tag/v0.4.149) (version code 154).**
+**Release baseline: [v0.4.150](https://github.com/vladon/vesnalauncher/releases/tag/v0.4.150) (version code 155).**
 The original P0 checks and P1 foundations are complete for their recorded scopes.
 No new feature is scheduled. The [backlog](BACKLOG.md) owns item status and
 scope; the [traceability matrix](REQUIREMENTS_TRACEABILITY.md) links behavior
@@ -19,17 +19,39 @@ profile configuration and result for each surface.
 
 Other verification gaps, not release commitments:
 
-- **Widgets and layout upgrades.** Exercise a bound widget through the
-  [customization changes](https://github.com/vladon/vesnalauncher/pull/308)
-  using an upgrade from a released `main` build. Check its preview, placement
-  and ownership. Unreleased experimental installations are outside upgrade scope.
+- **Bound widget upgrade.** On a test device, bind a widget on released
+  v0.4.144 and upgrade directly to v0.4.150. Check the same provider, host
+  ownership, page, cell, span and rendered content after restart. The
+  [Pixel check](#pixel-9a-verification) covered previews, not a bound widget.
+  Only upgrades from released `main` builds are in scope.
 - **Restore.** Test a restored widget ID that collides with an unrelated local
   binding. The [widget ownership decision](../adr/0004-widget-host-lifecycle.md)
   records an API 36.1 single-emulator transfer simulation, not a paired transfer
   or a collision test. An unverified ID must not be attached to a widget.
-- **Deferred:** physical-device checks, including paired-device transfer and
-  touch-to-display latency, and human listening to TalkBack speech. Emulator
-  timings, keyboard navigation and accessibility-tree checks do not cover these.
+- **Paired transfer.** Use two test devices to check what Android transfers
+  under the [current rules](../../app/src/main/res/xml/data_extraction_rules.xml).
+  Verify layout and widget ownership on the destination independently.
+- **Deferred measurements.** Physical touch-to-display latency needs an
+  external timing setup. TalkBack speech still needs a human listening check.
+
+## Pixel 9a verification
+
+On Android 17 (API 37), the in-place v0.4.149 → v0.4.150 upgrade preserved
+the configured Home and dock layout. Vesna remained the default launcher.
+The phone had one Android user and no bound Vesna widgets.
+
+- **Home and search:** Exact and one-typo searches found Calculator. Launching
+  it and returning with Home worked. After closing the drawer, tile order,
+  label visibility and 125 px icon bounds matched the starting layout.
+  No Vesna crash or ANR appeared in the event log during the checks.
+- **Widgets:** Filtering the Personal catalog for Clock and expanding it
+  displayed the analog preview. Dismissing the picker left zero bindings.
+  This did not exercise Work recovery, placement or restore.
+- **Drawer rendering:** Six end-to-end scrolls produced 355 completed frames
+  in `HomeActivity` (`gfxinfo framestats`). Median completion time was
+  7.27 ms, p90 was 9.05 ms, and 3 frames missed their deadlines (0.85%).
+  These are `FrameCompleted − IntendedVsync` timings for scrolling only,
+  excluding stationary edge swipes. They do not measure touch-to-display latency.
 
 ## Decisions before new implementation
 
@@ -48,7 +70,7 @@ Update the backlog and traceability matrix with each change.
 
 | Area | Delivered scope and evidence |
 | --- | --- |
-| ENG-101 · Home | [Stable page IDs and migration](../adr/0001-workspace-page-identity.md), [configurable grid](verification/VESNA-QA-WORKSPACE-GRID.md) and [cross-page folder drops](verification/VESNA-QA-CROSS-PAGE-FOLDER-DROPS.md). |
+| ENG-101 · Home | [Stable page IDs and migration](../adr/0001-workspace-page-identity.md), [configurable grid](verification/VESNA-QA-WORKSPACE-GRID.md) and [cross-page folder drops](verification/VESNA-QA-CROSS-PAGE-FOLDER-DROPS.md). [v0.4.150](https://github.com/vladon/vesnalauncher/pull/315) migrates legacy spacing, dock labels and icon sizes on direct upgrades from v0.4.144 or earlier. Fresh installs and Reset settings use 110% icons, with dock and drawer linked to Home. |
 | ENG-102 · Widgets | [Host lifecycle](verification/VESNA-QA-WIDGET-HOST-MECHANISM.md), [placement](verification/VESNA-QA-WIDGET-PLACEMENT.md), [removal with Undo](verification/VESNA-QA-WIDGET-REMOVAL.md) and [recovery for widgets with unverified ownership](https://github.com/vladon/vesnalauncher/pull/301). |
 | ENG-103 · Folders | [Drag-in and vertical scrolling](verification/VESNA-QA-ENG-103.md) remain available. [Folder pages](https://github.com/vladon/vesnalauncher/pull/288) now default to [horizontal scrolling unless configured otherwise](../../app/src/main/java/dev/vladon/vesna/launcher/settings/FolderPreferences.kt), with [RTL ordering](https://github.com/vladon/vesnalauncher/pull/297). |
 | ENG-104 · Settings | [Navigation and direct links](verification/VESNA-QA-SETTINGS-NAVIGATION.md), [Settings search](verification/VESNA-QA-SETTINGS-SEARCH.md) and [gesture bindings](verification/VESNA-QA-GESTURE-BINDINGS.md). In 0.4.149, [Reset settings](../../app/src/androidTest/java/dev/vladon/vesna/launcher/settings/SettingsResetTest.kt) restores preferences without removing the layout or saved content. |
