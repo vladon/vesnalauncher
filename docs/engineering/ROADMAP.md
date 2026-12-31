@@ -8,22 +8,15 @@ to evidence. A shipped feature does not imply full research conformance.
 
 ## What to verify next
 
-**Recommended first: exercise Work recovery with a separate credential on an
-Android 15 emulator.** The [drawer](https://github.com/vladon/vesnalauncher/pull/311)
-and [widget picker](https://github.com/vladon/vesnalauncher/pull/312) offer
-Android security settings for a locked profile. Opening Settings is not proof
-that a credential challenge succeeds. Check cancellation and successful unlock:
-Work apps and widget previews must stay hidden while locked, return after
-unlock and reopening, and never replace Personal entries. Record the build,
-profile configuration and result for each surface.
+**Recommended first: verify a bound widget across a released upgrade.**
+On a test device, bind a widget on v0.4.144 and upgrade directly to v0.4.150.
+After restart, check the provider, host ownership, page, cell, span and
+rendered content against the original placement. The [Pixel check](#pixel-9a-verification)
+and [Work PIN checks](#work-profile-verification) covered previews, not a
+bound widget. Only upgrades from released `main` builds are in scope.
 
 Other verification gaps, not release commitments:
 
-- **Bound widget upgrade.** On a test device, bind a widget on released
-  v0.4.144 and upgrade directly to v0.4.150. Check the same provider, host
-  ownership, page, cell, span and rendered content after restart. The
-  [Pixel check](#pixel-9a-verification) covered previews, not a bound widget.
-  Only upgrades from released `main` builds are in scope.
 - **Restore.** Test a restored widget ID that collides with an unrelated local
   binding. The [widget ownership decision](../adr/0004-widget-host-lifecycle.md)
   records an API 36.1 single-emulator transfer simulation, not a paired transfer
@@ -33,6 +26,43 @@ Other verification gaps, not release commitments:
   Verify layout and widget ownership on the destination independently.
 - **Deferred measurements.** Physical touch-to-display latency needs an
   external timing setup. TalkBack speech still needs a human listening check.
+
+## Work profile verification
+
+Vesna v0.4.150 was tested on an Android 15 (API 35) Google APIs emulator
+with a managed profile, a separate Work PIN and distinct Personal and Work
+apps and widgets. The test profile owner allowed a static Work widget preview.
+The checks did not cover live widget data or a physical Work profile.
+
+| Work state | Vesna result |
+| --- | --- |
+| Screen slept and woke; Work required its PIN but storage remained available (`RUNNING_UNLOCKED`, `deviceLocked=1`) | All 18 Work drawer entries, Home shortcuts and the badged preview remained visible after cancellation. Android blocked the test app until the correct PIN was entered. |
+| The profile owner evicted the storage key (`RUNNING_LOCKED`, `deviceLocked=1`) | The drawer hid Work apps and the picker hid Work previews, including after cancellation. Both recovered after authentication and reopening. |
+
+From both the [drawer](https://github.com/vladon/vesnalauncher/pull/311)
+and [picker](https://github.com/vladon/vesnalauncher/pull/312), Android
+security settings led to **More security & privacy → Work profile lock**.
+Cancelling the PIN prompt left storage locked. Entering the PIN unlocked
+Work without changing the credential. All 20 Personal drawer entries and
+the Personal preview remained available.
+
+**Regression criteria:** Check storage and PIN state separately. Cancellation
+must not launch the app or unlock Work. Keep Work rows and previews hidden
+while storage is locked, restore them after unlock and reopening, and preserve
+Personal entries throughout. The original requirement to hide Work apps and
+previews whenever a PIN is required was not met after sleep. Extending the
+mask to that state would be a separate privacy decision.
+
+**Comparison:** On Android 15 build `AE3A.240806.043/12960925`, Nova Launcher
+9.0.1 and Pixel Launcher 15 (907) showed Work entries, the Home shortcut and
+static preview in both lock states. With storage locked, Nova 9.0.1 showed a
+blank preview once; reopening the picker restored it without unlocking.
+Nova 9.0.9 (90900) showed the preview in both states in a separate run.
+Cancelling the PIN prompt prevented launch on all three builds.
+Pausing Work was different: Pixel hid the provider, while both Nova versions
+still showed its static preview. These observations describe the tested
+launchers, not an Android requirement. Local comparison evidence:
+`EVI-WORK-001` (9.0.1 and Pixel) and `EVI-WORK-002` (9.0.9).
 
 ## Pixel 9a verification
 

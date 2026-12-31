@@ -296,8 +296,11 @@ recovery in the Android 15+ widget picker when only personal widgets are
 accessible. On an API 35 emulator with a real managed profile, keyboard
 activation resumed paused work apps, a stopped profile opened Android
 security settings, and profile removal left a Personal-only catalog.
-Checks covered English, Russian and text up to 200%. Neither run tested a
-separate work credential challenge or physical hardware.
+Checks covered English, Russian and text up to 200%. The
+[v0.4.150 separate Work PIN checks](ROADMAP.md#work-profile-verification)
+verified cancellation and unlock from both surfaces on API 35. Vesna hid
+Work rows and previews when credential storage was locked, not after ordinary
+screen sleep. Physical Work profiles and live widget data remain unverified.
 
 ---
 
