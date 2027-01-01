@@ -11,6 +11,8 @@ import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -76,6 +78,38 @@ class DrawerRecreationTest {
                 activity.findViewById<DrawerView>(R.id.drawer).open()
                 assertTrue(search.text.isEmpty())
             }
+        }
+    }
+
+    @Test
+    fun backDismissesImeBeforeClosingDrawer() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        ActivityScenario.launch(HomeActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                val drawer = activity.findViewById<DrawerView>(R.id.drawer)
+                drawer.keyboardOnOpen = true
+                drawer.open()
+            }
+            assertTrue(await(scenario) { activity ->
+                val drawer = activity.findViewById<DrawerView>(R.id.drawer)
+                drawer.isOpen &&
+                    ViewCompat.getRootWindowInsets(activity.window.decorView)
+                        ?.isVisible(WindowInsetsCompat.Type.ime()) == true
+            })
+
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            assertTrue(await(scenario) { activity ->
+                val drawer = activity.findViewById<DrawerView>(R.id.drawer)
+                drawer.isOpen &&
+                    ViewCompat.getRootWindowInsets(activity.window.decorView)
+                        ?.isVisible(WindowInsetsCompat.Type.ime()) == false
+            })
+
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            assertTrue(await(scenario) { activity ->
+                val drawer = activity.findViewById<DrawerView>(R.id.drawer)
+                !drawer.isOpen
+            })
         }
     }
 

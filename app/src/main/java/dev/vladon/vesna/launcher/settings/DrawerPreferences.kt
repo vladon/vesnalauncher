@@ -245,9 +245,9 @@ internal class DrawerPreferences(
         get() = prefs.getBoolean(REMEMBER_POSITION, false)
         set(value) = prefs.edit { putBoolean(REMEMBER_POSITION, value) }
 
-    /** Off by default: only this option brings the keyboard up with the drawer. */
+    /** Opens search with the keyboard by default. */
     var keyboardOnOpen: Boolean
-        get() = prefs.getBoolean(KEYBOARD_ON_OPEN, false)
+        get() = prefs.getBoolean(KEYBOARD_ON_OPEN, true)
         set(value) = prefs.edit { putBoolean(KEYBOARD_ON_OPEN, value) }
 
     /** Off by default: search actions for other apps appear only on an explicit tap. */

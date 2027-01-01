@@ -6,6 +6,7 @@ import android.content.SharedPreferences
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.vladon.vesna.launcher.apps.AppKey
+import dev.vladon.vesna.launcher.notifications.NotificationBadges
 import java.util.UUID
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -26,7 +27,10 @@ class SettingsResetTest {
         }
     }
 
-    @After fun cleanUp() { base.deleteSharedPreferences(name) }
+    @After fun cleanUp() {
+        base.deleteSharedPreferences(name)
+        NotificationBadges.init(base)
+    }
 
     @Test fun setupSurvivesRestartButNeverReopensAfterCompletionOrReset() {
         val home = WorkspacePreferences(prefs)
@@ -173,6 +177,7 @@ class SettingsResetTest {
         assertEquals(ThemeMode.SYSTEM, AppearancePreferences(context).themeMode)
         assertEquals(AppearancePreferences.SYSTEM_ICON_PACK, AppearancePreferences(context).iconPack)
         assertFalse(drawer.notificationDots)
+        assertFalse(prefs.contains("badge_style"))
         assertFalse(prefs.contains("badge_popup_content"))
         assertFalse(prefs.contains("workspace_layout_locked"))
         assertFalse(prefs.contains("style_home_text"))

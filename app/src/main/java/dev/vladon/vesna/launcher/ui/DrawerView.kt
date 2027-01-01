@@ -208,7 +208,7 @@ class DrawerView @JvmOverloads constructor(
             fastScroller.isEnabled = value
         }
 
-    /** With the opt-in setting, opening the drawer focuses search and raises the keyboard. */
+    /** Opening the drawer focuses search and raises the keyboard. */
     internal var keyboardOnOpen = false
     internal var onItemOptions: ((LauncherApp, View) -> Unit)? = null
     internal var onEditAppCard: ((LauncherApp) -> Unit)? = null
@@ -1620,7 +1620,7 @@ class DrawerView @JvmOverloads constructor(
     private fun refreshPredictions(entries: List<DrawerEntry>? = null) {
         if (!showFrequentApps || !isOpen || isWindowSearchOpen || !searchField.text.isNullOrBlank()) return
         val apps = (entries ?: projectEntries("")).mapNotNull { (it as? DrawerEntry.App)?.app }
-        updatePredictions(frequentApps.frequentApps(apps.associateBy { it.key }, emptySet()))
+        updatePredictions(frequentApps.frequentApps(apps.associateBy { it.key }, frequentApps.dismissedFrequentApps()))
     }
 
     private fun updatePredictions(apps: List<LauncherApp>, force: Boolean = false) {
@@ -1634,6 +1634,10 @@ class DrawerView @JvmOverloads constructor(
             tile.useSurfaceLabel()
             tile.keepDefaultTileHeight()
             adapter.bindTile(tile, app)
+            tile.bindOptions(
+                onOptions = { anchor -> showPredictionOptions(app, anchor) },
+                onTouchHold = { anchor -> showPredictionOptions(app, anchor) },
+            )
             tile.setAppNameVisible(showAppNames)
             predictions.addView(tile, LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         }
@@ -1642,6 +1646,25 @@ class DrawerView @JvmOverloads constructor(
             val index = apps.take(predictionColumns).indexOfFirst { it.key == focusedKey }
             if (index >= 0) predictions.getChildAt(index).requestFocus() else focusHeader()
         }
+    }
+
+    internal fun isFrequentPrediction(key: AppKey): Boolean =
+        isOpen && !isWindowSearchOpen && searchField.text.isNullOrBlank() &&
+            (0 until minOf(predictions.childCount, predictionColumns)).any { predictionApps.getOrNull(it)?.key == key }
+
+    internal fun isFrequentAppDismissed(key: AppKey): Boolean = key in frequentApps.dismissedFrequentApps()
+
+    internal fun setFrequentAppDismissed(key: AppKey, dismissed: Boolean) {
+        frequentApps.setFrequentAppDismissed(key, dismissed)
+        if (isOpen) applyFilter(resetScroll = false)
+    }
+
+    private fun showPredictionOptions(app: LauncherApp, anchor: View) {
+        if (!isOpen || anchor.parent !== predictions || !isFrequentPrediction(app.key) ||
+            !canUseApp(app) || catalogue.none { it.key == app.key }
+        ) return
+        hideKeyboard()
+        onItemOptions?.invoke(app, anchor)
     }
 
     private fun focusedIdentity(): DrawerIdentity? {

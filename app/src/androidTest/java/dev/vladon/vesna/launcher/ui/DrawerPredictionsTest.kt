@@ -127,6 +127,118 @@ class DrawerPredictionsTest {
     }
 
     @Test
+    fun noUsageHistoryHidesThePredictionRowButKeepsAppsBrowseable() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val preferenceName = "drawer-no-usage-${UUID.randomUUID()}"
+        val prefs = context.getSharedPreferences(preferenceName, Context.MODE_PRIVATE)
+        val app = LauncherApp(AppKey("fixture.personal", ".Main"), "Personal", null)
+        try {
+            ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+                lateinit var drawer: DrawerView
+                scenario.onActivity { activity ->
+                    drawer = DrawerView(object : ContextWrapper(activity) {
+                        override fun getSharedPreferences(name: String, mode: Int) =
+                            if (name == "feed_cards" || name == "vesna_launcher") prefs else super.getSharedPreferences(name, mode)
+                    })
+                    activity.findViewById<FrameLayout>(android.R.id.content).addView(
+                        drawer, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+                    )
+                    drawer.submitApps(listOf(app))
+                    drawer.showFrequentApps = true
+                    drawer.open(showKeyboard = false)
+                }
+                assertTrue(await {
+                    var ready = false
+                    scenario.onActivity {
+                        val row = drawer.findViewById<LinearLayout>(R.id.drawer_predictions)
+                        ready = row.visibility == View.GONE && drawer.visibleApps.any { it.key == app.key }
+                    }
+                    ready
+                })
+            }
+        } finally {
+            context.deleteSharedPreferences(preferenceName)
+        }
+    }
+
+    @Test
+    fun predictionDismissalIsProfileScopedAndRestoresWithoutHiding() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val preferenceName = "drawer-dismissal-${UUID.randomUUID()}"
+        val prefs = context.getSharedPreferences(preferenceName, Context.MODE_PRIVATE)
+        val personalApps = List(7) { index ->
+            LauncherApp(AppKey("fixture.personal$index", ".Main"), "Personal $index", null)
+        }
+        val personal = personalApps.first()
+        val workTwin = LauncherApp(AppKey(personal.key.packageName, personal.key.className, 10), "Work twin", null)
+        val allApps = personalApps + workTwin
+        try {
+            val store = FeedCards(prefs)
+            personalApps.forEach { store.recordLaunch(it.key) }
+            store.recordLaunch(workTwin.key)
+            store.recordLaunch(personal.key)
+            ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+                lateinit var drawer: DrawerView
+                scenario.onActivity { activity ->
+                    drawer = DrawerView(object : ContextWrapper(activity) {
+                        override fun getSharedPreferences(name: String, mode: Int) =
+                            if (name == "feed_cards" || name == "vesna_launcher") prefs else super.getSharedPreferences(name, mode)
+                    })
+                    drawer.profileAccessProvider = { required -> DrawerProfileAccess(required + setOf(0L, 10L), true) }
+                    drawer.workProfileUserSerial = 10
+                    drawer.workAppsInOwnTab = false
+                    drawer.tabBarPlacement = DrawerTabBarPlacement.TOP
+                    drawer.layoutMode = DrawerLayoutMode.LIST
+                    activity.findViewById<FrameLayout>(android.R.id.content).addView(
+                        drawer, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+                    )
+                    drawer.submitApps(allApps)
+                    drawer.open(showKeyboard = false)
+                }
+                assertTrue(await {
+                    var ready = false
+                    scenario.onActivity {
+                        ready = drawer.isFrequentPrediction(personal.key) && drawer.isFrequentPrediction(workTwin.key)
+                    }
+                    ready
+                })
+                var longPressedKey: AppKey? = null
+                scenario.onActivity {
+                    drawer.onItemOptions = { app, _ -> longPressedKey = app.key }
+                    drawer.findViewById<LinearLayout>(R.id.drawer_predictions).getChildAt(0).performLongClick()
+                    assertEquals(personal.key, longPressedKey)
+                    val initialPredictions = allApps.filter { drawer.isFrequentPrediction(it.key) }.map { it.key }.toSet()
+                    val predictionRow = drawer.findViewById<LinearLayout>(R.id.drawer_predictions)
+                    val initialPredictionCount = predictionRow.childCount
+                    drawer.setFrequentAppDismissed(personal.key, true)
+                    assertTrue(drawer.isFrequentAppDismissed(personal.key))
+                    assertFalse(drawer.isFrequentPrediction(personal.key))
+                    assertTrue(drawer.isFrequentPrediction(workTwin.key))
+                    assertEquals(initialPredictionCount, predictionRow.childCount)
+                    assertTrue(allApps.any { it.key !in initialPredictions && drawer.isFrequentPrediction(it.key) })
+                    assertTrue(drawer.visibleApps.any { it.key == personal.key })
+                    drawer.findViewById<EditText>(R.id.drawer_search).setText("Personal 0")
+                    assertTrue(drawer.visibleApps.any { it.key == personal.key })
+                    drawer.findViewById<EditText>(R.id.drawer_search).text.clear()
+                    drawer.close()
+                    drawer.open(showKeyboard = false)
+                    assertTrue(drawer.isFrequentAppDismissed(personal.key))
+                    assertFalse(drawer.isFrequentPrediction(personal.key))
+                    drawer.showFrequentApps = false
+                    drawer.showFrequentApps = true
+                    assertTrue(drawer.isFrequentAppDismissed(personal.key))
+                    assertFalse(drawer.isFrequentPrediction(personal.key))
+                    drawer.setFrequentAppDismissed(personal.key, false)
+                    assertFalse(drawer.isFrequentAppDismissed(personal.key))
+                    assertTrue(drawer.isFrequentPrediction(personal.key))
+                }
+            }
+        } finally {
+            context.deleteSharedPreferences(preferenceName)
+        }
+    }
+
+    @Test
     fun displaySwitchPreservesUsageSearchAndProfileFilteringAcrossLayouts() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val preferenceName = "drawer-predictions-${UUID.randomUUID()}"

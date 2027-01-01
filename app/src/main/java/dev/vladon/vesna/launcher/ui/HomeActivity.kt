@@ -7237,6 +7237,19 @@ class HomeActivity : ComponentActivity() {
             ) return@schedulePageMenu
             val popup = VesnaPopupMenu(anchor, appMenu = true)
             popup.addBadgeNotifications(app.key) { if (isCurrent()) launchApp(app) }
+            if (drawer.isFrequentPrediction(app.key)) {
+                popup.add(R.string.menu_dismiss_frequent_app, reverseWithAnchor = touchHold) {
+                    if (isCurrent() && drawer.isFrequentPrediction(app.key)) {
+                        drawer.setFrequentAppDismissed(app.key, true)
+                    }
+                }
+            } else if (drawer.isFrequentAppDismissed(app.key)) {
+                popup.add(R.string.menu_restore_frequent_app, reverseWithAnchor = touchHold) {
+                    if (isCurrent() && drawer.isFrequentAppDismissed(app.key)) {
+                        drawer.setFrequentAppDismissed(app.key, false)
+                    }
+                }
+            }
             if (!layoutLocked && app.key.shortcutId == null && app.key.legacyId == null) {
                 popup.add(R.string.icon_swipe_edit, icon = R.drawable.ic_folder_edit, reverseWithAnchor = touchHold) {
                     if (isCurrent()) promptDrawerAppEdit(app, actionEpoch)

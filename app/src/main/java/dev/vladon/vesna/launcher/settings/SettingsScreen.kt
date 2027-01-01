@@ -3473,11 +3473,18 @@ private fun NotificationBadgeSettings(
     var choosingStyle by rememberSaveable { mutableStateOf(false) }
     var pendingStyle by rememberSaveable { mutableStateOf(style) }
     var additionalExpanded by rememberSaveable(searchTarget) { mutableStateOf(searchTarget == R.string.settings_badge_images || searchTarget == R.string.settings_notification_access) }
+    var popupDisclosureVisible by rememberSaveable { mutableStateOf(false) }
+    var enableBadgesAfterDisclosure by rememberSaveable { mutableStateOf(false) }
 
     SearchTarget(searchTarget == R.string.settings_notification_dots) {
         BadgeSettingsSwitch(R.string.settings_notification_dots, null, enabled) { value ->
-            onEnabledChange(value)
-            if (value && !accessGranted) onAccess()
+            if (value && popupContent && !NotificationBadges.popupContentExplicit) {
+                enableBadgesAfterDisclosure = true
+                popupDisclosureVisible = true
+            } else {
+                onEnabledChange(value)
+                if (value && !accessGranted) onAccess()
+            }
         }
     }
     if (enabled && !accessGranted) BadgePermissionNotice(onAccess)
@@ -3568,7 +3575,22 @@ private fun NotificationBadgeSettings(
     }
     SearchTarget(searchTarget == R.string.settings_badge_popup) {
         BadgeSettingsSwitch(R.string.settings_badge_popup, R.string.settings_badge_popup_detail,
-            popupContent) { NotificationBadges.popupContent = it }
+            popupContent) { value ->
+                if (value) {
+                    enableBadgesAfterDisclosure = false
+                    popupDisclosureVisible = true
+                } else {
+                    NotificationBadges.popupContent = false
+                }
+            }
+        if (popupContent && !NotificationBadges.popupContentExplicit) {
+            Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp), contentAlignment = Alignment.CenterEnd) {
+                TextButton(onClick = {
+                    enableBadgesAfterDisclosure = false
+                    popupDisclosureVisible = true
+                }, modifier = Modifier.vesnaFocusRing()) { Text(stringResource(R.string.settings_badge_popup_review)) }
+            }
+        }
     }
     SearchTarget(searchTarget == R.string.settings_badge_test) {
         ListItem(
@@ -3591,6 +3613,34 @@ private fun NotificationBadgeSettings(
             .semantics { stateDescription = expansionState },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
     )
+    if (popupDisclosureVisible) {
+        AlertDialog(
+            onDismissRequest = {
+                popupDisclosureVisible = false
+                enableBadgesAfterDisclosure = false
+            },
+            title = { Text(stringResource(R.string.settings_badge_popup_disclosure_title)) },
+            text = { Text(stringResource(R.string.settings_badge_popup_disclosure_body)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    NotificationBadges.popupContent = true
+                    val enableBadges = enableBadgesAfterDisclosure
+                    popupDisclosureVisible = false
+                    enableBadgesAfterDisclosure = false
+                    if (enableBadges) {
+                        onEnabledChange(true)
+                        if (!accessGranted) onAccess()
+                    }
+                }, modifier = Modifier.vesnaFocusRing()) { Text(stringResource(R.string.settings_badge_popup_disclosure_enable)) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    popupDisclosureVisible = false
+                    enableBadgesAfterDisclosure = false
+                }, modifier = Modifier.vesnaFocusRing()) { Text(stringResource(R.string.settings_badge_popup_disclosure_not_now)) }
+            },
+        )
+    }
     if (additionalExpanded) {
         SearchTarget(searchTarget == R.string.settings_badge_images) {
             BadgeSettingsSwitch(R.string.settings_badge_images, R.string.settings_badge_images_detail,

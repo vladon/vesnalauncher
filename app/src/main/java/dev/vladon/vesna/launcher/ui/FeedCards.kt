@@ -136,6 +136,23 @@ internal class FeedCards(private val preferences: SharedPreferences) {
         }
     }
 
+    fun dismissedFrequentApps(): Set<AppKey> = synchronized(preferences) {
+        val dismissed = JSONArray(preferences.getString(DRAWER_FREQUENT_APP_DISMISSED, "[]") ?: "[]")
+        buildSet {
+            for (index in 0 until dismissed.length()) {
+                add(readKey(dismissed.getJSONObject(index)))
+            }
+        }
+    }
+
+    fun setFrequentAppDismissed(key: AppKey, dismissed: Boolean) = synchronized(preferences) {
+        val keys = dismissedFrequentApps().toMutableSet()
+        if (dismissed) keys.add(key) else keys.remove(key)
+        val array = JSONArray()
+        keys.forEach { array.put(writeKey(it)) }
+        preferences.edit().putString(DRAWER_FREQUENT_APP_DISMISSED, array.toString()).apply()
+    }
+
     fun frequentApps(apps: Map<AppKey, LauncherApp>, hidden: Set<AppKey>): List<LauncherApp> =
         usageSnapshot().entries
             .filter { (key, _) -> key !in hidden && key in apps }
@@ -165,6 +182,8 @@ internal class FeedCards(private val preferences: SharedPreferences) {
     }
 
     companion object {
+        private const val DRAWER_FREQUENT_APP_DISMISSED = "drawer_frequent_app_dismissed"
+
         private val saveStates = Collections.synchronizedMap(WeakHashMap<SharedPreferences, SaveState>())
 
         fun readCards(value: String): List<FeedCard> {

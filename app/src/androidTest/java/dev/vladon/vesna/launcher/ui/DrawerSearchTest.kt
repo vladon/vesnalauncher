@@ -1742,7 +1742,7 @@ class DrawerSearchTest {
 
     @Test
     fun keyboardOnOpenMovesTheInitialFocusToSearch() {
-        // Off by default: Close owns the initial focus and no keyboard is requested.
+        // Direct hosts set both values; HomeActivity supplies the persisted default.
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_TAB)
         onDrawer { host ->
             host.close()

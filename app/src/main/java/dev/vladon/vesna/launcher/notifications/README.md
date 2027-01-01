@@ -2,7 +2,7 @@
 
 ## Overview
 
-Notification badges are disabled by default. When enabled, the default style is a presence-only dot; numeric or dynamic badges require explicit style selection. Images and popup titles and text are disabled by default and require separate opt-in. Granting notification access alone is not consent to enable these features. Notification data is retained only in memory and is redacted or cleared on opt-out or profile invalidation.
+Badge presence is off by default. The style defaults to DYNAMIC, and the popup preference defaults to on. Popup title and text collection require separate explicit confirmation and notification access; image previews remain separately opt-in. Granting notification access alone is not consent to enable these features. Notification data is retained only in memory and is redacted or cleared on opt-out or profile invalidation.
 
 ## Interface
 
@@ -12,7 +12,7 @@ Notification badges are disabled by default. When enabled, the default style is 
 ## Invariants
 
 - Only the currently eligible calling profile is used; work and personal packages never share badges. Notifications from the launcher’s own package are excluded.
-- Non-numeric styles collect only notification presence, not counts. Numeric or dynamic styles require explicit selection. Images and popup titles and text each require their own opt-in.
+- Non-numeric styles collect only notification presence, not counts. Numeric styles require explicit selection. Badge presence is off by default; style defaults to DYNAMIC and the popup preference defaults to on. Popup title and text collection require separate explicit confirmation plus notification access; image previews remain separately opt-in.
 - Notification access alone does not enable badges or consent to content collection. Notification data remains in memory only and is redacted or cleared when the user opts out or the profile becomes invalid.
 
 ## Side Effects
