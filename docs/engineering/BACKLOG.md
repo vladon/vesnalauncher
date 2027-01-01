@@ -184,7 +184,7 @@ remove the unavailable widget.
   verified a bound clock across the signed 0.4.144 → 0.4.150 upgrade and
   showed that removing a restored row with the same ID, provider and profile
   preserved the unrelated local binding. Android remapped the ID in a separate
-  local-transport restore. Paired-device transfer remains unverified.
+  local-transport restore. [Paired-device testing](ROADMAP.md#deferred-verification) is deferred.
 
 ### ENG-103: Folder pagination and drag-into verification
 
