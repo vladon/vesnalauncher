@@ -1,9 +1,12 @@
 package dev.vladon.vesna.launcher.workspace
 
+import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
+import android.os.Process
+import android.os.UserManager
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -24,6 +27,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -346,6 +350,45 @@ class WidgetPendingLifecycleTest {
         } finally {
             root.deleteRecursively()
         }
+    }
+
+    @Test
+    fun removingRestoredRowWithSameProviderAndIdPreservesLocalBinding() = runBlocking {
+        val fixture = ComponentName(context, WidgetFixtureProvider::class.java)
+        val serial = context.getSystemService(UserManager::class.java).getSerialNumberForUser(Process.myUserHandle())
+        val pending = requireNotNull(manager.begin(fixture, 1, 0, 1, 1, serial))
+        allocated.add(pending.appWidgetId)
+        assumeTrue(
+            "The launcher must have widget-bind permission for the fixture",
+            AppWidgetManager.getInstance(context).bindAppWidgetIdIfAllowed(pending.appWidgetId, fixture),
+        )
+        requireNotNull(manager.advance(pending.token, WidgetPlacementPhase.BIND, WidgetPlacementPhase.READY))
+        assertTrue(manager.complete(pending.token))
+        val widgets = db.widgetDao()
+        val local = widgets.all().single()
+        assertTrue(manager.canAttach(local))
+
+        // Restore only the database, leaving the destination's binding and ownership ledger intact.
+        val restored = local.copy(ownerToken = "foreign:token")
+        widgets.deleteById(local.id)
+        widgets.insert(restored)
+        manager.reconcile()
+        assertEquals(restored, widgets.all().single())
+        assertTrue(manager.isQuarantined(restored))
+        assertNull(manager.createHostView(restored))
+
+        assertTrue(manager.remove(restored))
+        assertTrue(manager.finishRemoval(restored, undo = true))
+        assertEquals(restored, widgets.all().single())
+        assertFalse(manager.canAttach(restored))
+        assertTrue(manager.remove(restored))
+        manager.finishRemoval(restored, undo = false)
+
+        val restarted = WidgetHostManager(context, widgets, repo, hostId, stateName)
+        restarted.reconcile()
+        assertTrue(widgets.all().isEmpty())
+        assertTrue(local.appWidgetId in restarted.host().appWidgetIds)
+        assertTrue(restarted.canAttach(local))
     }
 
     @Test

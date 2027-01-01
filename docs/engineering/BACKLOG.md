@@ -179,9 +179,12 @@ remove the unavailable widget.
 - The [platform probe](verification/VESNA-QA-WIDGET-PLATFORM.md) covered
   binding denial and orphan cleanup. The [ADR follow-up](../adr/0004-widget-host-lifecycle.md#legacy-widget-identity-decision)
   records targeted API 26/35 binding, configuration and migration checks.
-  Android's D2D test mode on one API 36.1 emulator restored a quarantined
-  widget. This was **not** a paired-device transfer or an unrelated-ID
-  collision test.
+  Android's D2D test mode on one API 36.1 emulator restored a quarantined widget.
+- [API 35 widget checks](ROADMAP.md#widget-upgrade-and-restore-verification)
+  verified a bound clock across the signed 0.4.144 → 0.4.150 upgrade and
+  showed that removing a restored row with the same ID, provider and profile
+  preserved the unrelated local binding. Android remapped the ID in a separate
+  local-transport restore. Paired-device transfer remains unverified.
 
 ### ENG-103: Folder pagination and drag-into verification
 

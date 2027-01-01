@@ -8,24 +8,41 @@ to evidence. A shipped feature does not imply full research conformance.
 
 ## What to verify next
 
-**Recommended first: verify a bound widget across a released upgrade.**
-On a test device, bind a widget on v0.4.144 and upgrade directly to v0.4.150.
-After restart, check the provider, host ownership, page, cell, span and
-rendered content against the original placement. The [Pixel check](#pixel-9a-verification)
-and [Work PIN checks](#work-profile-verification) covered previews, not a
-bound widget. Only upgrades from released `main` builds are in scope.
+The next widget check is a **paired transfer** between two test devices
+under the [current Android rules](../../app/src/main/res/xml/data_extraction_rules.xml).
+Compare layout and widget ownership independently. Copying a backup between
+emulators does not exercise Android's device setup or pairing flow.
 
-Other verification gaps, not release commitments:
+Physical touch-to-display latency still needs external timing equipment.
+TalkBack speech still needs a human listening check.
 
-- **Restore.** Test a restored widget ID that collides with an unrelated local
-  binding. The [widget ownership decision](../adr/0004-widget-host-lifecycle.md)
-  records an API 36.1 single-emulator transfer simulation, not a paired transfer
-  or a collision test. An unverified ID must not be attached to a widget.
-- **Paired transfer.** Use two test devices to check what Android transfers
-  under the [current rules](../../app/src/main/res/xml/data_extraction_rules.xml).
-  Verify layout and widget ownership on the destination independently.
-- **Deferred measurements.** Physical touch-to-display latency needs an
-  external timing setup. TalkBack speech still needs a human listening check.
+## Widget upgrade and restore verification
+
+Two independent Android 15 (API 35) emulators ran signed release APKs.
+Only upgrades from released `main` builds are in scope.
+
+- **In-place upgrade, v0.4.144 → v0.4.150.** A transparent Google Clock
+  Digital widget kept its provider, host ID 1108, widget ID 2, local owner,
+  page 2, cell 9 and 3 × 2 span. All 19 Home and dock pins survived. The
+  clock updated after a process restart and an Android reboot, and tapping
+  it opened Clock. No re-add was needed.
+- **Exact ID collision, v0.4.150.** The other install independently bound
+  a solid clock with the same ID, provider and profile but a different owner.
+  Replacing only its Room database with the source snapshot preserved the
+  local binding and ownership records. Home reserved the restored cells and
+  showed “Widget unavailable” instead of the local clock. Undo restored
+  only the unavailable placement. After final removal and restart, the local
+  binding still worked when its own database was put back.
+- **Android LocalTransport, v0.4.150.** Restoring the source package backup
+  on the second emulator made Android remove ID 2 and allocate ID 3 before
+  Home opened. The restored row still referenced ID 2. Vesna showed it as
+  unavailable, including after cancelling re-add. Completing re-add created
+  ID 5 in the original cells. Only that clock rendered after restart. Android
+  still listed ID 3, which Vesna could not verify and did not delete.
+
+The [ownership decision](../adr/0004-widget-host-lifecycle.md#legacy-widget-identity-decision)
+also records a separate single-emulator transfer simulation. Local evidence:
+`EVI-WIDGET-UPGRADE-144-150` and `EVI-WIDGET-COLLISION-150`.
 
 ## Work profile verification
 
