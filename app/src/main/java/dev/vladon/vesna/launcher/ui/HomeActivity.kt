@@ -1132,6 +1132,8 @@ class HomeActivity : ComponentActivity() {
         if (::drawer.isInitialized) drawer.refreshSearchCalendar()
     }
 
+    private lateinit var feedImagePickerRequest: androidx.activity.result.ActivityResultLauncher<Array<String>>
+
     private fun receiveConfiguredShortcut(result: androidx.activity.result.ActivityResult, direct: Boolean) {
         val pending = homeUiState.pendingConfiguredShortcut?.takeIf { it.direct == direct } ?: return
         homeUiState.pendingConfiguredShortcut = null
@@ -1234,6 +1236,9 @@ class HomeActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        feedImagePickerRequest = activityResultRegistry.register(
+            "feed-image-picker", this, ActivityResultContracts.OpenMultipleDocuments(),
+        ) { uris -> feed?.acceptPickedImages(uris) }
         if (homeUiState.rename == null) restoredHomeRename = savedInstanceState?.getBundle("home_rename")
         if (homeUiState.folderRename == null) {
             homeUiState.folderRename = savedInstanceState?.getBundle("folder_rename")?.let { bundle ->
@@ -3202,6 +3207,7 @@ class HomeActivity : ComponentActivity() {
                 }
             },
             onConnectCalendar = { calendarPermissionRequest.launch(android.Manifest.permission.READ_CALENDAR) },
+            onPickImages = { feedImagePickerRequest.launch(arrayOf("image/*")) },
         )
         feed = overlay
         overlay.onAppCardEditorClosed = { if (feed === overlay) closeFeed() }
