@@ -1,6 +1,11 @@
 package dev.vladon.vesna.launcher.ui
 
 import dev.vladon.vesna.launcher.apps.AppKey
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.ZonedDateTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -11,21 +16,51 @@ class FeedCardHoursTest {
     @Test
     fun daytimeIncludesStartButNotEnd() {
         val hours = FeedCardHours(8 * 60, 17 * 60)
-        assertFalse(7 * 60 + 59 in hours)
-        assertTrue(8 * 60 in hours)
-        assertTrue(16 * 60 + 59 in hours)
-        assertFalse(17 * 60 in hours)
+        val day = DayOfWeek.MONDAY
+        assertFalse(hours.contains(day, 7 * 60 + 59))
+        assertTrue(hours.contains(day, 8 * 60))
+        assertTrue(hours.contains(day, 16 * 60 + 59))
+        assertFalse(hours.contains(day, 17 * 60))
     }
 
     @Test
     fun overnightSpansMidnightAndEndsInTheMorning() {
         val hours = FeedCardHours(22 * 60, 6 * 60)
-        assertFalse(21 * 60 + 59 in hours)
-        assertTrue(22 * 60 in hours)
-        assertTrue(1439 in hours)
-        assertTrue(0 in hours)
-        assertTrue(5 * 60 + 59 in hours)
-        assertFalse(6 * 60 in hours)
+        val day = DayOfWeek.MONDAY
+        assertFalse(hours.contains(day, 21 * 60 + 59))
+        assertTrue(hours.contains(day, 22 * 60))
+        assertTrue(hours.contains(day, 1439))
+        assertTrue(hours.contains(DayOfWeek.TUESDAY, 0))
+        assertTrue(hours.contains(DayOfWeek.TUESDAY, 5 * 60 + 59))
+        assertFalse(hours.contains(DayOfWeek.TUESDAY, 6 * 60))
+    }
+
+    @Test
+    fun mondayOnlyOvernightDoesNotRepeatOnTuesdayNight() {
+        val hours = FeedCardHours(22 * 60, 6 * 60, setOf(DayOfWeek.MONDAY))
+        assertTrue(hours.contains(DayOfWeek.MONDAY, 22 * 60))
+        assertTrue(hours.contains(DayOfWeek.TUESDAY, 5 * 60 + 59))
+        assertFalse(hours.contains(DayOfWeek.TUESDAY, 6 * 60))
+        assertFalse(hours.contains(DayOfWeek.TUESDAY, 22 * 60))
+    }
+
+    @Test
+    fun sundayOvernightCrossesIntoMonday() {
+        val hours = FeedCardHours(22 * 60, 6 * 60, setOf(DayOfWeek.SUNDAY))
+        assertTrue(hours.contains(DayOfWeek.SUNDAY, 22 * 60))
+        assertTrue(hours.contains(DayOfWeek.SUNDAY, 1439))
+        assertTrue(hours.contains(DayOfWeek.MONDAY, 0))
+        assertTrue(hours.contains(DayOfWeek.MONDAY, 5 * 60 + 59))
+        assertFalse(hours.contains(DayOfWeek.MONDAY, 6 * 60))
+        assertFalse(hours.contains(DayOfWeek.MONDAY, 22 * 60))
+    }
+
+    @Test
+    fun startingNowUsesTheCurrentDateAndTime() {
+        val sundayAtNight = ZonedDateTime.of(LocalDate.of(2024, 1, 7), LocalTime.of(23, 30), ZoneId.of("UTC"))
+        val sundayAtMidnight = ZonedDateTime.of(LocalDate.of(2024, 1, 7), LocalTime.MIDNIGHT, ZoneId.of("UTC"))
+        assertEquals(FeedCardHours(23 * 60 + 30, 30, setOf(DayOfWeek.SUNDAY)), FeedCardHours.startingNow(sundayAtNight))
+        assertEquals(FeedCardHours(0, 60, setOf(DayOfWeek.SUNDAY)), FeedCardHours.startingNow(sundayAtMidnight))
     }
 
     @Test
@@ -49,6 +84,33 @@ class FeedCardHoursTest {
         assertEquals(card, old)
         val cards = listOf(old, card.copy(name = "Night", hours = FeedCardHours(1320, 360)))
         assertEquals(cards, FeedCards.readCards(FeedCards.writeCards(cards)))
+    }
+
+    @Test
+    fun weekdayScheduleRoundTripsAndUsesTheInstantInEachTimezone() {
+        val scheduled = card.copy(hours = FeedCardHours(8 * 60, 17 * 60, setOf(DayOfWeek.MONDAY, DayOfWeek.FRIDAY)))
+        val restored = FeedCards.readCards(FeedCards.writeCards(listOf(scheduled))).single()
+        assertEquals(scheduled, restored)
+
+        val instant = ZonedDateTime.of(LocalDate.of(2024, 1, 1), LocalTime.NOON, ZoneId.of("UTC")).toInstant()
+        val utc = instant.atZone(ZoneId.of("UTC"))
+        val losAngeles = instant.atZone(ZoneId.of("America/Los_Angeles"))
+        assertTrue(restored.hours!!.contains(utc.dayOfWeek, utc.hour * 60 + utc.minute))
+        assertFalse(restored.hours!!.contains(losAngeles.dayOfWeek, losAngeles.hour * 60 + losAngeles.minute))
+    }
+
+    @Test
+    fun legacyHoursApplyEveryDayAndMalformedWeekdaysLeaveCardUnscheduled() {
+        val legacy = FeedCards.readCards("""[{$fields,"hours":{"start":480,"end":1020}}]""").single()
+        assertTrue(legacy.hours!!.contains(DayOfWeek.SUNDAY, 12 * 60))
+
+        val malformed = FeedCards.readCards("""[{$fields,"hours":{"start":480,"end":1020,"days":["MONDAY",99]}}]""").single()
+        assertEquals(card, malformed)
+        assertNull(malformed.hours)
+
+        val outOfRange = FeedCards.readCards("""[{$fields,"hours":{"start":480,"end":1020,"days":[8]}}]""").single()
+        assertEquals(card, outOfRange)
+        assertNull(outOfRange.hours)
     }
 
     @Test

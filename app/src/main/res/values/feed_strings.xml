@@ -8,15 +8,20 @@
     <string name="feed_add_card">Add card</string>
     <string name="feed_card_details">Card details</string>
     <string name="feed_card_name">Card name</string>
+    <string name="feed_card_result_label">Card · %1$s</string>
     <item type="id" name="feed_card_hours" />
-    <string name="feed_hours_title">Daily schedule</string>
+    <string name="feed_hours_title">Schedule</string>
     <string name="feed_hours_start">Show from</string>
     <string name="feed_hours_end">Hide at</string>
+    <string name="feed_hours_days">Days</string>
+    <string name="feed_hours_every_day">Every day</string>
+    <string name="feed_hours_no_days">No days</string>
+    <string name="feed_hours_summary">%1$s · %2$s</string>
     <string name="feed_hours_equal">Choose different start and end times.</string>
     <string name="feed_hours_range">%1$s – %2$s</string>
     <string name="feed_hours_overnight">%1$s – %2$s (next day)</string>
     <string name="feed_hours_edit">Change hours: %1$s</string>
-    <string name="feed_hours_detail">Uses local time. Outside these hours, you can still edit this card in Settings → Cards.</string>
+    <string name="feed_hours_detail">This card uses the selected days and local time. Outside these hours, name search can still open the card.</string>
     <string name="feed_card_preview">Card preview</string>
     <string name="feed_actions">Actions</string>
     <string name="feed_actions_detail">Pin up to 6 apps or shortcuts to your card.</string>

@@ -2,12 +2,17 @@ package dev.vladon.vesna.launcher.ui
 
 import android.content.Context
 import android.text.format.DateFormat
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
@@ -19,6 +24,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -27,10 +33,15 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import dev.vladon.vesna.launcher.R
 import dev.vladon.vesna.launcher.settings.DailyHoursDialog
+import java.text.DateFormatSymbols
+import java.time.DayOfWeek
+import java.time.format.TextStyle
 import java.util.Date
+import java.util.Locale
 import java.util.TimeZone
+import java.time.temporal.WeekFields
 
-internal fun FeedCardHours.summary(context: Context): String {
+internal fun FeedCardHours.range(context: Context): String {
     // Format wall-clock minutes, not instants subject to a time-zone offset.
     val format = DateFormat.getTimeFormat(context).apply { timeZone = TimeZone.getTimeZone("UTC") }
     return context.getString(
@@ -39,6 +50,20 @@ internal fun FeedCardHours.summary(context: Context): String {
     )
 }
 
+internal fun FeedCardHours.summary(context: Context): String {
+    val locale = context.resources.configuration.locales[0] ?: Locale.getDefault()
+    val weekdays = DateFormatSymbols.getInstance(locale).weekdays
+    val selectedDays = when (days.size) {
+        0 -> context.getString(R.string.feed_hours_no_days)
+        7 -> context.getString(R.string.feed_hours_every_day)
+        else -> days.sorted().joinToString(", ") { day ->
+            weekdays[day.value % 7 + 1]
+        }
+    }
+    return context.getString(R.string.feed_hours_summary, selectedDays, range(context))
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun FeedCardHoursEditor(hours: FeedCardHours?, onChange: (FeedCardHours?) -> Unit) {
     var picking by rememberSaveable { mutableStateOf(false) }
@@ -46,7 +71,7 @@ internal fun FeedCardHoursEditor(hours: FeedCardHours?, onChange: (FeedCardHours
         Row(
             Modifier.fillMaxWidth().heightIn(min = 48.dp).vesnaFocusRing(8.dp)
                 .toggleable(value = hours != null, role = Role.Switch) { enabled ->
-                    onChange(if (enabled) FeedCardHours(9 * 60, 17 * 60) else null)
+                    onChange(if (enabled) FeedCardHours.startingNow(currentCardTime()) else null)
                 },
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -57,12 +82,41 @@ internal fun FeedCardHoursEditor(hours: FeedCardHours?, onChange: (FeedCardHours
             Switch(checked = hours != null, onCheckedChange = null)
         }
         if (hours != null) {
-            val range = hours.summary(LocalContext.current)
-            val edit = stringResource(R.string.feed_hours_edit, range)
+            val context = LocalContext.current
+            val range = hours.range(context)
+            val edit = stringResource(R.string.feed_hours_edit, hours.summary(context))
             OutlinedButton(
                 onClick = { picking = true },
                 modifier = Modifier.fillMaxWidth().vesnaFocusRing().semantics { contentDescription = edit },
             ) { Text(range) }
+            Text(
+                stringResource(R.string.feed_hours_days), Modifier.padding(top = 8.dp),
+                style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface,
+            )
+            val locale = LocalConfiguration.current.locales[0]
+            val firstDay = WeekFields.of(locale).firstDayOfWeek
+            val orderedDays = List(7) { offset -> DayOfWeek.of((firstDay.value - 1 + offset) % 7 + 1) }
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                orderedDays.forEach { day ->
+                    val fullName = day.getDisplayName(TextStyle.FULL_STANDALONE, locale)
+                    val selected = day in hours.days
+                    FilterChip(
+                        selected = selected,
+                        onClick = {
+                            val updatedDays = if (selected) hours.days - day else hours.days + day
+                            onChange(hours.copy(days = updatedDays))
+                        },
+                        label = { Text(day.getDisplayName(TextStyle.SHORT_STANDALONE, locale)) },
+                        modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).vesnaFocusRing().semantics {
+                            contentDescription = fullName
+                        },
+                    )
+                }
+            }
             Text(
                 stringResource(R.string.feed_hours_detail), Modifier.padding(top = 4.dp),
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -74,7 +128,7 @@ internal fun FeedCardHoursEditor(hours: FeedCardHours?, onChange: (FeedCardHours
                     endLabel = R.string.feed_hours_end, equalError = R.string.feed_hours_equal,
                     onDismiss = { picking = false },
                     onConfirm = { start, end ->
-                        onChange(FeedCardHours(start, end))
+                        onChange(hours.copy(start = start, end = end))
                         picking = false
                     },
                 )

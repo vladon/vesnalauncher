@@ -21,6 +21,7 @@ import android.os.UserManager
 import android.provider.CalendarContract
 import android.provider.Settings
 import android.util.AttributeSet
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -67,6 +68,7 @@ import dev.vladon.vesna.launcher.data.drawerProfileAccess
 import dev.vladon.vesna.launcher.apps.AppKey
 import dev.vladon.vesna.launcher.apps.AppSearch
 import dev.vladon.vesna.launcher.apps.LauncherApp
+import dev.vladon.vesna.launcher.search.searchKey
 import dev.vladon.vesna.launcher.platform.SearchPackageTimeReader
 import dev.vladon.vesna.launcher.platform.ShortcutSearchEntry
 import dev.vladon.vesna.launcher.platform.ShortcutSearchKey
@@ -1403,6 +1405,8 @@ class DrawerView @JvmOverloads constructor(
         }
         searchField.inlineResult = localResult?.takeIf { isOpen && isSearchOpen && !isWindowSearchOpen && it != query }
         syncSearchCalendar(query, queryChanged)
+        val namedCardNeedle = searchKey(query)
+        val savedCards = if (namedCardNeedle.isBlank()) emptyList() else frequentApps.load()
         val hasCalendar = searchCalendarCard != null
         historyScroller.isVisible = showHistory
         if (!isWindowSearchOpen && query.isBlank()) refreshPredictions(filtered) else updatePredictions(emptyList())
@@ -1420,15 +1424,14 @@ class DrawerView @JvmOverloads constructor(
             filtered.isNotEmpty() -> filtered[0]
             else -> shortcuts[0]
         }
-        quickLaunchResult = if (query.isNotBlank() && searchActionsView.childCount == 0 && (!shortcutsEnabled || shortcutJob == null && snapshot != null)) {
-            unique?.takeIf { it is DrawerEntry.App || it is DrawerEntry.Shortcut }
-        } else null
         val match = filtered.singleOrNull() as? DrawerEntry.App
         val displayedApps = if (match != null && query.isNotBlank() && onEditAppCard != null &&
             match.app.key != ownLauncher?.key && match.app.key !in searchHiddenApps &&
             match.app.key.shortcutId == null && match.app.key.legacyId == null
         ) {
-            addCardActions(match.app.key, snapshot)
+            if (savedCards.none { it.featured == match.app.key && it.matches(namedCardNeedle) }) {
+                addCardActions(match.app.key, snapshot)
+            }
             listOf(match.copy(asCard = true))
         } else if ((showHistory || (isSearchOpen && query.isNotBlank())) && oneRow && filtered.size > searchColumns && filtered.any { it is DrawerEntry.App }) {
             buildList<DrawerEntry> {
@@ -1440,6 +1443,12 @@ class DrawerView @JvmOverloads constructor(
                 for (entry in filtered) if (entry is DrawerEntry.Folder) add(entry)
             }
         } else filtered
+        for (card in savedCards) if (card.matches(namedCardNeedle)) {
+            addNamedCardActions(card, namedCardNeedle, snapshot)
+        }
+        quickLaunchResult = if (query.isNotBlank() && searchActionsView.childCount == 0 && (!shortcutsEnabled || shortcutJob == null && snapshot != null)) {
+            unique?.takeIf { it is DrawerEntry.App || it is DrawerEntry.Shortcut }
+        } else null
         searchCalendarFeatured = (displayedApps.singleOrNull() as? DrawerEntry.App)?.takeIf {
             hasCalendar && it.asCard && it.app.key.userSerial == personalProfileSerial &&
                 calendarAppHandlesInsert(it.app.key.packageName)
@@ -2065,7 +2074,7 @@ class DrawerView @JvmOverloads constructor(
     internal fun refreshCardHours() {
         val card = scheduledActionCard ?: return
         if (!isOpen || obscuredByFeed || !hasWindowFocus()) return
-        if (card.visibleAt(currentCardMinute()) != cardActionsInHours) applyFilter(resetScroll = false)
+        if (card.visibleAt(currentCardTime()) != cardActionsInHours) applyFilter(resetScroll = false)
     }
 
     private fun addCardActions(featured: AppKey, snapshot: ShortcutSearchSnapshot?) {
@@ -2074,7 +2083,7 @@ class DrawerView @JvmOverloads constructor(
         if (card.actions.isEmpty()) return
         if (card.hours != null) {
             scheduledActionCard = card
-            cardActionsInHours = card.visibleAt(currentCardMinute())
+            cardActionsInHours = card.visibleAt(currentCardTime())
             if (!cardActionsInHours) return
         }
         val epoch = filterEpoch
@@ -2108,7 +2117,7 @@ class DrawerView @JvmOverloads constructor(
                 setTextColor(surfaceStyling.supportingTextColor)
                 setOnClickListener {
                     if (!isShown || !isOpen || obscuredByFeed || !hasWindowFocus() || epoch != filterEpoch ||
-                        !card.visibleAt(currentCardMinute()) ||
+                        !card.visibleAt(currentCardTime()) ||
                         drawerGroups !== groupsStore.state.value || !isProfileCurrent(featured.userSerial) ||
                         !canUseApp(app) || frequentApps.load().firstOrNull { it.featured == featured } != card) return@setOnClickListener
                     if (shortcut == null) launchApp(app)
@@ -2116,6 +2125,64 @@ class DrawerView @JvmOverloads constructor(
                 }
             }
             searchActionsView.addView(action, position++, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        }
+    }
+
+    private fun addNamedCardActions(card: FeedCard, needle: String, snapshot: ShortcutSearchSnapshot?) {
+        if (needle.isBlank() || !card.matches(needle) ||
+            !isOpen || obscuredByFeed || !hasWindowFocus() || privacyRefreshPending || profileAccessPending
+        ) return
+        val epoch = filterEpoch
+        val profiles = visibleProfileSerials()
+        val tab = when (selectedTabId) {
+            DRAWER_APPS_TAB_ID, DRAWER_WORK_TAB_ID -> null
+            else -> drawerGroups.tabApps(selectedTabId, discoveredGroups)
+        }
+        val targets = (listOfNotNull(card.featured) + card.actions).distinct().mapNotNull { key ->
+            if (key.userSerial !in profiles || key in searchHiddenApps || key.legacyId != null ||
+                selectedTabId == DRAWER_WORK_TAB_ID && key.userSerial != workProfileUserSerial) return@mapNotNull null
+            val publisher = catalogue.firstOrNull {
+                it.key.userSerial == key.userSerial && it.key.packageName == key.packageName &&
+                    (key.shortcutId != null || it.key == key) && it.key !in searchHiddenApps &&
+                    (tab == null || it.key in tab)
+            } ?: return@mapNotNull null
+            val shortcut = if (key.shortcutId == null) null else snapshot?.entries?.firstOrNull {
+                it is ShortcutSearchEntry.AndroidShortcut && it.key.packageName == key.packageName &&
+                    it.key.userSerial == key.userSerial && it.key.shortcutId == key.shortcutId
+            } as? ShortcutSearchEntry.AndroidShortcut ?: return@mapNotNull null
+            Triple(projectedApps[publisher.key] ?: publisher, shortcut, key)
+        }
+        if (targets.isEmpty()) return
+        val heading = TextView(context).apply {
+            text = context.getString(R.string.feed_card_result_label, card.name)
+            setTextColor(surfaceStyling.supportingTextColor)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = resources.getFont(R.font.inter_medium)
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            setPaddingRelative((24 * density).toInt(), 0, (24 * density).toInt(), 0)
+            minimumHeight = (48 * density + 0.5f).toInt()
+        }
+        searchActionsView.addView(heading, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        targets.forEach { (app, shortcut, key) ->
+            val action = Button(context).apply {
+                text = if (shortcut == null) app.accessibilityLabel
+                    else context.getString(R.string.search_shortcut_label, shortcut.publisherLabel, shortcut.label)
+                isAllCaps = false
+                minimumHeight = (48 * density + 0.5f).toInt()
+                gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                setBackgroundResource(R.drawable.app_tile_states)
+                setPaddingRelative((24 * density).toInt(), 0, (24 * density).toInt(), 0)
+                setTextColor(surfaceStyling.supportingTextColor)
+                setOnClickListener {
+                    if (!isShown || !isOpen || obscuredByFeed || !hasWindowFocus() || epoch != filterEpoch ||
+                        !card.matches(searchKey(searchField.text?.toString().orEmpty())) || drawerGroups !== groupsStore.state.value ||
+                        !isProfileCurrent(key.userSerial) || !canUseApp(app) || frequentApps.load().none { it == card }
+                    ) return@setOnClickListener
+                    if (shortcut == null) launchApp(app)
+                    else if (snapshot != null) launchPublishedShortcut(shortcut, snapshot)
+                }
+            }
+            searchActionsView.addView(action, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
     }
 

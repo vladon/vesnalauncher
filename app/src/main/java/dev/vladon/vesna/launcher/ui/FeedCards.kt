@@ -8,21 +8,37 @@ import dev.vladon.vesna.launcher.settings.ThemeTimeSource
 import dev.vladon.vesna.launcher.settings.isInDailyInterval
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.DayOfWeek
+import java.time.ZonedDateTime
 import java.util.Collections
 import java.util.WeakHashMap
 
-internal fun currentCardMinute() = ThemeTimeSource.now().toSecondOfDay() / 60
+internal fun currentCardTime() = ThemeTimeSource.nowZoned()
 
-internal data class FeedCardHours(val start: Int, val end: Int) {
+internal data class FeedCardHours(
+    val start: Int,
+    val end: Int,
+    val days: Set<DayOfWeek> = DayOfWeek.entries.toSet()
+) {
     init {
         require(isValid(start, end))
     }
 
     operator fun contains(minute: Int): Boolean = isInDailyInterval(minute, start, end)
 
+    fun contains(day: DayOfWeek, minute: Int): Boolean {
+        val startDay = if (minute < start) day.minus(1) else day
+        return startDay in days && contains(minute)
+    }
+
     companion object {
-        fun fromMinutes(start: Int, end: Int): FeedCardHours? =
-            if (isValid(start, end)) FeedCardHours(start, end) else null
+        fun fromMinutes(start: Int, end: Int, days: Set<DayOfWeek> = DayOfWeek.entries.toSet()): FeedCardHours? =
+            if (isValid(start, end)) FeedCardHours(start, end, days) else null
+
+        fun startingNow(now: ZonedDateTime): FeedCardHours {
+            val start = now.toLocalTime().toSecondOfDay() / 60
+            return FeedCardHours(start, (start + 60) % 1440, setOf(now.dayOfWeek))
+        }
 
         private fun isValid(start: Int, end: Int): Boolean =
             start in 0..1439 && end in 0..1439 && start != end
@@ -37,7 +53,7 @@ internal data class FeedCard(
 ) {
     private val nameKey = searchKey(name)
 
-    fun visibleAt(minute: Int) = hours?.contains(minute) != false
+    fun visibleAt(now: ZonedDateTime) = hours?.contains(now.dayOfWeek, now.toLocalTime().toSecondOfDay() / 60) != false
 
     fun matches(normalizedQuery: String): Boolean = nameKey.contains(normalizedQuery)
 
@@ -194,7 +210,17 @@ internal class FeedCards(private val preferences: SharedPreferences) {
                 val hours = card.optJSONObject("hours")?.let {
                     val start = it.opt("start") as? Int ?: return@let null
                     val end = it.opt("end") as? Int ?: return@let null
-                    FeedCardHours.fromMinutes(start, end)
+                    val days = if (!it.has("days")) DayOfWeek.entries.toSet() else {
+                        val dayArray = it.optJSONArray("days") ?: return@let null
+                        buildSet {
+                            for (dayIndex in 0 until dayArray.length()) {
+                                val dayNumber = dayArray.opt(dayIndex) as? Int ?: return@let null
+                                if (dayNumber !in 1..7) return@let null
+                                add(DayOfWeek.of(dayNumber))
+                            }
+                        }
+                    }
+                    FeedCardHours.fromMinutes(start, end, days)
                 }
                 FeedCard(
                     name = card.getString("name"),
@@ -214,7 +240,13 @@ internal class FeedCards(private val preferences: SharedPreferences) {
                     JSONObject().put("name", card.name).put("actions", actions).apply {
                         card.featured?.let { put("featured", writeKey(it)) }
                         card.hours?.let {
-                            put("hours", JSONObject().put("start", it.start).put("end", it.end))
+                            val hours = JSONObject().put("start", it.start).put("end", it.end)
+                            if (it.days != DayOfWeek.entries.toSet()) {
+                                hours.put("days", JSONArray().apply {
+                                    it.days.sortedBy(DayOfWeek::getValue).forEach { day -> put(day.value) }
+                                })
+                            }
+                            put("hours", hours)
                         }
                     }
                 )
