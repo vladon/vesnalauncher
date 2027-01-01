@@ -1,7 +1,9 @@
 package dev.vladon.vesna.launcher.ui
 
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -17,6 +19,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Looper
 import android.os.PowerManager
+import android.net.Uri
 import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
@@ -86,6 +89,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal class FeedColors(context: Context, private val style: SurfaceStyle) {
     val canvas = style.surface ?: defaultFeedSurface(context, true)
@@ -141,6 +145,7 @@ internal class FeedView(
     private val onSaveCards: (List<FeedCard>, (Boolean) -> Unit) -> Unit = { cards, result -> result(store.save(cards)) },
     private val onConnectCalendar: () -> Unit = {},
     private val onShortcutLaunched: () -> Unit = {},
+    private val onPickImages: (FeedImageCollection) -> Unit = {},
 ) : FrameLayout(context) {
     private val screen = column().apply { setPaddingRelative(dp(18), 0, dp(18), dp(16)) }
     private val results = column()
@@ -204,6 +209,8 @@ internal class FeedView(
     private var providerScope: CoroutineScope? = null
     private val mediaCard = FeedMediaCard(context)
     private val calendarCard = FeedCalendarCard(context, onConnect = onConnectCalendar)
+    private val destinations = FeedDestinations(context)
+    private val imageSelections = FeedImageSelections(context)
     private val query = input(R.string.drawer_search_hint, Color.WHITE, MUTED)
     private val defaultSearchCursor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         query.textCursorDrawable?.constantState
@@ -252,6 +259,7 @@ internal class FeedView(
     private var managing = false
     private var mediaSettings = false
     private var mediaSettingsView: FeedMediaSettings? = null
+    private var pendingImageCollection: FeedImageCollection? = null
     internal var onAppCardEditorClosed: (() -> Unit)? = null
     internal var onCardsManagerClosed: (() -> Unit)? = null
     private val darkEditor = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
@@ -498,6 +506,7 @@ internal class FeedView(
         putString("query", query.text.toString())
         putInt("selectionStart", query.selectionStart)
         putInt("selectionEnd", query.selectionEnd)
+        pendingImageCollection?.name?.let { putString("pendingImageCollection", it) }
         if (!editing && !managing && !mediaSettings) {
             val focused = results.findFocus()
             (focused?.tag as? AppKey)?.let { key ->
@@ -530,6 +539,9 @@ internal class FeedView(
         refreshEditor = null
         refreshSaveControls = null
         cards = store.load()
+        pendingImageCollection = state.getString("pendingImageCollection")?.let { name ->
+            FeedImageCollection.entries.firstOrNull { it.name == name }
+        }
         query.setText(state.getString("query").orEmpty())
         val length = query.length()
         query.setSelection(
@@ -910,6 +922,12 @@ internal class FeedView(
         mediaCard.applyFeedColors(feedColors)
         if (managing) screen.findViewWithTag<FeedMediaCard>(FeedMediaCard::class.java)?.applyFeedColors(feedColors)
         calendarCard.applyFeedColors(feedColors)
+        screen.findViewWithTag<FeedDestinationsCard>(FeedDestinationsCard::class.java)?.applyFeedColors(feedColors)
+        results.findViewWithTag<FeedDestinationsCard>(FeedDestinationsCard::class.java)?.applyFeedColors(feedColors)
+        FeedImageCollection.entries.forEach { collection ->
+            screen.findViewWithTag<FeedImageCollectionCard>(collection)?.applyFeedColors(feedColors)
+            results.findViewWithTag<FeedImageCollectionCard>(collection)?.applyFeedColors(feedColors)
+        }
         mediaSettingsView?.applyFeedColors(feedColors)
     }
 
@@ -1071,6 +1089,10 @@ internal class FeedView(
             query.setText(context.getString(R.string.feed_calendar_title))
             showFeed()
         }, margins(after = 8))
+        list.addView(destinationCard(managing = true), margins(after = 16))
+        FeedImageCollection.entries.forEach { collection ->
+            list.addView(imageCollectionCard(collection), margins(after = 16))
+        }
         cards.forEachIndexed { index, card ->
             val title = card.hours?.let { "${card.name}\n${it.summary(context)}" } ?: card.name
             editRow(title, context.getString(R.string.feed_edit_card, title)) {
@@ -1116,6 +1138,95 @@ internal class FeedView(
         settings.applyFeedColors(feedColors)
         addScroll(settings)
         requestFocus()
+    }
+
+    private fun destinationCard(managing: Boolean, query: String? = null) = FeedDestinationsCard(
+        context = context,
+        store = destinations,
+        managing = managing,
+        query = query,
+        onNavigate = ::openDestination
+    ) { if (managing) refreshManagerPreservingFocus() }.apply { tag = FeedDestinationsCard::class.java; applyFeedColors(feedColors) }
+
+    private fun imageCollectionCard(collection: FeedImageCollection) = FeedImageCollectionCard(
+        context = context,
+        collection = collection,
+        selections = imageSelections,
+        onPick = { pendingImageCollection = it; onPickImages(it) },
+        onOpen = ::openFeedImage,
+        onShare = ::shareFeedImage,
+        onRemove = { uri -> providerScope?.launch {
+            if (withContext(Dispatchers.IO) { imageSelections.remove(collection, uri) }) refreshImageCollections()
+        } }
+    ).apply { tag = collection; applyFeedColors(feedColors) }
+
+    private fun refreshImageCollections() {
+        when {
+            managing -> refreshManagerPreservingFocus()
+            !editing && !mediaSettings -> renderResultsPreservingFocus()
+        }
+    }
+
+    internal fun acceptPickedImages(selected: List<Uri>) {
+        val collection = pendingImageCollection ?: return
+        pendingImageCollection = null
+        if (selected.isEmpty()) return
+        providerScope?.launch {
+            val result = withContext(Dispatchers.IO) { imageSelections.add(collection, selected) }
+            val message = when {
+                !result.saved -> R.string.feed_image_save_failed
+                result.rejected > 0 && result.added == 0 -> R.string.feed_image_access_unavailable
+                result.rejected > 0 -> R.string.feed_image_some_unavailable
+                else -> null
+            }
+            message?.let { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
+            refreshImageCollections()
+        }
+    }
+
+    private fun openDestination(destination: FeedDestination) {
+        try {
+            context.startActivity(savedDestinationIntent(destination.name))
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(context, R.string.feed_destination_action_unavailable, Toast.LENGTH_SHORT).show()
+        } catch (_: SecurityException) {
+            Toast.makeText(context, R.string.feed_destination_action_unavailable, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun openFeedImage(uri: Uri, label: String) {
+        try {
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "image/*")
+                putExtra(Intent.EXTRA_TITLE, label)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(context, R.string.feed_image_action_unavailable, Toast.LENGTH_SHORT).show()
+        } catch (_: SecurityException) {
+            Toast.makeText(context, R.string.feed_image_action_unavailable, Toast.LENGTH_SHORT).show()
+        } catch (_: IllegalArgumentException) {
+            Toast.makeText(context, R.string.feed_image_action_unavailable, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun shareFeedImage(uri: android.net.Uri, label: String) {
+        try {
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "image/*"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                clipData = ClipData.newRawUri(label, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, label))
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(context, R.string.feed_image_action_unavailable, Toast.LENGTH_SHORT).show()
+        } catch (_: SecurityException) {
+            Toast.makeText(context, R.string.feed_image_action_unavailable, Toast.LENGTH_SHORT).show()
+        } catch (_: IllegalArgumentException) {
+            Toast.makeText(context, R.string.feed_image_action_unavailable, Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun renderResults() {
@@ -1164,6 +1275,12 @@ internal class FeedView(
             }, margins(before = 6, after = 12))
             results.addView(mediaCard, margins(before = 8))
             results.addView(calendarCard, margins(before = 8))
+            if (destinations.load().isNotEmpty()) results.addView(destinationCard(managing = false), margins(before = 8))
+            FeedImageCollection.entries.forEach { collection ->
+                if (imageSelections.load(collection).isNotEmpty()) {
+                    results.addView(imageCollectionCard(collection), margins(before = 8))
+                }
+            }
             cards.forEachIndexed { index, card -> if (card.visibleAt(cardTime)) addResultCard(index, card) }
             results.addView(button(context.getString(R.string.feed_add_card), SURFACE, ACCENT) { editCard(null) }.feedPaint(FeedPaint.ADD),
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(48)).apply {
@@ -1195,6 +1312,16 @@ internal class FeedView(
         if (calendarSearchMatches(rawQuery, context.getString(R.string.feed_calendar_title))) {
             results.addView(calendarCard, margins(before = 8))
             matched = true
+        }
+        if (destinations.load().any { searchKey(it.name).contains(needle) }) {
+            results.addView(destinationCard(managing = false, query = rawQuery), margins(before = 8))
+            matched = true
+        }
+        FeedImageCollection.entries.forEach { collection ->
+            if (searchKey(context.getString(collection.titleRes)).contains(needle)) {
+                results.addView(imageCollectionCard(collection), margins(before = 8))
+                matched = true
+            }
         }
         cards.forEachIndexed { index, card ->
             if (cardVisibleForQuery(card, needle, cardTime)) {
