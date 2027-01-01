@@ -91,7 +91,7 @@ class VesnaNotificationListener : NotificationListenerService() {
             NotificationBadges.enabled,
             NotificationBadges.style,
             NotificationBadges.dynamicImages,
-            NotificationBadges.popupContent,
+            NotificationBadges.popupContentAllowed,
             packageName,
         ), generation)
     }

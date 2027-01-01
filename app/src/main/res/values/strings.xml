@@ -217,7 +217,12 @@
     <string name="settings_badge_images_detail">Off by default. Enabling this can reveal notification images in launcher badges. Notification access alone does not enable previews.</string>
     <string name="settings_badge_additional_detail">Notification images and access</string>
     <string name="settings_badge_popup">Notifications in popup menu</string>
-    <string name="settings_badge_popup_detail">Off by default. Enabling this can reveal notification titles and text in launcher app menus. Notification access alone does not enable previews.</string>
+    <string name="settings_badge_popup_detail">Enabled in the preset, but notification titles and text are not read or shown until you give separate confirmation. Notification access is still required.</string>
+    <string name="settings_badge_popup_disclosure_title">Notification content in popup menus</string>
+    <string name="settings_badge_popup_disclosure_body">After you confirm and grant Android notification access, Vesna can read and show notification titles and text in app menus. This content stays on your device.</string>
+    <string name="settings_badge_popup_review">Review</string>
+    <string name="settings_badge_popup_disclosure_enable">Enable</string>
+    <string name="settings_badge_popup_disclosure_not_now">Not now</string>
     <string name="settings_badge_test">Post test notification</string>
     <string name="settings_badge_test_detail">Post a sample notification. Vesna does not display a badge for its own notifications.</string>
     <string name="settings_badge_test_title">Post test notification</string>
@@ -532,6 +537,8 @@
     <string name="menu_uninstall">Uninstall</string>
     <string name="menu_play_store">Play Store</string>
     <string name="menu_hide_drawer">Hide</string>
+    <string name="menu_dismiss_frequent_app">Dismiss from frequent apps</string>
+    <string name="menu_restore_frequent_app">Restore to frequent apps</string>
     <string name="menu_action_unavailable">This action is no longer available for this app.</string>
     <string name="shortcut_options">Shortcut options</string>
     <string name="home_options">Home options</string>

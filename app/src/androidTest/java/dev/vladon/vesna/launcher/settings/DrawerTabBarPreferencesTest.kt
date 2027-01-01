@@ -122,6 +122,28 @@ class DrawerTabBarPreferencesTest {
     }
 
     @Test
+    fun keyboardOnOpenDefaultsEnabledAndChoiceSurvivesRecreation() {
+        val base = InstrumentationRegistry.getInstrumentation().targetContext
+        val preferenceName = "drawer-keyboard-on-open-${UUID.randomUUID()}"
+        val isolated = object : ContextWrapper(base) {
+            override fun getSharedPreferences(name: String, mode: Int) =
+                base.getSharedPreferences(preferenceName, mode)
+        }
+        try {
+            assertTrue(DrawerPreferences(isolated) { false }.keyboardOnOpen)
+            assertTrue(DrawerPreferences(isolated) { true }.keyboardOnOpen)
+            DrawerPreferences(isolated) { false }.keyboardOnOpen = false
+            assertFalse(DrawerPreferences(isolated) { false }.keyboardOnOpen)
+            assertFalse(DrawerPreferences(isolated) { true }.keyboardOnOpen)
+            DrawerPreferences(isolated) { true }.keyboardOnOpen = true
+            assertTrue(DrawerPreferences(isolated) { false }.keyboardOnOpen)
+            assertTrue(DrawerPreferences(isolated) { true }.keyboardOnOpen)
+        } finally {
+            base.deleteSharedPreferences(preferenceName)
+        }
+    }
+
+    @Test
     fun fastScrollbarDefaultsEnabledAndChoiceSurvivesRecreation() {
         val base = InstrumentationRegistry.getInstrumentation().targetContext
         val preferenceName = "drawer-fast-scrollbar-${UUID.randomUUID()}"

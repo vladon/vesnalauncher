@@ -48,6 +48,7 @@ class NotificationListenerBadgeTest {
     private lateinit var previousPosition: BadgePosition
     private var previousImages = false
     private var previousPopup = false
+    private var previousPopupExplicit = false
 
     @Before
     fun setUp() = onMain {
@@ -61,6 +62,7 @@ class NotificationListenerBadgeTest {
         previousPosition = NotificationBadges.position
         previousImages = NotificationBadges.dynamicImages
         previousPopup = NotificationBadges.popupContent
+        previousPopupExplicit = NotificationBadges.popupContentExplicit
         NotificationBadges.clear()
         NotificationBadges.enabled = true
         NotificationBadges.style = BadgeStyle.DYNAMIC
@@ -77,7 +79,12 @@ class NotificationListenerBadgeTest {
         NotificationBadges.size = previousSize
         NotificationBadges.position = previousPosition
         NotificationBadges.dynamicImages = previousImages
-        NotificationBadges.popupContent = previousPopup
+        if (previousPopupExplicit) {
+            NotificationBadges.popupContent = previousPopup
+        } else {
+            context.getSharedPreferences("vesna_launcher", Context.MODE_PRIVATE)
+                .edit().remove("badge_popup_content").apply()
+        }
         NotificationBadges.enabled = previousEnabled
         NotificationBadges.refresh = previousRefresh
         previousRefresh?.invoke()
@@ -114,19 +121,35 @@ class NotificationListenerBadgeTest {
     @Test
     fun enablingBadgesDoesNotOptIntoExtraContent() = onMain {
         val preferences = context.getSharedPreferences("vesna_launcher", Context.MODE_PRIVATE)
-        val keys = listOf("badge_style", "badge_dynamic_images", "badge_popup_content")
+        val keys = listOf(
+            "notification_dots_enabled", "badge_style", "badge_size", "badge_position",
+            "badge_dynamic_images", "badge_popup_content",
+        )
         val previous = keys.associateWith { preferences.all[it] }
         try {
-            NotificationBadges.enabled = false
             preferences.edit().apply { keys.forEach { remove(it) } }.commit()
             NotificationBadges.init(context)
-            assertEquals(BadgeStyle.DOTS, NotificationBadges.style)
+            assertFalse(NotificationBadges.enabled)
+            assertEquals(BadgeStyle.DYNAMIC, NotificationBadges.style)
+            assertEquals(BadgeSize.SMALL, NotificationBadges.size)
+            assertEquals(BadgePosition.TOP_RIGHT, NotificationBadges.position)
             assertFalse(NotificationBadges.dynamicImages)
-            assertFalse(NotificationBadges.popupContent)
+            assertTrue(NotificationBadges.popupContent)
+            assertFalse(NotificationBadges.popupContentExplicit)
+            assertFalse(NotificationBadges.popupContentAllowed)
             NotificationBadges.enabled = true
-            assertEquals(BadgeStyle.DOTS, NotificationBadges.style)
+            assertEquals(BadgeStyle.DYNAMIC, NotificationBadges.style)
+            assertTrue(NotificationBadges.popupContent)
+            assertFalse(NotificationBadges.popupContentExplicit)
+            assertFalse(NotificationBadges.popupContentAllowed)
             assertFalse(NotificationBadges.dynamicImages)
+            NotificationBadges.popupContent = true
+            assertTrue(NotificationBadges.popupContent)
+            assertTrue(NotificationBadges.popupContentExplicit)
+            assertTrue(NotificationBadges.popupContentAllowed)
+            NotificationBadges.popupContent = false
             assertFalse(NotificationBadges.popupContent)
+            assertFalse(NotificationBadges.popupContentAllowed)
         } finally {
             preferences.edit().apply {
                 previous.forEach { (key, value) ->

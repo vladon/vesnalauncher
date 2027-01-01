@@ -126,7 +126,7 @@ object NotificationBadges {
             refreshIfEligible()
         }
     var style: BadgeStyle
-        get() = enumValues<BadgeStyle>().firstOrNull { it.name == prefs.getString("badge_style", null) } ?: BadgeStyle.DOTS
+        get() = enumValues<BadgeStyle>().firstOrNull { it.name == prefs.getString("badge_style", null) } ?: BadgeStyle.DYNAMIC
         set(value) {
             prefs.edit { putString("badge_style", value.name) }
             cache.redact(images = value != BadgeStyle.DYNAMIC, counts = value != BadgeStyle.NUMERIC, colors = value != BadgeStyle.DYNAMIC)
@@ -214,12 +214,18 @@ object NotificationBadges {
             if (value) cache.invalidate() else cache.redact(images = true)
             refreshIfEligible()
         }
+    internal val popupContentExplicit: Boolean
+        get() = prefs.contains("badge_popup_content")
+    internal val popupContentAllowed: Boolean
+        get() = popupContentExplicit && popupContent
     var popupContent: Boolean
-        get() = prefs.getBoolean("badge_popup_content", false)
+        get() = prefs.getBoolean("badge_popup_content", true)
         set(value) {
+            if (value == popupContent && popupContentExplicit) return
             prefs.edit { putBoolean("badge_popup_content", value) }
             if (value) cache.invalidate() else cache.redact(popups = true)
             refreshIfEligible()
+            _updates.update { it + 1 }
         }
 
     fun init(context: Context) {
@@ -266,7 +272,7 @@ object NotificationBadges {
         if (enabled) cache.get(key.packageName to key.userSerial) else null
 
     fun popupNotifications(key: AppKey): List<BadgePopup> =
-        if (enabled && popupContent) badge(key)?.popups.orEmpty() else emptyList()
+        if (enabled && popupContentAllowed) badge(key)?.popups.orEmpty() else emptyList()
 
     fun clear() = cache.clear()
 }

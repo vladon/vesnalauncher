@@ -219,7 +219,12 @@
     <string name="settings_badge_images_detail">По умолчанию выключено. При включении изображения уведомлений могут отображаться в значках лаунчера. Сам по себе доступ к уведомлениям не включает предпросмотр.</string>
     <string name="settings_badge_additional_detail">Изображения уведомлений и доступ к ним</string>
     <string name="settings_badge_popup">Уведомления во всплывающем меню</string>
-    <string name="settings_badge_popup_detail">По умолчанию выключено. При включении заголовки и текст уведомлений могут отображаться в меню приложений лаунчера. Сам по себе доступ к уведомлениям не включает предпросмотр.</string>
+    <string name="settings_badge_popup_detail">Функция включена по умолчанию, но Vesna читает и показывает заголовки и текст уведомлений во всплывающем меню только после вашего подтверждения и предоставления доступа к уведомлениям Android. Данные остаются на устройстве.</string>
+    <string name="settings_badge_popup_disclosure_title">Предпросмотр уведомлений</string>
+    <string name="settings_badge_popup_disclosure_body">Vesna читает и показывает заголовки и текст уведомлений в меню приложения только после вашего подтверждения и предоставления доступа к уведомлениям Android. Данные остаются на устройстве.</string>
+    <string name="settings_badge_popup_review">Подробнее</string>
+    <string name="settings_badge_popup_disclosure_enable">Разрешить</string>
+    <string name="settings_badge_popup_disclosure_not_now">Не сейчас</string>
     <string name="settings_badge_test">Отправить тестовое уведомление</string>
     <string name="settings_badge_test_detail">Отправить пробное уведомление. Vesna не показывает значок для собственных уведомлений.</string>
     <string name="settings_badge_test_title">Отправить тестовое уведомление</string>
@@ -538,6 +543,8 @@
     <string name="menu_uninstall">Удалить</string>
     <string name="menu_play_store">Play Store</string>
     <string name="menu_hide_drawer">Скрыть</string>
+    <string name="menu_dismiss_frequent_app">Убрать из часто используемых</string>
+    <string name="menu_restore_frequent_app">Вернуть в часто используемые</string>
     <string name="menu_action_unavailable">Это действие для приложения больше недоступно.</string>
     <string name="shortcut_options">Действия с ярлыком</string>
     <string name="home_options">Меню рабочего стола</string>
