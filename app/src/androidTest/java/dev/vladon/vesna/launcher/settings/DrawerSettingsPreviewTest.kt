@@ -92,6 +92,9 @@ class DrawerSettingsPreviewTest {
         val homeScale = mutableStateOf(130)
         val drawerScale = mutableStateOf(80)
         val followHome = mutableStateOf(true)
+        val opening = mutableStateOf(DrawerOpening.SWIPE)
+        val closeOnLaunch = mutableStateOf(false)
+        val rememberPosition = mutableStateOf(false)
         val layout = mutableStateOf(DrawerLayoutMode.LIST)
         val placement = mutableStateOf(DrawerTabBarPlacement.TOP)
         val hidden = mutableStateOf<Set<AppKey>>(emptySet())
@@ -104,6 +107,17 @@ class DrawerSettingsPreviewTest {
 
     private data class Tile(val label: String, val bounds: Rect, val artWidth: Int, val scale: Float, val orientation: Int, val textColor: Int, val visibility: Int, val textSize: Float, val maxLines: Int, val shadowRadius: Float, val typeface: Typeface?)
     private data class Tab(val bounds: Rect, val selected: Boolean, val accessibility: Int)
+
+    private fun drawerControl(id: Int): AccessibilityNodeInfo? = findText(context.getString(id))?.let { label ->
+        generateSequence(label) { it.parent }.firstOrNull { it.isVisibleToUser && it.isClickable }
+    }
+
+    private fun clickDrawerControl(id: Int) {
+        val control = requireNotNull(scrollTo { drawerControl(id) }) {
+            "Missing ${context.getString(id)}:\n${visibleTree()}"
+        }
+        assertTrue(control.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+    }
 
     @Test
     fun scrollingFindsLabelsAcrossAnOversizedItemInBothDirections() {
@@ -156,6 +170,7 @@ class DrawerSettingsPreviewTest {
             assertEquals((base * 1.3f).roundToInt(), initial.artWidth)
             assertNull("Decorative app must not duplicate an accessibility node", findText(fixture.app.label))
 
+            clickDrawerControl(R.string.settings_drawer_advanced)
             assertNotNull(scrollTo(context.getString(R.string.settings_drawer_close_on_launch)))
             assertEquals(initial.bounds, tiles(scenario).single().bounds)
             scenario.onActivity { fixture.followHome.value = false }
@@ -232,6 +247,7 @@ class DrawerSettingsPreviewTest {
             assertTrue(until { tiles(scenario).isNotEmpty() && viewport() != null })
             val minimum = (180 * context.resources.displayMetrics.density).roundToInt() - 1
             assertTrue(bounds(requireNotNull(viewport())).height() >= minimum)
+            clickDrawerControl(R.string.settings_drawer_advanced)
             val title = context.getString(R.string.settings_drawer_close_on_launch)
             assertNotNull(scrollTo(title))
             scenario.onActivity { fixture.height.value = 240.dp }
@@ -259,6 +275,196 @@ class DrawerSettingsPreviewTest {
     }
 
     @Test
+    fun smartFoldersImmediatelyFollowsFrequentShortcuts() {
+        val fixture = fixture().apply { height.value = 700.dp }
+        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+            composeDrawer(scenario, fixture)
+            val smart = context.getString(R.string.settings_smart_folders)
+            assertNotNull(scrollTo(smart))
+            val shortcuts = requireNotNull(findText(context.getString(R.string.settings_drawer_frequent_shortcuts)))
+            val smartNode = requireNotNull(findText(smart))
+            val opening = requireNotNull(findText(context.getString(R.string.drawer_open)))
+            assertTrue(bounds(shortcuts).top < bounds(smartNode).top)
+            assertTrue(bounds(smartNode).top < bounds(opening).top)
+        }
+    }
+
+    @Test
+    fun drawerSearchTargetsRemainVisibleWithoutApps() {
+        val targets = listOf(
+            R.string.settings_smart_folders, R.string.drawer_open, R.string.settings_drawer_pull_to_search,
+            R.string.settings_drawer_horizontal_scroll, R.string.settings_drawer_infinite_scroll,
+            R.string.settings_page_transition, R.string.settings_drawer_advanced,
+            R.string.settings_drawer_background, R.string.settings_drawer_close_on_launch, R.string.settings_drawer_remember_position,
+            R.string.settings_drawer_show_keyboard, R.string.settings_drawer_fast_scrollbar,
+            R.string.settings_search_actions, R.string.settings_notification_dots, R.string.settings_notification_access,
+            R.string.settings_hide_drawer_apps, R.string.settings_drawer_folders_first,
+            R.string.settings_drawer_work_apps_in_own_tab,
+        )
+        for (target in targets) {
+            val fixture = fixture()
+            fixture.height.value = 240.dp
+            ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+                composeDrawer(scenario, fixture, target = target, apps = emptyList())
+                val title = context.getString(target)
+                val marker = context.getString(R.string.settings_search_match)
+                assertTrue("Missing highlighted $title", until {
+                    findText(marker) != null && find {
+                        it.text?.toString()?.contains(title) == true ||
+                            it.contentDescription?.toString()?.contains(title) == true
+                    } != null
+                })
+            }
+        }
+    }
+
+    @Test
+    fun drawerGroupsExpandIndependentlyAndRestoreAdvancedCheckboxes() {
+        val fixture = fixture().apply { height.value = 760.dp }
+        val horizontal = R.string.settings_drawer_horizontal_scroll
+        val advanced = R.string.settings_drawer_advanced
+        val close = R.string.settings_drawer_close_on_launch
+        val position = R.string.settings_drawer_remember_position
+        fun state(id: Int) = drawerControl(id)?.let { AccessibilityNodeInfoCompat.wrap(it).stateDescription?.toString() }
+        val collapsed = context.getString(R.string.settings_group_collapsed)
+        val expanded = context.getString(R.string.settings_group_expanded)
+        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+            composeDrawer(scenario, fixture)
+            assertNotNull(scrollTo { drawerControl(advanced) })
+            assertEquals(collapsed, state(horizontal))
+            assertEquals(collapsed, state(advanced))
+            clickDrawerControl(horizontal)
+            assertTrue("Opening the group should reveal its last control", until {
+                state(horizontal) == expanded && drawerControl(R.string.settings_page_transition) != null
+            })
+            clickDrawerControl(advanced)
+            assertTrue("Opening Advanced should reveal both checkboxes", until {
+                drawerControl(close)?.isCheckable == true && drawerControl(position)?.isCheckable == true
+            })
+            for (id in listOf(close, position)) {
+                assertEquals("android.widget.CheckBox", drawerControl(id)?.className?.toString())
+                clickDrawerControl(id)
+                assertTrue(until { drawerControl(id)?.isChecked == true })
+            }
+            assertTrue(fixture.closeOnLaunch.value && fixture.rememberPosition.value)
+            assertNotNull(scrollTo { drawerControl(horizontal) })
+            assertEquals(expanded, state(horizontal))
+            clickDrawerControl(horizontal)
+            assertTrue(until { state(horizontal) == collapsed && state(advanced) == expanded })
+            scenario.onActivity {
+                fixture.registry.value = SaveableStateRegistry(fixture.registry.value.performSave()) { true }
+                fixture.visible.value = false
+            }
+            assertTrue(until { drawerControl(advanced) == null })
+            scenario.onActivity { fixture.visible.value = true }
+            // The smaller window cannot always show the headers and both options at once.
+            assertNotNull(scrollTo { drawerControl(horizontal) })
+            assertEquals(collapsed, state(horizontal))
+            assertNotNull(scrollTo { drawerControl(advanced) })
+            assertEquals(expanded, state(advanced))
+            for (id in listOf(close, position)) {
+                assertTrue(requireNotNull(scrollTo { drawerControl(id) }).isChecked)
+            }
+            clickDrawerControl(advanced)
+            assertTrue(until { state(advanced) == collapsed && drawerControl(close) == null })
+        }
+    }
+
+    @Test
+    fun drawerPagingSavesOnlyConfirmedEffectsAndLeavesHomeAndOpeningAlone() = automation.withFocusedSettingsWindow {
+        val raw = context.getSharedPreferences("vesna_launcher", Context.MODE_PRIVATE)
+        val keys = setOf(DrawerPreferences.PAGE_TRANSITION, DrawerPreferences.INFINITE_SCROLL)
+        val saved = raw.all.filterKeys { it in keys }
+        val drawer = DrawerPreferences(context)
+        val opening = drawer.transition
+        val home = WorkspacePreferences(context).pageTransition
+        val infinite = R.string.settings_drawer_infinite_scroll
+        val effect = R.string.settings_page_transition
+        try {
+            drawer.infiniteScroll = false
+            drawer.pageTransition = PageTransition.SIMPLE
+            ActivityScenario.launch(SettingsActivity::class.java).use {
+                // Home has the same title; matching the drawer description must open its own editor.
+                val query = Bundle().apply {
+                    putCharSequence(
+                        AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                        context.getString(R.string.settings_drawer_page_transition_detail),
+                    )
+                }
+                assertTrue(until { find { it.isEditable }?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, query) == true })
+                assertTrue(until { drawerControl(effect)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true })
+                assertTrue("Search should expand the drawer group and highlight its transition", until {
+                    findText(context.getString(R.string.settings_search_match)) != null &&
+                        findText(context.getString(R.string.settings_app_drawer)) != null && drawerControl(effect) != null
+                })
+                assertNotNull(scrollTo { drawerControl(infinite)?.takeIf { it.isCheckable } })
+                assertEquals("android.widget.CheckBox", drawerControl(infinite)?.className?.toString())
+                clickDrawerControl(infinite)
+                assertTrue(until { drawer.infiniteScroll && drawerControl(infinite)?.isChecked == true })
+                fun radio(id: Int) = findText(context.getString(id))?.let { label ->
+                    generateSequence(label) { it.parent }.firstOrNull { it.refresh() && it.isVisibleToUser && it.isCheckable }
+                }
+                for (action in listOf(R.string.settings_workspace_grid_cancel, R.string.drawer_groups_ok)) {
+                    clickDrawerControl(effect)
+                    val opened = until { drawerControl(R.string.settings_workspace_grid_cancel) != null }
+                    assertTrue(if (opened) "" else "No page effect dialog:\n${visibleTree()}", opened)
+                    val simple = requireNotNull(scrollTo { radio(R.string.page_effect_simple) }) { visibleTree() }
+                    assertTrue("Expected the saved effect before editing", simple.isChecked)
+                    val cube = requireNotNull(scrollTo { radio(R.string.page_effect_cube) }) { visibleTree() }
+                    assertTrue(cube.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                    assertTrue("Cube was not selected", until { radio(R.string.page_effect_cube)?.isChecked == true })
+                    assertEquals(PageTransition.SIMPLE, drawer.pageTransition)
+                    clickDrawerControl(action)
+                    assertTrue(until { drawerControl(effect) != null && drawerControl(R.string.page_effect_cube) == null })
+                    val expected = if (action == R.string.drawer_groups_ok) PageTransition.CUBE else PageTransition.SIMPLE
+                    assertEquals(expected, DrawerPreferences(context).pageTransition)
+                }
+                assertTrue(DrawerPreferences(context).infiniteScroll)
+                assertEquals(home, WorkspacePreferences(context).pageTransition)
+                assertEquals(opening, drawer.transition)
+            }
+        } finally {
+            raw.edit().apply {
+                keys.forEach { remove(it) }
+                saved.forEach { (key, value) ->
+                    when (value) {
+                        is Boolean -> putBoolean(key, value)
+                        is String -> putString(key, value)
+                        is Int -> putInt(key, value)
+                    }
+                }
+            }.commit()
+        }
+    }
+
+    @Test
+    fun expandedHiddenAppsKeepLaterDrawerOptionsReachable() {
+        val fixture = fixture()
+        val apps = (0 until 5).map { index ->
+            LauncherApp(fixture.app.key.copy(packageName = "test.preview$index"), "Preview $index")
+        }
+        fixture.hidden.value = setOf(apps[0].key, apps[3].key)
+        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+            composeDrawer(scenario, fixture, apps = apps)
+            val hide = requireNotNull(scrollTo(context.getString(R.string.settings_hide_drawer_apps)))
+            val row = requireNotNull(generateSequence(hide) { it.parent }.firstOrNull { it.isClickable })
+            assertTrue(row.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            assertNotNull(scrollTo(apps.last().accessibilityLabel))
+            assertNotNull(scrollTo(context.getString(R.string.settings_drawer_folders_first)))
+            val work = context.getString(R.string.settings_drawer_work_apps_in_own_tab)
+            assertNotNull(scrollTo { find { it.contentDescription?.toString()?.contains(work) == true } })
+            clickDrawerControl(R.string.settings_drawer_horizontal_scroll)
+            assertNotNull(scrollTo(context.getString(R.string.settings_page_transition)))
+            clickDrawerControl(R.string.settings_drawer_advanced)
+            assertNotNull(scrollTo(context.getString(R.string.settings_drawer_remember_position)))
+            assertNotNull(scrollTo(context.getString(R.string.settings_search_actions)))
+            assertNotNull(scrollTo(context.getString(R.string.settings_notification_dots)))
+            assertNotNull(scrollTo(context.getString(R.string.settings_notification_access)))
+            assertNotNull(scrollTo(context.getString(R.string.settings_drawer_background)))
+        }
+    }
+
+    @Test
     fun hideAppsExpandsAndKeepsTheRealToggleReachable() {
         val fixture = fixture()
         ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
@@ -279,7 +485,7 @@ class DrawerSettingsPreviewTest {
     }
 
     @Test
-    fun drawerStyleAndSizeControlsRemainUsableInSmallRtlWindows() {
+    fun drawerStyleAndSizeControlsRemainUsableInSmallRtlWindows() = automation.withFocusedSettingsWindow {
         val fixture = fixture()
         fixture.width.value = 180.dp
         fixture.height.value = 240.dp
@@ -287,6 +493,7 @@ class DrawerSettingsPreviewTest {
         fixture.direction.value = LayoutDirection.Rtl
         ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
             composeDrawer(scenario, fixture)
+            assertTrue("Wait for the initial drawer settings viewport", until { iconSizeSlider() != null && viewport() != null })
             val minimum = (48 * context.resources.displayMetrics.density).roundToInt() - 1
             val sizeLabel = requireNotNull(scrollTo(context.getString(R.string.settings_drawer_icon_size_label)))
             assertTrue(bounds(sizeLabel).width() >= minimum * 2)
@@ -349,34 +556,32 @@ class DrawerSettingsPreviewTest {
                 "Drawer style button was not fully visible; viewport=${viewport()?.let(::bounds)}\n${visibleTree()}"
             }
             assertTrue(bounds(dropdown).width() >= minimum && bounds(dropdown).height() >= minimum)
+            val settingsWindowId = dropdown.windowId
             assertTrue(dropdown.performAction(AccessibilityNodeInfo.ACTION_CLICK))
             fun option(id: Int): AccessibilityNodeInfo? {
                 val text = context.getString(id)
-                return find { node ->
-                    node.text?.toString() == text &&
-                        generateSequence(node) { it.parent }.any {
-                            it.isClickable && it.contentDescription?.toString() != style
-                        }
-                }?.let { node ->
-                    generateSequence(node) { it.parent }.firstOrNull {
-                        it.isClickable && it.contentDescription?.toString() != style
-                    }
-                }
+                return find { it.windowId != settingsWindowId && it.text?.toString() == text }
+                    ?.let { node -> generateSequence(node) { it.parent }.firstOrNull { it.isClickable } }
             }
             val options = listOf(
                 R.string.settings_drawer_layout_grid,
                 R.string.settings_drawer_layout_list,
                 R.string.settings_drawer_layout_paged,
             )
-            assertTrue(until { options.all { option(it) != null } })
+            // Popup bounds grow with the Material enter animation.
+            fun fullTarget(node: AccessibilityNodeInfo?): Boolean =
+                node != null && bounds(node).let { it.width() >= minimum && it.height() >= minimum }
+            assertTrue("Layout options must reach 48dp", until { options.all { fullTarget(option(it)) } })
             val rectangles = options.map { bounds(requireNotNull(option(it))) }
-            assertTrue(rectangles.all { it.width() >= minimum && it.height() >= minimum })
             assertTrue(rectangles.zipWithNext().all { (first, second) -> first.top < second.top })
             assertTrue(requireNotNull(option(R.string.settings_drawer_layout_paged)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
-            assertTrue(until {
-                fixture.layout.value == DrawerLayoutMode.PAGED &&
-                    option(R.string.settings_drawer_layout_paged) == null && button() != null && viewport() != null
-            })
+            val layoutUpdated = until {
+                fixture.layout.value == DrawerLayoutMode.PAGED && button()?.let {
+                    it.windowId == settingsWindowId && AccessibilityNodeInfoCompat.wrap(it).stateDescription?.toString() ==
+                        context.getString(R.string.settings_drawer_layout_paged)
+                } == true
+            }
+            assertTrue(if (layoutUpdated) "" else "Expected Horizontal after closing menu: ${fixture.layout.value}\n${visibleTree()}", layoutUpdated)
             val tabTitle = context.getString(R.string.settings_drawer_tab_bar_placement)
             assertNotNull(scrollTo(tabTitle))
             fun tabButton(): AccessibilityNodeInfo? = find {
@@ -389,21 +594,11 @@ class DrawerSettingsPreviewTest {
                 "Tab placement button was not fully visible; viewport=${viewport()?.let(::bounds)}\n${visibleTree()}"
             }
             assertTrue(bounds(tabControl).width() >= minimum && bounds(tabControl).height() >= minimum)
-            val settingsWindowId = tabControl.windowId
             assertTrue(tabControl.performAction(AccessibilityNodeInfo.ACTION_CLICK))
             val bottom = context.getString(R.string.settings_drawer_tab_bar_bottom)
-            fun bottomOption(): AccessibilityNodeInfo? = find { node ->
-                node.text?.toString() == bottom && generateSequence(node) { it.parent }.any {
-                    it.isClickable && it.contentDescription?.toString() != tabTitle
-                }
-            }?.let { node ->
-                generateSequence(node) { it.parent }.firstOrNull {
-                    it.isClickable && it.contentDescription?.toString() != tabTitle
-                }
-            }
-            assertTrue(until { bottomOption() != null })
+            fun bottomOption() = option(R.string.settings_drawer_tab_bar_bottom)
+            assertTrue("Bottom option must reach 48dp", until { fullTarget(bottomOption()) })
             val bottomRow = requireNotNull(bottomOption())
-            assertTrue(bounds(bottomRow).width() >= minimum && bounds(bottomRow).height() >= minimum)
             assertTrue(bottomRow.performAction(AccessibilityNodeInfo.ACTION_CLICK))
             val placementUpdated = until { fixture.placement.value == DrawerTabBarPlacement.BOTTOM }
             assertTrue(
@@ -411,31 +606,34 @@ class DrawerSettingsPreviewTest {
                 placementUpdated,
             )
             val menuDismissed = until {
-                bottomOption() == null && automation.rootInActiveWindow?.windowId == settingsWindowId
+                tabButton()?.let {
+                    it.windowId == settingsWindowId && AccessibilityNodeInfoCompat.wrap(it).stateDescription?.toString() == bottom
+                } == true
             }
             assertTrue(
-                if (menuDismissed) "" else "Tab placement menu did not dismiss: activeWindowId=${automation.rootInActiveWindow?.windowId}, settingsWindowId=$settingsWindowId, bottomOptionVisible=${bottomOption() != null}\n${visibleTree()}",
+                if (menuDismissed) "" else "Tab placement menu did not dismiss: activeWindowId=${automation.settingsRoot(context.packageName)?.windowId}, settingsWindowId=$settingsWindowId, bottomOptionVisible=${bottomOption() != null}\n${visibleTree()}",
                 menuDismissed,
             )
 
-            val swipeTitle = context.getString(R.string.drawer_opens_by_swipe)
-            val swipeDetail = context.getString(R.string.drawer_opens_by_swipe_detail)
-            val swipeLabel = requireNotNull(scrollTo(swipeTitle))
-            val swipeRow = requireNotNull(generateSequence(swipeLabel) { it.parent }.firstOrNull {
-                it.isVisibleToUser && it.isCheckable && it.isClickable
+            val swipeTitle = context.getString(R.string.drawer_open)
+            val gearTitle = context.getString(R.string.settings_drawer_swipe_options)
+            val gear = requireNotNull(revealTouchTarget(minimum) {
+                findText(gearTitle)?.let { node -> generateSequence(node) { it.parent }.firstOrNull { it.isClickable } }
             })
+            val swipeRow = requireNotNull(drawerControl(R.string.drawer_open))
+            assertFalse(swipeRow.isCheckable)
+            assertEquals(context.getString(R.string.settings_gesture_swipe_up), AccessibilityNodeInfoCompat.wrap(swipeRow).stateDescription?.toString())
+            assertEquals(1, countVisibleDescription(swipeTitle))
             assertTrue(bounds(swipeRow).width() >= minimum && bounds(swipeRow).height() >= minimum)
-            assertFalse(bounds(swipeLabel).isEmpty)
-            val detail = requireNotNull(scrollTo(swipeDetail)) {
-                "Swipe detail is not visible: viewport=${viewport()?.let(::bounds)}\n${visibleTree()}"
-            }
-            assertFalse(bounds(detail).isEmpty)
-            val detailBounds = bounds(detail)
-            val viewportBounds = bounds(requireNotNull(viewport()))
-            assertTrue(
-                "Swipe detail bounds=$detailBounds do not intersect viewport=$viewportBounds",
-                Rect.intersects(detailBounds, viewportBounds),
-            )
+            assertTrue(fullTarget(gear))
+            assertNotEquals(swipeRow, gear)
+            assertTrue(swipeRow.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            assertTrue(until { fullTarget(option(R.string.settings_drawer_open_other)) })
+            assertTrue(requireNotNull(option(R.string.settings_drawer_open_other)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            assertTrue(until {
+                fixture.opening.value == DrawerOpening.OTHER && findText(gearTitle) == null &&
+                    findText(swipeTitle)?.windowId == settingsWindowId
+            })
         }
     }
 
@@ -1528,13 +1726,131 @@ class DrawerSettingsPreviewTest {
         }
     }
 
+    @Test
+    fun previewUpdatesAppsTabNameAndColorWithoutRecoloringOtherTabs() {
+        val custom = DrawerTab(id = "preview:other", title = "Other fixture", color = Color.RED)
+        val groups = mutableStateOf(DrawerGroups(tabs = listOf(custom)))
+        val style = mutableStateOf(SurfaceStyle())
+        val theme = mutableStateOf(ThemeMode.LIGHT)
+        data class Snapshot(val label: String, val description: String?, val ink: Int, val bounds: Rect)
+        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.setContent {
+                    VesnaTheme(dark = false) {
+                        DrawerSettingsPreviewContent(
+                            apps = emptyList(), hiddenApps = emptySet(),
+                            access = DrawerProfileAccess(setOf(1L, 2L), true, personalSerial = 1L, workSerial = 2L),
+                            groups = groups.value, layoutMode = DrawerLayoutMode.GRID,
+                            placement = DrawerTabBarPlacement.TOP, iconPercent = 100, labelStyle = DrawerLabelStyle(),
+                            background = DrawerBackgroundMode.THEME, style = style.value, palette = LauncherPalette.VESNA,
+                            themeMode = theme.value, modifier = Modifier.width(320.dp).height(
+                                drawerSettingsPreviewHeight(DrawerLayoutMode.GRID, DrawerTabBarPlacement.TOP, 100),
+                            ),
+                        )
+                    }
+                }
+            }
+            fun snapshot(predicate: (TextView) -> Boolean): Snapshot? {
+                var result: Snapshot? = null
+                scenario.onActivity { activity ->
+                    fun visit(view: View) {
+                        if (result != null) return
+                        if (view is TextView && view.isShown && view.width > 0 && view.height > 0 && predicate(view)) {
+                            val location = IntArray(2)
+                            view.getLocationOnScreen(location)
+                            result = Snapshot(
+                                view.text.toString(), view.contentDescription?.toString(), view.currentTextColor,
+                                Rect(location[0], location[1], location[0] + view.width, location[1] + view.height),
+                            )
+                        }
+                        if (view is ViewGroup) for (index in 0 until view.childCount) visit(view.getChildAt(index))
+                    }
+                    visit(activity.window.decorView)
+                }
+                return result
+            }
+            fun apps() = snapshot { it.id == R.id.drawer_tab_apps }
+            fun work() = snapshot { it.id == R.id.drawer_tab_work }
+            fun other() = snapshot { it.id == View.NO_ID && it.text.toString() == custom.title }
+            fun fills(vararg items: Snapshot): List<Int>? {
+                val screenshot = automation.takeScreenshot() ?: return null
+                try {
+                    return items.map { item ->
+                        val x = item.bounds.centerX()
+                        val y = item.bounds.top + item.bounds.height() / 8
+                        if (x !in 0 until screenshot.width || y !in 0 until screenshot.height) return null
+                        screenshot.getPixel(x, y)
+                    }
+                } finally {
+                    screenshot.recycle()
+                }
+            }
+            val defaultStyle = SurfaceStyle()
+            val light = LauncherPalette.VESNA.lightScheme
+            val defaultAppsFill = defaultStyle.effectiveAccent(light.secondary.toArgb(), light.surface.toArgb())
+            val defaultAppsInk = defaultStyle.readableText(Color.BLACK, defaultAppsFill)
+            val defaultOtherFill = light.surfaceContainer.toArgb()
+            val darkOtherFill = context.paletteColors(LauncherPalette.VESNA).scheme(true).surfaceContainer.toArgb()
+            val defaultLabel = context.getString(R.string.drawer_tab_apps)
+            assertTrue("Default tabs were not rendered", until {
+                val item = apps() ?: return@until false
+                val workItem = work() ?: return@until false
+                val otherItem = other() ?: return@until false
+                item.label == defaultLabel && item.description == defaultLabel && item.ink == defaultAppsInk &&
+                    fills(item, workItem, otherItem) == listOf(defaultAppsFill, defaultOtherFill, defaultOtherFill)
+            })
+            scenario.onActivity { groups.value = groups.value.copy(appsTabTitle = "Personalized", appsTabColor = Color.BLUE) }
+            assertTrue("Custom Apps appearance was not rendered", until {
+                val item = apps() ?: return@until false
+                val workItem = work() ?: return@until false
+                val otherItem = other() ?: return@until false
+                item.label == "Personalized" && item.description == "Personalized" && item.ink == Color.WHITE &&
+                    fills(item, workItem, otherItem) == listOf(Color.BLUE, defaultOtherFill, defaultOtherFill)
+            })
+            assertNull(findText("Personalized"))
+            scenario.onActivity { groups.value = groups.value.copy(appsTabTitle = "", appsTabColor = Color.RED) }
+            assertTrue("Unnamed Apps appearance was not rendered", until {
+                val item = apps() ?: return@until false
+                val workItem = work() ?: return@until false
+                val otherItem = other() ?: return@until false
+                item.label.isEmpty() && item.description == context.getString(R.string.drawer_tab_unnamed) &&
+                    item.ink == Color.BLACK &&
+                    fills(item, workItem, otherItem) == listOf(Color.RED, defaultOtherFill, defaultOtherFill)
+            })
+            scenario.onActivity {
+                theme.value = ThemeMode.DARK
+                style.value = SurfaceStyle(accent = Color.GREEN)
+            }
+            assertTrue("Theme change did not preserve the Apps color", until {
+                val item = apps() ?: return@until false
+                val workItem = work() ?: return@until false
+                val otherItem = other() ?: return@until false
+                item.label.isEmpty() && item.description == context.getString(R.string.drawer_tab_unnamed) &&
+                    item.ink == Color.BLACK &&
+                    fills(item, workItem, otherItem) == listOf(Color.RED, darkOtherFill, darkOtherFill)
+            })
+            scenario.onActivity {
+                groups.value = groups.value.copy(appsTabTitle = null, appsTabColor = null)
+                style.value = SurfaceStyle()
+                theme.value = ThemeMode.LIGHT
+            }
+            assertTrue("Default Apps appearance was not restored", until {
+                val item = apps() ?: return@until false
+                val workItem = work() ?: return@until false
+                val otherItem = other() ?: return@until false
+                item.label == defaultLabel && item.description == defaultLabel && item.ink == defaultAppsInk &&
+                    fills(item, workItem, otherItem) == listOf(defaultAppsFill, defaultOtherFill, defaultOtherFill)
+            })
+        }
+    }
+
     private fun fixture(): Fixture {
         val users = context.getSystemService(UserManager::class.java)
         val serial = users.getSerialNumberForUser(Process.myUserHandle())
         return Fixture(LauncherApp(AppKey("test.preview", "Preview", serial), "Preview fixture", ColorDrawable(android.graphics.Color.RED)))
     }
 
-    private fun composeDrawer(scenario: ActivityScenario<SettingsActivity>, fixture: Fixture, iconHighlighted: Boolean = false) {
+    private fun composeDrawer(scenario: ActivityScenario<SettingsActivity>, fixture: Fixture, iconHighlighted: Boolean = false, target: Int? = null, apps: List<LauncherApp> = listOf(fixture.app)) {
         scenario.onActivity { activity ->
             activity.setContent {
                 val density = LocalDensity.current
@@ -1553,29 +1869,30 @@ class DrawerSettingsPreviewTest {
                                     if (fixture.visible.value) {
                                         CompositionLocalProvider(LocalSaveableStateRegistry provides fixture.registry.value) {
                                             DrawerAppSettings(
-                                                opensBySwipe = true, onOpensBySwipeChanged = {},
+                                                opening = fixture.opening.value, onOpeningChanged = { fixture.opening.value = it },
                                                 layoutMode = fixture.layout.value, onLayoutModeSelected = { fixture.layout.value = it },
                                                 tabBarPlacement = fixture.placement.value, onTabBarPlacementSelected = { fixture.placement.value = it },
                                                 background = DrawerBackgroundMode.THEME, onBackgroundSelected = {},
-                                                closeOnLaunch = false, onCloseOnLaunchChanged = {},
-                                                rememberPosition = false, onRememberPositionChanged = {},
+                                                closeOnLaunch = fixture.closeOnLaunch.value, onCloseOnLaunchChanged = { fixture.closeOnLaunch.value = it },
+                                                rememberPosition = fixture.rememberPosition.value, onRememberPositionChanged = { fixture.rememberPosition.value = it },
                                                 showKeyboard = false, onShowKeyboardChanged = {},
                                                 searchActions = false, onSearchActionsChanged = {},
                                                 iconPercent = fixture.drawerScale.value, onIconPercentChanged = { fixture.drawerScale.value = it },
                                                 followHome = fixture.followHome.value, onFollowHomeChanged = { fixture.followHome.value = it },
                                                 notificationDots = false, onNotificationDotsChanged = {},
                                                 notificationAccessGranted = false, onNotificationAccessClicked = {},
-                                                apps = listOf(fixture.app), hiddenApps = fixture.hidden.value, onHiddenChanged = { key, hidden -> fixture.hidden.value = if (hidden) fixture.hidden.value + key else fixture.hidden.value - key },
-                                                hideHighlighted = false, layoutHighlighted = false, tabBarPlacementHighlighted = false,
-                                                backgroundHighlighted = false, closeOnLaunchHighlighted = false,
-                                                rememberPositionHighlighted = false, showKeyboardHighlighted = false,
-                                                searchActionsHighlighted = false, followHomeHighlighted = false,
-                                                notificationDotsHighlighted = false, notificationAccessHighlighted = false,
-                                                iconSizeHighlighted = iconHighlighted, smartFoldersHighlighted = false,
+                                                apps = apps, hiddenApps = fixture.hidden.value, onHiddenChanged = { key, hidden -> fixture.hidden.value = if (hidden) fixture.hidden.value + key else fixture.hidden.value - key },
+                                                hideHighlighted = target == R.string.settings_hide_drawer_apps, layoutHighlighted = false, tabBarPlacementHighlighted = false,
+                                                backgroundHighlighted = target == R.string.settings_drawer_background, closeOnLaunchHighlighted = target == R.string.settings_drawer_close_on_launch,
+                                                rememberPositionHighlighted = target == R.string.settings_drawer_remember_position, showKeyboardHighlighted = target == R.string.settings_drawer_show_keyboard,
+                                                searchActionsHighlighted = target == R.string.settings_search_actions, followHomeHighlighted = false,
+                                                notificationDotsHighlighted = target == R.string.settings_notification_dots, notificationAccessHighlighted = target == R.string.settings_notification_access,
+                                                iconSizeHighlighted = iconHighlighted, smartFoldersHighlighted = target == R.string.settings_smart_folders,
                                                 homeIconPercent = fixture.homeScale.value,
                                                 style = fixture.style.value, palette = LauncherPalette.VESNA, themeMode = ThemeMode.LIGHT,
                                                 onOpenColors = { fixture.colorsOpened.value++ },
                                                 onOpenGroups = {},
+                                                searchTarget = target,
                                             )
                                         }
                                     }
@@ -1639,7 +1956,7 @@ class DrawerSettingsPreviewTest {
             }
             return result
         }
-        return automation.rootInActiveWindow?.let(::count) ?: 0
+        return automation.settingsRoot(context.packageName)?.let(::count) ?: 0
     }
 
     private fun visibleTree(): String {
@@ -1656,7 +1973,7 @@ class DrawerSettingsPreviewTest {
                 .append(" bounds=").append(bounds(node)).append('\n')
             for (index in 0 until node.childCount) node.getChild(index)?.let { visit(it, depth + 1) }
         }
-        automation.rootInActiveWindow?.let { visit(it, 0) }
+        automation.settingsRoot(context.packageName)?.let { visit(it, 0) }
         return result.toString()
     }
 
@@ -1762,14 +2079,20 @@ class DrawerSettingsPreviewTest {
             send(MotionEvent.ACTION_UP, y)
         }
         automation.waitForIdle(50, 1_500)
-        val activeWindowId = automation.rootInActiveWindow?.windowId
+        var activeWindowId = automation.settingsRoot(context.packageName)?.windowId
+        if (activeWindowId == null) {
+            until {
+                activeWindowId = automation.settingsRoot(context.packageName)?.windowId
+                activeWindowId != null
+            }
+        }
         check(activeWindowId == windowId) {
             "Active window changed while scrolling viewport=$area; expected=$windowId, active=$activeWindowId\n${visibleTree()}"
         }
     }
 
     private fun findText(text: String): AccessibilityNodeInfo? = find { node ->
-        node.text?.toString()?.lineSequence()?.any { it == text } == true || node.contentDescription?.toString() == text
+        node.text?.lineSequence()?.any { it == text } == true || node.contentDescription?.lineSequence()?.any { it == text } == true
     }
 
     private fun find(predicate: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
@@ -1780,7 +2103,7 @@ class DrawerSettingsPreviewTest {
             for (index in 0 until node.childCount) node.getChild(index)?.let { visit(it)?.let { found -> return found } }
             return null
         }
-        return automation.rootInActiveWindow?.let(::visit)
+        return automation.settingsRoot(context.packageName)?.let(::visit)
     }
 
     private fun bounds(node: AccessibilityNodeInfo): Rect = Rect().also(node::getBoundsInScreen)

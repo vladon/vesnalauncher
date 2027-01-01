@@ -66,7 +66,7 @@ class WidgetDragGestureTest {
     }
 
     @Test
-    fun draggingMovesToTheReleaseCellWithoutOpeningOptions() {
+    fun draggingMovesTheAnchorByTheFingerDisplacementWithoutOpeningOptions() {
         for (placeholder in listOf(false, true)) {
             val fixture = fixture(placeholder)
             val workspace = fixture.workspace
@@ -76,21 +76,22 @@ class WidgetDragGestureTest {
             val targetY = cell.bottom + cell.height * 0.25f
             assertEquals(4, workspace.cellAtLocal(x, y))
             assertEquals(8, workspace.cellAtLocal(x, targetY))
+            // The finger moves from row 1 to row 2, so the widget anchor moves from row 0 to row 1.
 
             hold(workspace, x, y, moveTo = x to targetY)
-            assertEquals(listOf(fixture.widget to 8), fixture.moves)
+            assertEquals(listOf(fixture.widget to 4), fixture.moves)
             assertTrue(fixture.options.isEmpty())
 
             val anchorY = cell.top + cell.height * 0.25f
             val slop = ViewConfiguration.get(workspace.context).scaledTouchSlop
             hold(workspace, x, anchorY, moveTo = x + slop + 1 to anchorY, endX = x, endY = anchorY)
             hold(workspace, x, anchorY, moveTo = -1f to anchorY)
-            assertEquals(listOf(fixture.widget to 8), fixture.moves)
+            assertEquals(listOf(fixture.widget to 4), fixture.moves)
             assertTrue(fixture.options.isEmpty())
 
             // A final UP may be the first event beyond the slop.
             hold(workspace, x, y, endX = x, endY = targetY)
-            assertEquals(listOf(fixture.widget to 8, fixture.widget to 8), fixture.moves)
+            assertEquals(listOf(fixture.widget to 4, fixture.widget to 4), fixture.moves)
             assertTrue(fixture.options.isEmpty())
         }
     }

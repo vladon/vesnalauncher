@@ -3,6 +3,7 @@ package dev.vladon.vesna.launcher.settings
 import android.app.WallpaperManager
 import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.res.Configuration
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
@@ -11,7 +12,10 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import android.os.UserManager
+import android.view.LayoutInflater
+import android.view.View
 import android.widget.ImageView
+import android.widget.LinearLayout
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,6 +25,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -30,8 +36,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -42,6 +51,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -49,6 +59,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -57,6 +68,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -73,10 +85,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
@@ -123,16 +139,42 @@ import dev.vladon.vesna.launcher.apps.LauncherApp
 import dev.vladon.vesna.launcher.ui.IconPopupPalette
 import dev.vladon.vesna.launcher.ui.popupArtworkAvailable
 import dev.vladon.vesna.launcher.ui.snapshotPopupArtwork
+import dev.vladon.vesna.launcher.ui.configureLandscapeHomeSearchBar
+import dev.vladon.vesna.launcher.ui.applyHomeSearchSurfaceInset
 import dev.vladon.vesna.launcher.ui.shapedIconDrawable
 import dev.vladon.vesna.launcher.ui.vesnaFocusRing
 import dev.vladon.vesna.launcher.ui.vesnaSliderSemantics
+import dev.vladon.vesna.launcher.ui.applyHomeSearchBarStyle
+import dev.vladon.vesna.launcher.ui.bindHomeBarActions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.roundToInt
 
-internal fun settingsBaseColors(dark: Boolean, palette: LauncherPalette, resolved: ResolvedPalette? = null): ColorScheme =
-    resolved?.scheme(dark) ?: if (dark) palette.darkScheme else palette.lightScheme
+internal fun settingsBaseColors(
+    dark: Boolean,
+    palette: LauncherPalette,
+    resolved: ResolvedPalette? = null,
+    context: Context? = null,
+    sdkInt: Int = Build.VERSION.SDK_INT,
+): ColorScheme {
+    val base = resolved?.scheme(dark) ?: if (dark) palette.darkScheme else palette.lightScheme
+    if (palette != LauncherPalette.SYSTEM || context == null || sdkInt < Build.VERSION_CODES.S) return base
+    fun frameworkColor(id: Int) = context.resources.getColor(id, context.theme)
+    val page = frameworkColor(if (dark) android.R.color.system_accent2_900 else android.R.color.system_neutral1_10)
+    val ink = readableStyleColor(frameworkColor(if (dark) android.R.color.system_neutral1_10 else android.R.color.system_accent1_800), page)
+    val accent = readableStyleColor(frameworkColor(if (dark) android.R.color.system_accent1_200 else android.R.color.system_accent1_600), page)
+    val detail = readableStyleColor(
+        readableStyleColor(ColorUtils.blendARGB(ink, page, 0.25f), base.surfaceContainerHigh.toArgb()),
+        page,
+    )
+    return base.copy(
+        surface = Color(page), background = Color(page),
+        onSurface = Color(ink), onBackground = Color(ink), onSurfaceVariant = Color(detail),
+        primary = Color(accent), surfaceTint = Color(accent),
+        onPrimary = Color(readableStyleColor(base.onPrimary.toArgb(), accent)),
+    )
+}
 
 internal fun ColorScheme.withSettingsStyle(style: SurfaceStyle): ColorScheme {
     val minimum = style.minimumTextContrast.coerceIn(MIN_STYLE_TEXT_CONTRAST, MAX_STYLE_TEXT_CONTRAST)
@@ -396,6 +438,9 @@ internal fun SurfaceStyleEditor(
     hiddenApps: Set<AppKey> = emptySet(),
     onPopupIconPaletteChange: (Int) -> Unit = {},
     modifier: Modifier = Modifier,
+    openHomeAppearance: Boolean = false,
+    openDrawerAppearance: Boolean = false,
+    onOpenSearchSettings: (() -> Unit)? = null,
 ) {
     val iconPalette = if (surface == StyleSurface.POPUP && (role == StyleColorRole.SURFACE || style.popupIconPaletteIndex != null)) rememberPopupIconPalette(apps, hiddenApps) else null
     val iconColor = style.popupIconPaletteIndex?.let { iconPalette?.getOrNull(it) }
@@ -406,7 +451,13 @@ internal fun SurfaceStyleEditor(
         surface.isSearchBar -> style.withSearchBarFallback(surface, legacyStyle)
         else -> style
     }
-    val preview = stylePreviewColors(surface, previewStyle, palette, themeMode, drawerBackground, homeSearchStyle = homeSearchStyle)
+    val drawer = if (surface == StyleSurface.DRAWER_SEARCH) rememberDrawerSearchEditor() else null
+    val home = if (surface == StyleSurface.HOME_SEARCH) rememberHomeSearchEditor() else null
+    val preview = stylePreviewColors(
+        surface, previewStyle, palette, themeMode, drawerBackground, homeSearchStyle = homeSearchStyle,
+        drawerAppearance = drawer?.appearance, drawerSurface = legacyStyle?.surface,
+        homeAppearance = home?.appearance,
+    )
     val previewLabel = stringResource(R.string.settings_style_preview, stringResource(title))
     if (surface == StyleSurface.FEED_SEARCH) {
         FeedSearchStyleEditor(
@@ -421,77 +472,574 @@ internal fun SurfaceStyleEditor(
         )
         return
     }
-    var expanded by rememberSaveable { mutableStateOf(true) }
+    var expanded by rememberSaveable { mutableStateOf(!(home != null && openHomeAppearance) && !(drawer != null && openDrawerAppearance)) }
+    val showTabs = home == null || expanded
     val selected = when (role) {
         StyleColorRole.SURFACE -> style.surface.takeIf { surface != StyleSurface.POPUP || style.popupIconPaletteIndex == null }
         StyleColorRole.TEXT -> style.text
         StyleColorRole.ACCENT -> style.accent
     }
+    @Composable
+    fun Picker() {
+        key(role) {
+            StyleColorPicker(
+                role, selected, if (role == StyleColorRole.ACCENT) preview.accentBackground else preview.textBackground, palette,
+                style.minimumTextContrast, onMinimumTextToneDifferenceChange,
+                selectionKey = "surface_${surface.name}",
+                minimumTextToneDifference = style.minimumTextToneDifference,
+                onMinimumTextContrastChange = onMinimumTextContrastChange,
+                onMinimumTextContrastReset = onMinimumTextContrastReset,
+                unbackedWallpaper = preview.unbackedWallpaper,
+                iconPaletteEnabled = surface == StyleSurface.POPUP && role == StyleColorRole.SURFACE,
+                iconPalette = iconPalette,
+                iconPaletteIndex = style.popupIconPaletteIndex.takeIf { surface == StyleSurface.POPUP && role == StyleColorRole.SURFACE },
+                onIconPaletteSelect = onPopupIconPaletteChange,
+                minimumAccentContrast = style.minimumAccentContrast,
+                onMinimumAccentContrastChange = onMinimumAccentContrastChange,
+                dark = if (surface == StyleSurface.FEED) preview.accentBackground.luminance() < 0.5f else AppearancePreferences(LocalContext.current).resolveTheme(themeMode).isDark(isSystemInDarkTheme()),
+            ) { onColorChange(role, it) }
+        }
+    }
+    if (drawer != null) {
+        val scroll = rememberLazyListState(initialFirstVisibleItemIndex = if (openDrawerAppearance) 0 else 1)
+        val accent = if (style.text != null) preview.text else preview.accent.readableOn(preview.surface)
+        BoxWithConstraints(modifier.fillMaxSize().background(colors.surface)) {
+            val pinned = maxHeight >= 136.dp
+            CompositionLocalProvider(LocalContentColor provides colors.onSurface) {
+                Column(Modifier.fillMaxSize()) {
+                    if (pinned) DrawerSearchPreview(preview, previewLabel, drawer.appearance, drawer.options, accent)
+                    LazyColumn(Modifier.fillMaxWidth().weight(1f), state = scroll) {
+                        item {
+                            if (!pinned) DrawerSearchPreview(preview, previewLabel, drawer.appearance, drawer.options, accent)
+                            Box(Modifier.padding(start = 16.dp, end = 8.dp)) {
+                                DrawerSearchPlacementRow(drawer.placement, drawer.preferences)
+                            }
+                        }
+                        item {
+                            DrawerSearchColorsRow(preview, expanded) { expanded = !expanded }
+                            if (expanded) {
+                                Column(Modifier.fillMaxWidth().background(colors.surfaceContainerHigh)) {
+                                    StyleEditorTabs(surface, role, onRoleChange)
+                                    Picker()
+                                }
+                            }
+                        }
+                        item { DrawerSearchAppearanceControls(drawer) }
+                        item {
+                            Box(Modifier.padding(horizontal = 8.dp)) {
+                                SearchBarActions(drawer.options.actions, DrawerBarAction.entries) {
+                                    drawer.preferences.barOptions = drawer.options.copy(actions = it)
+                                }
+                            }
+                        }
+                        if (onOpenSearchSettings != null) {
+                            item { DrawerSearchSettingsRow(onOpenSearchSettings) }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
     val shape = RoundedCornerShape(16.dp)
-    val pickerScroll = key(role) { rememberScrollState() }
+    val pickerScroll = key(role, showTabs) { rememberScrollState() }
     BoxWithConstraints(modifier) {
         var headerHeight by remember { mutableIntStateOf(0) }
-        var tabsHeight by remember { mutableIntStateOf(0) }
+        var measuredTabsHeight by remember { mutableIntStateOf(0) }
         var previewHeight by remember { mutableIntStateOf(0) }
+        val tabsHeight = if (showTabs) measuredTabsHeight else 0
+        val measured = headerHeight > 0 && (!showTabs || tabsHeight > 0)
         val viewportMinimum = with(LocalDensity.current) { 48.dp.toPx() }
         val availableHeight = with(LocalDensity.current) { maxHeight.toPx() }
-        val previewOutside = !compactPreview && headerHeight > 0 && tabsHeight > 0 && previewHeight > 0 &&
+        val previewOutside = !compactPreview && measured && previewHeight > 0 &&
             availableHeight - headerHeight - tabsHeight - previewHeight - with(LocalDensity.current) { 8.dp.toPx() } >= viewportMinimum
         val cardHeight = availableHeight - if (previewOutside) previewHeight + with(LocalDensity.current) { 8.dp.toPx() } else 0f
-        val pinned = headerHeight > 0 && tabsHeight > 0 &&
-            cardHeight - headerHeight - tabsHeight >= viewportMinimum
+        val pinned = measured && cardHeight - headerHeight - tabsHeight >= viewportMinimum
+        @Composable
+        fun Preview() {
+            val size = Modifier.onSizeChanged { previewHeight = it.height }
+            if (home != null) {
+                HomeSearchPreview(preview, previewLabel, previewStyle, home.appearance, home.options, home.actions, size)
+            } else {
+                StylePreview(surface, preview, previewLabel, apps, style, palette, size, popupIconColor = iconColor)
+            }
+        }
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (previewOutside) StylePreview(surface, preview, previewLabel, apps, Modifier.onSizeChanged { previewHeight = it.height }, popupIconColor = iconColor)
+            if (previewOutside) Preview()
             Column(
                 Modifier.weight(1f).fillMaxWidth().clip(shape).background(colors.surfaceContainerHigh)
                     .then(if (pinned) Modifier else Modifier.verticalScroll(pickerScroll)),
             ) {
-                val expansion = stringResource(if (expanded) R.string.settings_group_expanded else R.string.settings_group_collapsed)
-                ListItem(
-                    headlineContent = {
-                        Text(stringResource(if (compactPreview) R.string.settings_style_color_picker else R.string.settings_style_colors),
-                            Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
-                    },
-                    trailingContent = {
-                        Icon(painterResource(R.drawable.ic_settings_forward), null,
-                            Modifier.size(20.dp).rotate(if (expanded) -90f else 90f))
-                    },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    modifier = Modifier.wrapContentHeight(unbounded = true).onSizeChanged { headerHeight = it.height }
-                        .vesnaFocusRing().clickable(role = Role.Button) { expanded = !expanded }
-                        .semantics { stateDescription = expansion },
-                )
-                if (!pinned) StyleEditorTabs(surface, role, {
+                if (home != null) {
+                    HomeSearchTabs(expanded, Modifier.wrapContentHeight(unbounded = true).onSizeChanged { headerHeight = it.height }) { expanded = it }
+                } else {
+                    val expansion = stringResource(if (expanded) R.string.settings_group_expanded else R.string.settings_group_collapsed)
+                    ListItem(
+                        headlineContent = {
+                            Text(stringResource(if (compactPreview) R.string.settings_style_color_picker else R.string.settings_style_colors),
+                                Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+                        },
+                        trailingContent = {
+                            Icon(painterResource(R.drawable.ic_settings_forward), null,
+                                Modifier.size(20.dp).rotate(if (expanded) -90f else 90f))
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        modifier = Modifier.wrapContentHeight(unbounded = true).onSizeChanged { headerHeight = it.height }
+                            .vesnaFocusRing().clickable(role = Role.Button) { expanded = !expanded }
+                            .semantics { stateDescription = expansion },
+                    )
+                }
+                if (showTabs && !pinned) StyleEditorTabs(surface, role, {
                     onRoleChange(it)
                     expanded = true
-                }, Modifier.wrapContentHeight(unbounded = true).onSizeChanged { tabsHeight = it.height })
+                }, Modifier.wrapContentHeight(unbounded = true).onSizeChanged { measuredTabsHeight = it.height })
                 Column(if (pinned) Modifier.weight(1f).verticalScroll(pickerScroll) else Modifier) {
-                    if (!compactPreview && !previewOutside) StylePreview(surface, preview, previewLabel, apps, Modifier.onSizeChanged { previewHeight = it.height }, popupIconColor = iconColor)
+                    if (!compactPreview && !previewOutside) Preview()
                     if (expanded) {
-                        key(role) {
-                            StyleColorPicker(
-                                role, selected, if (role == StyleColorRole.ACCENT) preview.accentBackground else preview.textBackground, palette,
-                                style.minimumTextContrast, onMinimumTextToneDifferenceChange,
-                                selectionKey = "surface_${surface.name}",
-                                minimumTextToneDifference = style.minimumTextToneDifference,
-                                onMinimumTextContrastChange = onMinimumTextContrastChange,
-                                onMinimumTextContrastReset = onMinimumTextContrastReset,
-                                unbackedWallpaper = preview.unbackedWallpaper,
-                                iconPaletteEnabled = surface == StyleSurface.POPUP && role == StyleColorRole.SURFACE,
-                                iconPalette = iconPalette,
-                                iconPaletteIndex = style.popupIconPaletteIndex.takeIf { surface == StyleSurface.POPUP && role == StyleColorRole.SURFACE },
-                                onIconPaletteSelect = onPopupIconPaletteChange,
-                                minimumAccentContrast = style.minimumAccentContrast,
-                                onMinimumAccentContrastChange = onMinimumAccentContrastChange,
-                                dark = if (surface == StyleSurface.FEED) preview.accentBackground.luminance() < 0.5f else AppearancePreferences(LocalContext.current).resolveTheme(themeMode).isDark(isSystemInDarkTheme()),
-                            ) { onColorChange(role, it) }
+                        Picker()
+                    } else if (home != null) {
+                        HomeSearchControls(home)
+                    }
+                }
+                if (showTabs && pinned) StyleEditorTabs(surface, role, {
+                    onRoleChange(it)
+                    expanded = true
+                }, Modifier.wrapContentHeight(unbounded = true).onSizeChanged { measuredTabsHeight = it.height })
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeSearchPreview(
+    colors: PreviewColors,
+    label: String,
+    style: SurfaceStyle,
+    appearance: HomeSearchAppearance,
+    options: HomeSearchOptions,
+    actions: List<HomeBarAction>,
+    modifier: Modifier,
+) {
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val previewContext = LocalContext.current
+    Box(
+        modifier.fillMaxWidth().background(colors.backdrop, RoundedCornerShape(16.dp))
+            .clearAndSetSemantics { contentDescription = label }.padding(12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        key(previewContext, landscape) {
+            AndroidView(
+                modifier = if (landscape) Modifier.width(48.dp).height(120.dp) else Modifier.fillMaxWidth().height(48.dp),
+                factory = { context ->
+                    (LayoutInflater.from(context).cloneInContext(context).inflate(R.layout.view_home_search_bar, null, false) as LinearLayout).apply {
+                        tag = "home-search-style-preview"
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                        findViewById<View>(R.id.home_search_action).apply { isClickable = false; isFocusable = false }
+                        findViewById<View>(R.id.home_assistant).apply { setOnClickListener(null); isClickable = false; isFocusable = false }
+                        if (landscape) {
+                            orientation = LinearLayout.VERTICAL
+                            configureLandscapeHomeSearchBar(this)
+                            applyHomeSearchSurfaceInset(this, true)
+                        }
+                    }
+                },
+                update = { bar ->
+                    bar.layoutDirection = if (rtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+                    bindHomeBarActions(bar, actions, onExternalLaunch = null, onOpenDrawer = null)
+                    applyHomeSearchBarStyle(bar, style, appearance, colors.surface.toArgb(), options)
+                },
+            )
+        }
+    }
+}
+
+private class HomeSearchEditor(context: Context) : SharedPreferences.OnSharedPreferenceChangeListener {
+    val preferences = SurfaceStylePreferences(context)
+    val workspace = WorkspacePreferences(context)
+    val values = context.getSharedPreferences("vesna_launcher", Context.MODE_PRIVATE)
+    var appearance by mutableStateOf(preferences.homeSearchAppearance)
+        private set
+    var options by mutableStateOf(preferences.homeSearchOptions)
+        private set
+    var actions by mutableStateOf(workspace.homeSearchBarActions)
+        private set
+    var googleInterface by mutableStateOf(workspace.homeSearchGoogleInterface)
+        private set
+
+    override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences, key: String?) {
+        if (key == null || key == SurfaceStylePreferences.HOME_SEARCH_APPEARANCE) {
+            appearance = preferences.homeSearchAppearance
+        }
+        if (key == null || key == SurfaceStylePreferences.HOME_SEARCH_OPTIONS) options = preferences.homeSearchOptions
+        if (key == null || key == WorkspacePreferences.HOME_SEARCH_BAR_ACTIONS ||
+            key == WorkspacePreferences.SEARCH_BAR_ASSISTANT_ENABLED
+        ) actions = workspace.homeSearchBarActions
+        if (key == null || key == WorkspacePreferences.HOME_SEARCH_GOOGLE_INTERFACE) {
+            googleInterface = workspace.homeSearchGoogleInterface
+        }
+    }
+}
+
+@Composable
+private fun rememberHomeSearchEditor(): HomeSearchEditor {
+    val context = LocalContext.current
+    val editor = remember(context) { HomeSearchEditor(context) }
+    DisposableEffect(editor) {
+        editor.values.registerOnSharedPreferenceChangeListener(editor)
+        editor.onSharedPreferenceChanged(editor.values, null)
+        onDispose { editor.values.unregisterOnSharedPreferenceChangeListener(editor) }
+    }
+    return editor
+}
+
+@Composable
+private fun HomeSearchControls(editor: HomeSearchEditor) {
+    val appearance = editor.appearance
+    SearchBarSlider(
+        appearance.transparency, 100, R.string.settings_drawer_search_transparency, R.string.feed_search_radius_value,
+        R.string.settings_drawer_search_transparency_decrease, R.string.settings_drawer_search_transparency_increase,
+    ) { editor.preferences.homeSearchAppearance = editor.appearance.copy(transparency = it) }
+    SearchStyleSwitch(R.string.settings_drawer_search_wireframe, appearance.wireframe) {
+        editor.preferences.homeSearchAppearance = editor.appearance.copy(wireframe = it)
+    }
+    SearchStyleSwitch(R.string.settings_label_shadow, appearance.shadow) {
+        editor.preferences.homeSearchAppearance = editor.appearance.copy(shadow = it)
+    }
+    SearchBarSlider(
+        appearance.radiusDp, 22, R.string.settings_popup_corner_radius, R.string.settings_popup_radius_value,
+        R.string.feed_search_radius_decrease, R.string.feed_search_radius_increase,
+    ) { editor.preferences.homeSearchAppearance = editor.appearance.copy(radiusDp = it) }
+    val colors = MaterialTheme.colorScheme
+    val ink = colors.onSurface.readableOn(colors.surfaceContainerHigh)
+    val inset = Modifier.padding(horizontal = 16.dp)
+    ColorGroupTitle(R.string.drawer_bar_logo, ink, inset)
+    BoxWithConstraints(inset.fillMaxWidth().selectableGroup()) {
+        val columns = (maxWidth / 48.dp).toInt().coerceIn(1, HomeSearchIcon.entries.size)
+        Column {
+            for (row in HomeSearchIcon.entries.chunked(columns)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    for (icon in row) {
+                        val selected = editor.options.icon == icon
+                        val shape = RoundedCornerShape(12.dp)
+                        val label = stringResource(icon.title)
+                        val tint = if (selected) colors.onSecondaryContainer else ink
+                        Box(
+                            Modifier.size(48.dp)
+                                .then(if (selected) Modifier.background(colors.secondaryContainer, shape)
+                                    .border(2.dp, colors.onSecondaryContainer, shape) else Modifier)
+                                .vesnaFocusRing(radius = 12.dp)
+                                .selectable(selected, role = Role.RadioButton) {
+                                    editor.preferences.homeSearchOptions = editor.options.copy(icon = icon)
+                                }
+                                .semantics { contentDescription = label },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AndroidView(
+                                modifier = Modifier.size(width = if (icon == HomeSearchIcon.DEFAULT) 32.dp else 24.dp, height = 24.dp),
+                                factory = { context ->
+                                    ImageView(context).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
+                                },
+                                update = { view ->
+                                    view.setImageResource(icon.drawable)
+                                    view.setColorFilter(tint.toArgb())
+                                },
+                            )
                         }
                     }
                 }
-                if (pinned) StyleEditorTabs(surface, role, {
-                    onRoleChange(it)
-                    expanded = true
-                }, Modifier.wrapContentHeight(unbounded = true).onSizeChanged { tabsHeight = it.height })
+            }
+        }
+    }
+    SearchStyleSwitch(R.string.drawer_bar_monochrome, editor.options.monochrome) {
+        editor.preferences.homeSearchOptions = editor.options.copy(monochrome = it)
+    }
+    SearchStyleSwitch(R.string.home_search_google_interface, editor.googleInterface) {
+        editor.workspace.homeSearchGoogleInterface = it
+    }
+    Text(
+        stringResource(R.string.home_search_google_interface_detail),
+        Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+        style = MaterialTheme.typography.bodyMedium,
+        color = colors.onSurfaceVariant.readableOn(colors.surfaceContainerHigh),
+    )
+    ColorGroupTitle(R.string.drawer_bar_actions, ink, inset)
+    SearchBarActions(editor.actions, HomeBarAction.entries) { editor.workspace.homeSearchBarActions = it }
+}
+
+private class DrawerSearchEditor(context: Context) : SharedPreferences.OnSharedPreferenceChangeListener {
+    val preferences = DrawerPreferences(context)
+    var placement by mutableStateOf(preferences.searchBarPlacement)
+        private set
+    var appearance by mutableStateOf(preferences.searchAppearance)
+        private set
+    var options by mutableStateOf(preferences.barOptions)
+        private set
+
+    override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences, key: String?) {
+        if (key == null || key == DrawerPreferences.SEARCH_BAR_PLACEMENT) placement = preferences.searchBarPlacement
+        if (key == null || key == DrawerPreferences.SEARCH_APPEARANCE) appearance = preferences.searchAppearance
+        if (key == null || key == DrawerPreferences.BAR_OPTIONS) options = preferences.barOptions
+    }
+}
+
+@Composable
+private fun rememberDrawerSearchEditor(): DrawerSearchEditor {
+    val context = LocalContext.current
+    val editor = remember(context) { DrawerSearchEditor(context) }
+    DisposableEffect(editor) {
+        editor.preferences.registerListener(editor)
+        onDispose { editor.preferences.unregisterListener(editor) }
+    }
+    return editor
+}
+
+@Composable
+private fun HomeSearchTabs(colorsSelected: Boolean, modifier: Modifier, onSelect: (Boolean) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(modifier.fillMaxWidth().selectableGroup().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        @Composable
+        fun Tab(label: Int, isColors: Boolean) {
+            val active = isColors == colorsSelected
+            Box(
+                Modifier.weight(1f).heightIn(min = 48.dp)
+                    .background(if (active) colors.secondaryContainer else Color.Transparent, RoundedCornerShape(12.dp))
+                    .vesnaFocusRing(radius = 12.dp)
+                    .selectable(active, role = Role.Tab, onClick = { onSelect(isColors) })
+                    .padding(4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(stringResource(label), style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center,
+                    color = if (active) colors.onSecondaryContainer else colors.onSurface)
+            }
+        }
+        Tab(R.string.feed_search_style_appearance, false)
+        Tab(R.string.settings_style_colors, true)
+    }
+}
+
+@Composable
+private fun DrawerSearchColorsRow(preview: PreviewColors, expanded: Boolean, onToggle: () -> Unit) {
+    val state = stringResource(if (expanded) R.string.settings_group_expanded else R.string.settings_group_collapsed)
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 76.dp).vesnaFocusRing(radius = 12.dp)
+            .clickable(role = Role.Button, onClick = onToggle)
+            .semantics { stateDescription = state }
+            .padding(start = 24.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(stringResource(R.string.settings_style_colors), Modifier.weight(1f), style = homePreferenceStyle())
+        Icon(painterResource(R.drawable.ic_settings_forward), null,
+            Modifier.size(20.dp).rotate(if (expanded != rtl) -90f else 90f))
+        StyleSample(preview, showAccent = true)
+    }
+}
+
+@Composable
+private fun DrawerSearchSettingsRow(onClick: () -> Unit) {
+    ListItem(
+        headlineContent = { Text(stringResource(R.string.drawer_bar_search_settings), style = homePreferenceStyle()) },
+        trailingContent = { Icon(painterResource(R.drawable.ic_settings_forward), null) },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        modifier = Modifier.padding(8.dp).heightIn(min = 68.dp)
+            .vesnaFocusRing(radius = 12.dp).clickable(role = Role.Button, onClick = onClick),
+    )
+}
+
+@Composable
+private fun DrawerSearchCheckbox(label: String, checked: Boolean, modifier: Modifier, onChange: (Boolean) -> Unit) {
+    Row(
+        modifier.heightIn(min = 56.dp).vesnaFocusRing(radius = 12.dp)
+            .toggleable(checked, role = Role.Checkbox, onValueChange = onChange)
+            .padding(start = 24.dp, end = 20.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(label, Modifier.weight(1f), style = homePreferenceStyle())
+        Checkbox(checked, onCheckedChange = null)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DrawerSearchAppearanceControls(editor: DrawerSearchEditor) {
+    val preferences = editor.preferences
+    val appearance = editor.appearance
+    val options = editor.options
+    val colors = MaterialTheme.colorScheme
+    val wireframe = stringResource(R.string.settings_drawer_search_wireframe)
+    val shadow = stringResource(R.string.settings_label_shadow)
+    val mono = stringResource(R.string.drawer_bar_monochrome)
+    val style = homePreferenceStyle()
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val density = LocalDensity.current
+        fun checkboxWidth(label: String) = with(density) { measurer.measure(label, style).size.width.toDp() } + 76.dp
+        val half = with(density) { (constraints.maxWidth / 2).toDp() }
+        val pairWidth = if (maxOf(checkboxWidth(wireframe), checkboxWidth(shadow)) <= half) half else maxWidth
+        val besideLogos = maxWidth - 16.dp - 48.dp * DrawerBarLogo.entries.size
+        val monoWidth = if (checkboxWidth(mono) <= besideLogos) besideLogos else maxWidth
+        Column {
+            SearchBarSlider(
+                appearance.transparency, 100, R.string.settings_drawer_search_transparency, R.string.feed_search_radius_value,
+                R.string.settings_drawer_search_transparency_decrease, R.string.settings_drawer_search_transparency_increase,
+                drawer = true,
+            ) { preferences.searchAppearance = editor.appearance.copy(transparency = it) }
+            FlowRow(Modifier.fillMaxWidth()) {
+                DrawerSearchCheckbox(wireframe, appearance.wireframe, Modifier.width(pairWidth)) {
+                    preferences.searchAppearance = editor.appearance.copy(wireframe = it)
+                }
+                DrawerSearchCheckbox(shadow, appearance.shadow, Modifier.width(pairWidth)) {
+                    preferences.searchAppearance = editor.appearance.copy(shadow = it)
+                }
+            }
+            SearchBarSlider(
+                appearance.radiusDp, 22, R.string.settings_popup_corner_radius, R.string.settings_popup_radius_value,
+                R.string.feed_search_radius_decrease, R.string.feed_search_radius_increase, drawer = true,
+            ) { preferences.searchAppearance = editor.appearance.copy(radiusDp = it) }
+            Text(stringResource(R.string.drawer_bar_logo), Modifier.padding(horizontal = 24.dp).semantics { heading() },
+                style = MaterialTheme.typography.titleSmall, color = colors.primary)
+            FlowRow(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                FlowRow(Modifier.padding(start = 16.dp).selectableGroup()) {
+                    for (logo in DrawerBarLogo.entries) {
+                        val selected = options.logo == logo
+                        val label = stringResource(logo.title)
+                        Box(
+                            Modifier.size(48.dp).vesnaFocusRing(radius = 12.dp)
+                                .selectable(selected, role = Role.RadioButton) {
+                                    preferences.barOptions = editor.options.copy(logo = logo)
+                                }
+                                .semantics { contentDescription = label },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            DrawerSearchLogo(logo, colors.onSurface, if (selected) colors.primary else colors.onSurfaceVariant)
+                            if (selected) Spacer(Modifier.align(Alignment.BottomCenter).width(32.dp).height(4.dp)
+                                .background(colors.primary, CircleShape))
+                        }
+                    }
+                }
+                DrawerSearchCheckbox(mono, options.monochrome, Modifier.width(monoWidth)) {
+                    preferences.barOptions = editor.options.copy(monochrome = it)
+                }
+            }
+            Text(stringResource(R.string.drawer_bar_actions),
+                Modifier.padding(start = 24.dp, end = 24.dp, top = 20.dp, bottom = 4.dp).semantics { heading() },
+                style = MaterialTheme.typography.titleSmall, color = colors.primary)
+        }
+    }
+}
+
+@Composable
+private fun <T : SearchBarAction> SearchBarActions(enabled: List<T>, available: List<T>, onChange: (List<T>) -> Unit) {
+    val ordered = remember(enabled, available) { enabled + (available - enabled.toSet()) }
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    @Composable
+    fun Moves(index: Int, modifier: Modifier = Modifier) {
+        val title = stringResource(enabled[index].title)
+        @Composable
+        fun Move(up: Boolean) {
+            val target = index + if (up) -1 else 1
+            IconButton(
+                onClick = {
+                    val moved = enabled.toMutableList()
+                    java.util.Collections.swap(moved, index, target)
+                    onChange(moved)
+                },
+                enabled = target in enabled.indices,
+                modifier = Modifier.size(48.dp).vesnaFocusRing(),
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_settings_forward),
+                    stringResource(if (up) R.string.drawer_bar_move_up else R.string.drawer_bar_move_down, title),
+                    Modifier.size(24.dp).rotate(if (up != rtl) -90f else 90f),
+                )
+            }
+        }
+        Row(modifier.padding(end = 8.dp)) {
+            Move(true)
+            Move(false)
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val stacked = maxWidth < 200.dp + 144.dp * LocalDensity.current.fontScale
+        Column {
+            ordered.forEachIndexed { index, action ->
+                key(action) {
+                    val checked = index < enabled.size
+                    val movable = checked && enabled.size > 1
+                    val detail = when (action.title) {
+                        R.string.drawer_bar_weather -> R.string.drawer_bar_weather_detail
+                        R.string.drawer_bar_date -> R.string.drawer_bar_date_detail
+                        else -> null
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) {
+                            val toggle: (Boolean) -> Unit = { onChange(if (it) enabled + action else enabled - action) }
+                            if (action is DrawerBarAction) {
+                                Row(
+                                    Modifier.fillMaxWidth().heightIn(min = 72.dp).vesnaFocusRing(radius = 12.dp)
+                                        .toggleable(checked, role = Role.Checkbox, onValueChange = toggle)
+                                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                                ) {
+                                    Icon(painterResource(action.icon), null, Modifier.size(24.dp), tint = Color.Unspecified)
+                                    Column(Modifier.weight(1f)) {
+                                        Text(stringResource(action.title), style = homePreferenceStyle())
+                                        if (detail != null) Text(stringResource(detail), style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Checkbox(checked, onCheckedChange = null)
+                                }
+                            } else {
+                                SearchStyleSwitch(action.title, checked, toggle)
+                            }
+                        }
+                        if (movable && !stacked) Moves(index)
+                    }
+                    if (detail != null && action !is DrawerBarAction) {
+                        val colors = MaterialTheme.colorScheme
+                        Text(stringResource(detail), Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onSurfaceVariant.readableOn(colors.surfaceContainerHigh))
+                    }
+                    if (movable && stacked) Moves(index, Modifier.align(Alignment.End))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DrawerSearchPreview(
+    colors: PreviewColors,
+    label: String,
+    appearance: DrawerSearchAppearance,
+    options: DrawerBarOptions,
+    accent: Color,
+) {
+    val shape = RoundedCornerShape(appearance.radiusDp.dp)
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().background(colors.backdrop).clearAndSetSemantics { contentDescription = label }
+            .padding(horizontal = 18.dp, vertical = 22.dp)
+            .height(44.dp).shadow(if (appearance.shadow) 4.dp else 0.dp, shape, clip = false)
+            .background(colors.surface, shape)
+            .then(if (appearance.wireframe) Modifier.border(1.dp, accent, shape) else Modifier)
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        val tint = if (options.monochrome) colors.text else accent
+        val slot = minOf(48.dp, maxWidth / (options.actions.size + 1))
+        val iconSize = minOf(24.dp, slot * .75f)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            DrawerSearchLogo(options.logo, colors.text, tint, height = iconSize)
+            Spacer(Modifier.weight(1f))
+            for (action in options.actions) {
+                Box(Modifier.width(slot), contentAlignment = Alignment.Center) {
+                    Icon(painterResource(action.icon), null, Modifier.size(iconSize), tint = tint)
+                }
             }
         }
     }
@@ -609,7 +1157,7 @@ private fun FeedSearchStyleEditor(
             }
         } else {
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 8.dp)) {
-                FeedSearchStyleSwitch(R.string.settings_dock_enable, enabled) {
+                SearchStyleSwitch(R.string.settings_dock_enable, enabled) {
                     preferences.feedSearchEnabled = it
                     enabled = it
                 }
@@ -619,11 +1167,14 @@ private fun FeedSearchStyleEditor(
                 Text(stringResource(R.string.feed_search_style_appearance),
                     Modifier.padding(start = 16.dp, top = 1.dp, bottom = 2.dp),
                     color = colors.primary, style = MaterialTheme.typography.titleSmall)
-                FeedSearchStyleSwitch(R.string.settings_label_shadow, shadow) {
+                SearchStyleSwitch(R.string.settings_label_shadow, shadow) {
                     preferences.feedSearchShadow = it
                     shadow = it
                 }
-                FeedSearchRadiusControl(radius) {
+                SearchBarSlider(
+                    radius, 50, R.string.settings_popup_corner_radius, R.string.feed_search_radius_value,
+                    R.string.feed_search_radius_decrease, R.string.feed_search_radius_increase,
+                ) {
                     preferences.feedSearchRadiusPercent = it
                     radius = it
                 }
@@ -634,7 +1185,7 @@ private fun FeedSearchStyleEditor(
 }
 
 @Composable
-private fun FeedSearchStyleSwitch(label: Int, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun SearchStyleSwitch(label: Int, checked: Boolean, onChange: (Boolean) -> Unit) {
     ListItem(
         headlineContent = { Text(stringResource(label), style = homePreferenceStyle()) },
         trailingContent = { Switch(checked, onCheckedChange = null) },
@@ -646,17 +1197,26 @@ private fun FeedSearchStyleSwitch(label: Int, checked: Boolean, onChange: (Boole
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun FeedSearchRadiusControl(radius: Int, onChange: (Int) -> Unit) {
-    val title = stringResource(R.string.settings_popup_corner_radius)
-    val value = stringResource(R.string.feed_search_radius_value, radius)
+private fun SearchBarSlider(
+    current: Int,
+    maximum: Int,
+    titleRes: Int,
+    valueRes: Int,
+    decreaseRes: Int,
+    increaseRes: Int,
+    drawer: Boolean = false,
+    onChange: (Int) -> Unit,
+) {
+    val title = stringResource(titleRes)
+    val value = stringResource(valueRes, current)
     val colors = MaterialTheme.colorScheme
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     @Composable
     fun Step(plus: Boolean) {
-        val label = stringResource(if (plus) R.string.feed_search_radius_increase else R.string.feed_search_radius_decrease)
-        val enabled = if (plus) radius < 50 else radius > 0
+        val label = stringResource(if (plus) increaseRes else decreaseRes)
+        val enabled = if (plus) current < maximum else current > 0
         IconButton(
-            onClick = { onChange(radius + if (plus) 1 else -1) },
+            onClick = { onChange(current + if (plus) 1 else -1) },
             enabled = enabled,
             modifier = Modifier.vesnaFocusRing().semantics { contentDescription = label },
         ) {
@@ -668,34 +1228,58 @@ private fun FeedSearchRadiusControl(radius: Int, onChange: (Int) -> Unit) {
             }
         }
     }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(title, Modifier.weight(1f), style = homePreferenceStyle())
-            Text(value, style = homePreferenceStyle())
+    Column(Modifier.fillMaxWidth().padding(horizontal = if (drawer) 8.dp else 16.dp, vertical = 6.dp)) {
+        val labelPadding = if (drawer) Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp) else Modifier
+        Row(Modifier.fillMaxWidth().then(labelPadding), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val ink = if (drawer) colors.onSurface else colors.onSurface.readableOn(colors.surfaceContainerHigh)
+            if (drawer && titleRes == R.string.settings_popup_corner_radius) {
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, Modifier.weight(1f, fill = false), color = ink, style = homePreferenceStyle())
+                    Canvas(Modifier.padding(start = 12.dp).size(26.dp).clipToBounds()) {
+                        val edge = 1.5.dp.toPx()
+                        drawRoundRect(colors.primary, Offset(if (rtl) -size.width - edge else edge, edge),
+                            Size(size.width * 2, size.height * 2), CornerRadius(current.dp.toPx()), style = Stroke(edge * 2))
+                    }
+                }
+            } else {
+                Text(title, Modifier.weight(1f), color = ink, style = homePreferenceStyle())
+            }
+            Text(value, color = ink, style = homePreferenceStyle())
         }
         Row(Modifier.fillMaxWidth().heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically) {
             Step(false)
             Slider(
-                value = radius.toFloat(), onValueChange = { onChange(it.roundToInt().coerceIn(0, 50)) },
-                valueRange = 0f..50f, steps = 49,
+                value = current.toFloat(), onValueChange = { onChange(it.roundToInt().coerceIn(0, maximum)) },
+                valueRange = 0f..maximum.toFloat(), steps = maximum - 1,
                 thumb = { Box(Modifier.size(20.dp).background(colors.primary, CircleShape)) },
                 track = { state ->
-                    Canvas(Modifier.fillMaxWidth().height(6.dp)) {
+                    if (drawer && titleRes == R.string.settings_drawer_search_transparency) {
+                        Canvas(Modifier.fillMaxWidth().height(14.dp).clip(CircleShape)
+                            .background(colors.surface).border(2.dp, colors.primary, CircleShape)) {
+                            val cell = size.height / 2
+                            for (i in 0..(size.width / cell).toInt()) {
+                                drawRect(colors.outlineVariant, Offset(i * cell, (i % 2) * cell), Size(cell, cell))
+                            }
+                            val opaque = colors.onSurface
+                            val clear = opaque.copy(alpha = 0f)
+                            drawRect(Brush.horizontalGradient(if (rtl) listOf(clear, opaque) else listOf(opaque, clear)))
+                        }
+                    } else Canvas(Modifier.fillMaxWidth().height(6.dp)) {
                         val start = if (rtl) size.width else 0f
                         val end = size.width - start
                         drawLine(colors.outlineVariant, Offset(start, center.y), Offset(end, center.y), size.height, StrokeCap.Round)
                         if (state.value > 0f) drawLine(colors.primary, Offset(start, center.y),
-                            Offset(start + (end - start) * state.value / 50f, center.y), size.height, StrokeCap.Round)
+                            Offset(start + (end - start) * state.value / maximum, center.y), size.height, StrokeCap.Round)
                     }
                 },
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp).vesnaFocusRing().clearAndSetSemantics {
                     contentDescription = title
                     stateDescription = value
-                    progressBarRangeInfo = ProgressBarRangeInfo(radius.toFloat(), 0f..50f, 49)
+                    progressBarRangeInfo = ProgressBarRangeInfo(current.toFloat(), 0f..maximum.toFloat(), maximum - 1)
                     setProgress { target ->
                         if (target.isNaN()) false else {
-                            val next = target.coerceIn(0f, 50f).roundToInt()
-                            if (next == radius) false else { onChange(next); true }
+                            val next = target.coerceIn(0f, maximum.toFloat()).roundToInt()
+                            if (next == current) false else { onChange(next); true }
                         }
                     }
                 },
@@ -1338,6 +1922,7 @@ private data class PreviewColors(
     val minimumContrast: Int,
     val hasCustomAccent: Boolean,
     val popupStrip: Color,
+    val dark: Boolean,
     val minimumTextToneDifference: Int,
     val unbackedWallpaper: Boolean,
 ) {
@@ -1354,6 +1939,9 @@ private fun stylePreviewColors(
     mode: ThemeMode,
     drawerBackground: DrawerBackgroundMode,
     homeSearchStyle: SurfaceStyle? = null,
+    homeAppearance: HomeSearchAppearance? = null,
+    drawerAppearance: DrawerSearchAppearance? = null,
+    drawerSurface: Int? = null,
 ): PreviewColors {
     val context = LocalContext.current
     val dark = AppearancePreferences(context).resolveTheme(mode).isDark(isSystemInDarkTheme())
@@ -1372,19 +1960,28 @@ private fun stylePreviewColors(
     } else 0
     val resolved = key(searchPaletteRevision, MaterialTheme.colorScheme) { context.paletteColors(palette) }
     val launcher = resolved.scheme(dark)
-    val base = settingsBaseColors(dark, palette, resolved)
+    val base = if (surface == StyleSurface.SETTINGS) settingsBaseColors(dark, palette, resolved, context) else launcher
     val drawerArgb = if (dark) drawerBackground.darkArgb else drawerBackground.lightArgb
-    val fill = style.surface?.let(::Color) ?: when (surface) {
+    val drawerFill = if (drawerArgb != 0) Color(drawerArgb) else launcher.surface
+    val baseFill = style.surface?.let(::Color) ?: when (surface) {
         StyleSurface.SETTINGS -> base.surface
         StyleSurface.HOME -> launcher.surfaceContainerHigh
         StyleSurface.FEED -> Color(defaultFeedSurface(context, true))
-        StyleSurface.DRAWER -> if (drawerArgb != 0) Color(drawerArgb) else launcher.surface
+        StyleSurface.DRAWER -> drawerFill
         StyleSurface.HOME_SEARCH, StyleSurface.DRAWER_SEARCH -> launcher.surfaceContainerHigh
         StyleSurface.FEED_SEARCH -> if (palette.isLegacy) Color(0xFF242B3C) else launcher.surfaceContainerHigh
-        StyleSurface.POPUP -> if (!palette.isLegacy) launcher.surfaceContainerHigh else colorResource(R.color.vesna_popup_surface)
+        StyleSurface.POPUP -> {
+            val fallback = if (palette.isLegacy) colorResource(R.color.vesna_popup_surface) else launcher.surfaceContainerHigh
+            Color(popupSurfaceColor(context, style, dark, palette) { fallback.toArgb() })
+        }
         StyleSurface.FOLDER -> launcher.surfaceContainerHigh
     }
-    val backdrop = if (surface == StyleSurface.HOME) Color(homeLabelReferenceBackground(style.surface)) else launcher.inverseSurface
+    val backdrop = when {
+        drawerAppearance != null -> drawerSurface?.let(::Color) ?: drawerFill
+        surface == StyleSurface.HOME -> Color(homeLabelReferenceBackground(style.surface))
+        else -> launcher.inverseSurface
+    }
+    val fill = if (drawerAppearance == null) baseFill else Color(drawerAppearance.fill(baseFill.toArgb(), backdrop.toArgb()))
     val minimum = style.minimumTextContrast
     val requested = when (surface) {
         StyleSurface.SETTINGS -> style.text?.let(::Color) ?: base.onSurface
@@ -1400,25 +1997,25 @@ private fun stylePreviewColors(
     val accentBackground = if (surface == StyleSurface.HOME) {
         val search = (homeSearchStyle ?: SurfaceStyle()).withSearchBarFallback(StyleSurface.HOME_SEARCH, style)
         search.surface?.let(::Color) ?: launcher.surfaceContainerHigh
-    } else fill
+    } else if (surface == StyleSurface.HOME_SEARCH && homeAppearance != null && (homeAppearance.wireframe || homeAppearance.transparency > 0)) Color(HOME_SEARCH_WALLPAPER_BACKING) else fill
     val defaultAccent = when (surface) {
         StyleSurface.HOME -> style.text?.let(::Color) ?: launcher.onSurface
         StyleSurface.FEED -> Color(defaultFeedAccent(context, true))
-        StyleSurface.FOLDER, StyleSurface.HOME_SEARCH, StyleSurface.DRAWER_SEARCH, StyleSurface.FEED_SEARCH -> requested
+        StyleSurface.FOLDER, StyleSurface.HOME_SEARCH, StyleSurface.FEED_SEARCH -> requested
         StyleSurface.SETTINGS -> base.primary
-        StyleSurface.DRAWER -> launcher.secondary
+        StyleSurface.DRAWER, StyleSurface.DRAWER_SEARCH -> launcher.secondary
         StyleSurface.POPUP -> launcher.primary
     }
     val textBackground = if (surface == StyleSurface.HOME) {
         wallpaperStyleLabelBacking(requested.toArgb(), minimum)?.let(::Color) ?: backdrop
-    } else fill
+    } else if (surface == StyleSurface.HOME_SEARCH && homeAppearance != null && (homeAppearance.wireframe || homeAppearance.transparency > 0)) Color(HOME_SEARCH_WALLPAPER_BACKING) else fill
     val popupStrip = when {
         surface != StyleSurface.POPUP -> fill
         style.surface == null -> if (!palette.isLegacy) launcher.surfaceContainerHighest else colorResource(R.color.vesna_popup_action_strip)
         else -> Color(ColorUtils.blendARGB(fill.toArgb(), style.readableText(requested.toArgb(), fill.toArgb()), 0.09f))
     }
     return PreviewColors(fill, accentBackground, requested, Color(style.effectiveAccent((style.accent?.let(::Color) ?: defaultAccent).toArgb(), accentBackground.toArgb())), backdrop, textBackground,
-        minimum, style.accent != null, popupStrip, style.minimumTextToneDifference,
+        minimum, style.accent != null, popupStrip, dark, style.minimumTextToneDifference,
         surface == StyleSurface.HOME && wallpaperStyleLabelBacking(requested.toArgb(), minimum) == null)
 }
 
@@ -1463,13 +2060,13 @@ private fun StyleSample(colors: PreviewColors, showAccent: Boolean) {
 }
 
 @Composable
-private fun StylePreview(surface: StyleSurface, colors: PreviewColors, label: String, apps: List<LauncherApp>, modifier: Modifier = Modifier, popupIconColor: Int? = null) {
+private fun StylePreview(surface: StyleSurface, colors: PreviewColors, label: String, apps: List<LauncherApp>, popupStyle: SurfaceStyle, palette: LauncherPalette, modifier: Modifier = Modifier, popupIconColor: Int? = null) {
     if (surface == StyleSurface.POPUP) {
         val context = LocalContext.current
         val appearance = remember(context) { PopupMenuPreferences(context).get() }
         Box(modifier.fillMaxWidth().height(220.dp).background(colors.backdrop, RoundedCornerShape(16.dp))
             .clipToBounds().clearAndSetSemantics { contentDescription = label }, contentAlignment = Alignment.TopCenter) {
-            PopupMenuPreview(appearance, colors, Modifier.widthIn(max = 220.dp).fillMaxWidth().fillMaxHeight().padding(top = 14.dp), iconColor = popupIconColor)
+            PopupMenuPreview(appearance, colors, Modifier.widthIn(max = 220.dp).fillMaxWidth().fillMaxHeight().padding(top = 14.dp), iconColor = popupIconColor, previewStyle = popupStyle, palette = palette, dark = colors.dark)
         }
         return
     }
@@ -1526,7 +2123,7 @@ private fun StylePreview(surface: StyleSurface, colors: PreviewColors, label: St
                         Icon(painterResource(R.drawable.ic_popup_more), null, Modifier.size(20.dp), tint = colors.controlInk(colors.surface))
                     }
                 }
-                StyleSurface.HOME_SEARCH, StyleSurface.DRAWER_SEARCH, StyleSurface.FEED_SEARCH -> {
+                StyleSurface.HOME_SEARCH, StyleSurface.FEED_SEARCH -> {
                     Row(
                         Modifier.fillMaxWidth().background(colors.surface, CircleShape).padding(horizontal = 12.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1537,7 +2134,7 @@ private fun StylePreview(surface: StyleSurface, colors: PreviewColors, label: St
                         Text(stringResource(R.string.drawer_search_hint), color = ink)
                     }
                 }
-                StyleSurface.POPUP, StyleSurface.FEED -> Unit
+                StyleSurface.POPUP, StyleSurface.FEED, StyleSurface.DRAWER_SEARCH -> Unit
             }
         }
     }

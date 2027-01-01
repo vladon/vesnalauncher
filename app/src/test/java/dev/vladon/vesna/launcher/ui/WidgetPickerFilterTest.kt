@@ -6,7 +6,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** The #149 catalog filter: label containment, case-insensitive, trimmed. */
 class WidgetPickerFilterTest {
 
     private data class Row(val widget: String, val provider: String)
@@ -42,7 +41,16 @@ class WidgetPickerFilterTest {
         val all = listOf(Row("Clock", "Google"), Row("Date", "Calendar"))
         assertEquals(listOf(all[0]), filterByLabels(all, "clock", labels))
         assertEquals(listOf(all[1]), filterByLabels(all, "CALENDAR", labels))
-        assertEquals(2, filterByLabels(all, "e", labels).size)
+        assertTrue(filterByLabels(all, "oogle", labels).isEmpty())
+    }
+
+    @Test
+    fun `a phrase can start at a later word but cannot skip letters`() {
+        val rows = listOf(Row("Calendar month view", "Calendar"), Row("Schedule", "Calendar"))
+        assertEquals(rows.take(1), filterByLabels(rows, "  MoNtH v ", labels))
+        assertEquals(rows.take(1), filterByLabels(rows, "view", labels))
+        assertTrue(filterByLabels(rows, "onth", labels).isEmpty())
+        assertTrue(filterByLabels(rows, "cal mon", labels).isEmpty())
     }
 
     @Test
@@ -101,6 +109,37 @@ class WidgetPickerFilterTest {
         assertEquals(listOf(widgets[1]), groups[work]?.first)
         assertEquals(listOf(shortcuts[2]), groups[work]?.second)
         assertEquals(3, groups.size)
+    }
+
+    @Test
+    fun `local shortcuts keep one personal provider even without platform entries`() {
+        val own = WidgetProviderKey(4L, "example.launcher")
+        val work = own.copy(userSerial = 7L)
+        fun groups(widgets: List<WidgetProviderKey>) = groupWidgetCatalogEntries(
+            widgets, emptyList<WidgetProviderKey>(), { it }, { it }, own,
+        )
+        assertEquals(setOf(own), groups(emptyList()).keys)
+        val mixed = groups(listOf(own, work))
+        assertEquals(setOf(own, work), mixed.keys)
+        assertEquals(listOf(own), mixed.getValue(own).first)
+        assertEquals(listOf(work), mixed.getValue(work).first)
+    }
+
+    @Test
+    fun `local shortcut search counts only personal matches and never leaks to a same-name provider`() {
+        val own = WidgetProviderKey(4L, "example.launcher")
+        val screen = LocalShortcutEntry(LocalShortcut.ACTIVITY, "App screen")
+        val provider = WidgetCatalogProvider(
+            own.packageName, own.userSerial, "Launcher", lazy { null }, emptyList(),
+            localShortcuts = listOf(LocalShortcutEntry(LocalShortcut.ACTION, "Action"), screen),
+        )
+        val providers = listOf(provider, provider.copy(userSerial = 7L), provider.copy(packageName = "other"))
+        assertEquals(listOf(provider), filterWidgetCatalog(providers, "", own))
+        assertEquals(2, filterWidgetCatalog(providers, "launcher", own).single().shortcutCount)
+        val result = filterWidgetCatalog(providers, " SCRe ", own).single()
+        assertEquals(listOf(screen), result.localShortcuts)
+        assertEquals(1, result.shortcutCount)
+        assertTrue(filterWidgetCatalog(providers, "screen", null).isEmpty())
     }
 
     @Test

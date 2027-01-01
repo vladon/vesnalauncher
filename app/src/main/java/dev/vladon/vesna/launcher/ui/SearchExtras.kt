@@ -23,8 +23,10 @@ import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import dev.vladon.vesna.launcher.R
 import dev.vladon.vesna.launcher.VesnaApplication
+import dev.vladon.vesna.launcher.settings.LauncherSearchPreferences
 import dev.vladon.vesna.launcher.settings.SearchProviderPreferences
 import dev.vladon.vesna.launcher.settings.SearchProviderSetting
 import dev.vladon.vesna.launcher.settings.encodeSearchProviderQuery
@@ -33,20 +35,207 @@ import dev.vladon.vesna.launcher.settings.searchProviderLabel
 import dev.vladon.vesna.launcher.settings.validSearchProviderTemplate
 import java.math.BigDecimal
 import java.math.MathContext
+import java.net.IDN
+import java.net.URI
+import java.net.URISyntaxException
+import java.text.Normalizer
 
-/** Evaluates only arithmetic, never code or a remote query. */
-internal fun calculateSearch(expression: String): String? {
+internal fun directSearchUrl(query: String): String? {
+    val explicit = query.startsWith("http://", ignoreCase = true) || query.startsWith("https://", ignoreCase = true)
+    // A single bare word is a search, not a web address.
+    if (!explicit && !query.startsWith('[') && query.none { it == '.' || it == '\u3002' || it == '\uff0e' || it == '\uff61' }) return null
+    fun isControl(character: Char) = character.isISOControl() || Character.getType(character) == Character.FORMAT.toInt()
+    if (query.any { it.isWhitespace() || isControl(it) }) return null
+    val target = if (explicit) query else "https://$query"
+    val uri = try {
+        URI(target)
+    } catch (_: URISyntaxException) {
+        return null
+    }
+    val authority = uri.rawAuthority ?: return null
+    if (uri.rawUserInfo != null || '@' in authority || authority.endsWith(':') ||
+        uri.schemeSpecificPart.any(::isControl) || uri.fragment?.any(::isControl) == true
+    ) return null
+    val server = if (uri.host != null) uri else {
+        val separator = authority.lastIndexOf(':')
+        val host = if (separator >= 0) authority.substring(0, separator) else authority
+        val port = if (separator >= 0) authority.substring(separator) else ""
+        try {
+            URI("http://${IDN.toASCII(host, IDN.USE_STD3_ASCII_RULES)}$port").parseServerAuthority()
+        } catch (_: IllegalArgumentException) {
+            return null
+        } catch (_: URISyntaxException) {
+            return null
+        }
+    }
+    if (server.host.isNullOrEmpty() || server.port !in -1..65535) return null
+    if (explicit) return query
+    if (authority.startsWith('[')) return target
+    val rawHost = authority.substringBefore(':')
+    val asciiHost = try {
+        IDN.toASCII(rawHost, IDN.USE_STD3_ASCII_RULES)
+    } catch (_: IllegalArgumentException) {
+        return null
+    }
+    if (asciiHost.length > 253 || asciiHost.startsWith('.') || asciiHost.endsWith('.') || ".." in asciiHost) return null
+    val labels = asciiHost.split('.')
+    val originalLabels = if (rawHost.any { it.code > 127 }) {
+        Normalizer.normalize(
+            rawHost.replace('\u3002', '.').replace('\uff0e', '.').replace('\uff61', '.'),
+            Normalizer.Form.NFC,
+        ).split('.')
+    } else null
+    if (labels.size < 2 || (originalLabels != null && labels.size != originalLabels.size) || labels.any { it.isEmpty() }) return null
+    for ((index, label) in labels.withIndex()) {
+        val original = originalLabels?.get(index)
+        val isAce = label.startsWith("xn--", ignoreCase = true)
+        val hasUnicode = original?.any { it.code > 127 } == true
+        if (isAce || hasUnicode) {
+            val decoded = IDN.toUnicode(label)
+            if (isAce && decoded.equals(label, ignoreCase = true)) return null
+            if (hasUnicode && !Normalizer.normalize(decoded, Normalizer.Form.NFC).equals(original, ignoreCase = true)) return null
+        }
+    }
+    if (labels.all { label -> label.all { it in '0'..'9' } }) {
+        if (labels.size != 4 || labels.any { it.length > 3 || (it.length > 1 && it.startsWith('0')) || (it.toIntOrNull() ?: 256) > 255 }) return null
+    } else {
+        val suffix = labels.last()
+        if (!suffix.startsWith("xn--", ignoreCase = true) &&
+            (suffix.length < 2 || suffix.any { it !in 'a'..'z' && it !in 'A'..'Z' })
+        ) return null
+    }
+    return "https://$asciiHost${query.substring(rawHost.length)}"
+}
+
+internal data class SearchCalculation(
+    val exact: String,
+    val result: String = exact,
+    val unit: SearchUnit? = null,
+    val source: String? = null,
+    val sourceUnit: SearchUnit? = null,
+)
+
+/** Evaluates arithmetic and unit conversions entirely on device. */
+internal fun calculateSearch(expression: String): SearchCalculation? {
     if (expression.length > 256) return null
     return try {
-        val parser = ArithmeticParser(expression)
-        val value = parser.parse()
-        if (!parser.hasOperation || !value.toDouble().isFinite()) null
-        else value.stripTrailingZeros().toPlainString()
+        if (expression.any { it.isLetter() }) {
+            convertSearchUnits(expression)
+        } else {
+            val parser = ArithmeticParser(expression)
+            val value = parser.parse()
+            if (!parser.hasOperation) null else formatSearchValue(value)?.let { SearchCalculation(it) }
+        }
     } catch (_: IllegalArgumentException) {
         null
     } catch (_: ArithmeticException) {
         null
     }
+}
+
+private fun formatSearchValue(value: BigDecimal): String? =
+    if (value.toDouble().isFinite()) value.stripTrailingZeros().toPlainString() else null
+
+private val conversionQuery = Regex(
+    """\s*([0-9.,+*/()-][0-9.,+*/()\s-]*)(°?\p{L}+)(?:\s+(?:to|in|в)\s+(°?\p{L}+))?\s*""",
+    RegexOption.IGNORE_CASE,
+)
+
+internal enum class SearchUnit(val symbol: String, val dimension: String, factor: String, vararg val aliases: String) {
+    MILLIMETRE("mm", "length", "0.001", "millimeter", "millimeters", "millimetre", "millimetres", "мм"),
+    CENTIMETRE("cm", "length", "0.01", "centimeter", "centimeters", "centimetre", "centimetres", "см"),
+    METRE("m", "length", "1", "meter", "meters", "metre", "metres", "м", "метр", "метра", "метров", "метры"),
+    KILOMETRE("km", "length", "1000", "kilometer", "kilometers", "kilometre", "kilometres", "км", "километр", "километра", "километров", "километры"),
+    INCH("in", "length", "0.0254", "inch", "inches", "дюйм", "дюйма", "дюймов", "дюймы"),
+    FOOT("ft", "length", "0.3048", "foot", "feet", "фут", "фута", "футов", "футы"),
+    YARD("yd", "length", "0.9144", "yard", "yards", "ярд", "ярда", "ярдов", "ярды"),
+    MILE("mi", "length", "1609.344", "mile", "miles", "миля", "мили", "миль", "милю"),
+    GRAM("g", "mass", "1", "gram", "grams", "г", "грамм", "грамма", "граммов", "граммы"),
+    KILOGRAM("kg", "mass", "1000", "kilogram", "kilograms", "кг", "килограмм", "килограмма", "килограммов", "килограммы"),
+    OUNCE("oz", "mass", "28.349523125", "ounce", "ounces", "унц", "унция", "унции", "унций", "унцию"),
+    POUND("lb", "mass", "453.59237", "lbs", "pound", "pounds", "фунт", "фунта", "фунтов", "фунты"),
+    MILLILITRE("mL", "volume", "0.001", "milliliter", "milliliters", "millilitre", "millilitres", "мл"),
+    LITRE("L", "volume", "1", "liter", "liters", "litre", "litres", "л", "литр", "литра", "литров", "литры"),
+    CELSIUS("°C", "temperature", "1", "c", "celsius", "°с", "с", "цельсия"),
+    FAHRENHEIT("°F", "temperature", "1", "f", "fahrenheit", "°ф", "ф", "фаренгейта");
+
+    val scale = BigDecimal(factor)
+
+    val defaultTarget: SearchUnit?
+        get() = when (this) {
+            MILLIMETRE, CENTIMETRE, YARD -> INCH
+            METRE -> FOOT
+            KILOMETRE -> MILE
+            INCH -> CENTIMETRE
+            FOOT -> METRE
+            MILE -> KILOMETRE
+            GRAM -> OUNCE
+            OUNCE -> GRAM
+            KILOGRAM -> POUND
+            POUND -> KILOGRAM
+            CELSIUS -> FAHRENHEIT
+            FAHRENHEIT -> CELSIUS
+            MILLILITRE, LITRE -> null
+        }
+
+    companion object {
+        private val byName = buildMap {
+            for (unit in SearchUnit.entries) {
+                put(unit.symbol.lowercase(), unit)
+                for (alias in unit.aliases) put(alias, unit)
+            }
+        }
+
+        fun resolve(name: String): SearchUnit? {
+            val unit = byName[name.lowercase()] ?: return null
+            // An uppercase M prefix means mega, not milli.
+            if (name.length == 2 && name.startsWith('M') && (unit == MILLIMETRE || unit == MILLILITRE)) return null
+            return unit
+        }
+    }
+}
+
+private val tenth = BigDecimal("0.1")
+private val threeSignificantDigits = MathContext(3)
+
+private fun BigDecimal.displayQuantity(unit: SearchUnit): String {
+    val magnitude = abs()
+    val rounding = java.math.RoundingMode.HALF_UP
+    val rounded = when {
+        unit.dimension == "temperature" -> setScale(0, rounding)
+        magnitude >= BigDecimal.TEN -> setScale(2, rounding)
+        magnitude >= tenth -> setScale(3, rounding)
+        else -> round(threeSignificantDigits)
+    }
+    return rounded.stripTrailingZeros().toPlainString()
+}
+
+private fun convertSearchUnits(expression: String): SearchCalculation? {
+    val (number, source, target) = conversionQuery.matchEntire(expression)?.destructured ?: return null
+    val from = SearchUnit.resolve(source) ?: return null
+    val to = if (target.isNotEmpty()) {
+        SearchUnit.resolve(target) ?: return null
+    } else {
+        from.defaultTarget ?: return null
+    }
+    if (from == to || from.dimension != to.dimension) return null
+
+    val quantity = number.trim().replace(',', '.')
+    val value = quantity.toBigDecimalOrNull() ?: ArithmeticParser(quantity).parse()
+    if (!value.toDouble().isFinite()) return null
+    val converted = when (from) {
+        SearchUnit.CELSIUS -> value * BigDecimal("1.8") + BigDecimal(32)
+        SearchUnit.FAHRENHEIT -> (value - BigDecimal(32)).divide(BigDecimal("1.8"), MathContext.DECIMAL64)
+        else -> (value * from.scale).divide(to.scale, MathContext.DECIMAL64)
+    }
+    val exact = formatSearchValue(converted) ?: return null
+    return SearchCalculation(
+        exact = "$exact ${to.symbol}",
+        result = converted.displayQuantity(to),
+        unit = to,
+        source = value.displayQuantity(from),
+        sourceUnit = from,
+    )
 }
 
 private class ArithmeticParser(private val text: String) {
@@ -298,34 +487,80 @@ internal fun populateSearchExtras(
     currentQuery: () -> String,
     onProvidersInvalidated: () -> Unit,
     launch: (Intent) -> Unit,
-): Boolean {
+): String? {
     container.removeAllViews()
-    if (query.isBlank()) return false
+    if (query.isBlank()) return null
     val context = container.context
     val density = context.resources.displayMetrics.density
     fun dp(value: Int) = (value * density + 0.5f).toInt()
-    val result = if (microresultsEnabled) calculateSearch(query) else null
-    if (result != null) {
+    val calculation = if (microresultsEnabled) calculateSearch(query) else null
+    val parcel = microresultsEnabled && isUpsParcelNumber(query)
+    val url = if (microresultsEnabled && calculation == null && !parcel) directSearchUrl(query) else null
+    val result = when {
+        parcel -> "UPS $query"
+        calculation == null -> url
+        calculation.unit != null -> {
+            val row = SearchConversionView(context)
+            val title = row.bind(calculation, textColor)
+            container.addView(row)
+            title
+        }
+        else -> {
+            val value = calculation.exact
+            val label = calculation.displayTitle(context)
+            container.addView(TextView(context).apply {
+                text = label
+                textSize = 18f
+                setTextColor(textColor)
+                gravity = Gravity.CENTER_VERTICAL
+                minHeight = dp(48)
+                setPadding(dp(24), 0, dp(24), 0)
+                contentDescription = context.getString(R.string.search_copy_result, value)
+                isFocusable = true
+                setOnClickListener {
+                    context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("", value))
+                }
+            })
+            label
+        }
+    }
+    if (url != null || parcel) {
         container.addView(TextView(context).apply {
-            text = "= $result"
-            textSize = 18f
-            setTextColor(textColor)
-            gravity = Gravity.CENTER_VERTICAL
-            minHeight = dp(48)
-            setPadding(dp(24), 0, dp(24), 0)
-            contentDescription = context.getString(R.string.search_copy_result, result)
+            if (parcel) {
+                val title = requireNotNull(result)
+                val detail = context.getString(R.string.search_track_ups)
+                setSearchResultLines(title, detail, R.drawable.ic_search_parcel, textColor)
+                contentDescription = "$title. $detail"
+            } else {
+                setSearchResultLines(requireNotNull(url), null, R.drawable.ic_search_web_link, textColor)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                contentDescription = context.getString(R.string.search_open_url, url)
+            }
             isFocusable = true
             setOnClickListener {
-                context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("", result))
+                if (!isShown || currentQuery() != query || !LauncherSearchPreferences(context).microresultsEnabled) return@setOnClickListener
+                val target = if (parcel) {
+                    Uri.parse("https://www.ups.com/track").buildUpon().appendQueryParameter("tracknum", query).build()
+                } else Uri.parse(requireNotNull(url)).normalizeScheme()
+                val intent = Intent(Intent.ACTION_VIEW, target)
+                    .addCategory(Intent.CATEGORY_BROWSABLE)
+                try {
+                    launch(intent)
+                } catch (_: ActivityNotFoundException) {
+                    Toast.makeText(context, R.string.search_url_unavailable, Toast.LENGTH_SHORT).show()
+                } catch (_: SecurityException) {
+                    Toast.makeText(context, R.string.search_url_unavailable, Toast.LENGTH_SHORT).show()
+                }
             }
         })
     }
-    if (!external) return result != null
+    if (!external) return result
     val scope = searchProviderScope(context, eligibleSerials())
     val providers = providerCache.providers(scope)
     if (scope == null || scope != searchProviderScope(context, eligibleSerials())) {
         providerCache.invalidate()
-        return result != null
+        return result
     }
     val icons = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
@@ -428,5 +663,5 @@ internal fun populateSearchExtras(
             addView(icons)
         })
     }
-    return result != null
+    return result
 }

@@ -5,7 +5,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.provider.Settings
 
-/** Instrumentation-only publisher with no launcher activity. */
+/** Instrumentation-only configuration activity; not a launchable app entry. */
 @Suppress("DEPRECATION")
 class ShortcutCatalogFixtureActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {

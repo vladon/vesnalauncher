@@ -163,9 +163,11 @@ class WidgetCellView(context: Context) : FrameLayout(context) {
         context,
         object : GestureDetector.SimpleOnGestureListener() {
             override fun onLongPress(e: MotionEvent) {
+                val start = onWidgetLongPress ?: return
                 dragEngaged = true
+                // The provider must not also fire its PendingIntent on release.
                 cancelWidgetTouch(e)
-                onWidgetLongPress?.invoke()
+                start()
             }
         },
     )
@@ -188,20 +190,11 @@ class WidgetCellView(context: Context) : FrameLayout(context) {
         // Observe both child-owned and container-owned streams without stealing taps.
         gestureDetector.onTouchEvent(ev)
         val claimed = dragEngaged
-        when (ev.actionMasked) {
-            MotionEvent.ACTION_MOVE ->
-                if (dragEngaged) onWidgetDragProgress?.invoke(x + ev.x, y + ev.y)
-            MotionEvent.ACTION_UP -> {
-                if (dragEngaged) {
-                    dragEngaged = false
-                    onWidgetDragEnd?.invoke(x + ev.x, y + ev.y, false)
-                }
-            }
-            MotionEvent.ACTION_CANCEL -> {
-                if (dragEngaged) {
-                    dragEngaged = false
-                    onWidgetDragEnd?.invoke(x + ev.x, y + ev.y, true)
-                }
+        if (claimed) when (ev.actionMasked) {
+            MotionEvent.ACTION_MOVE -> onWidgetDragProgress?.invoke(x + ev.x, y + ev.y)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                dragEngaged = false
+                onWidgetDragEnd?.invoke(x + ev.x, y + ev.y, ev.actionMasked == MotionEvent.ACTION_CANCEL)
             }
         }
         val handled = if (claimed) true else super.dispatchTouchEvent(ev)

@@ -38,7 +38,7 @@
                 android:minHeight="48dp"
                 android:orientation="horizontal">
 
-                <EditText
+                <dev.vladon.vesna.launcher.ui.InlineSearchEditText
                     android:id="@+id/drawer_search"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
@@ -84,11 +84,44 @@
             android:orientation="vertical" />
 
         <LinearLayout
-            android:id="@+id/drawer_predictions"
+            android:id="@+id/drawer_suggestions"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="horizontal"
-            android:visibility="gone" />
+            android:orientation="vertical">
+
+            <HorizontalScrollView
+                android:id="@+id/drawer_frequent_shortcuts"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:scrollbars="none"
+                android:visibility="gone">
+                <LinearLayout
+                    android:id="@+id/drawer_shortcut_chips"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="12dp" />
+            </HorizontalScrollView>
+
+            <LinearLayout
+                android:id="@+id/drawer_predictions"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:visibility="gone" />
+
+            <View
+                android:id="@+id/drawer_predictions_divider"
+                android:layout_width="128dp"
+                android:layout_height="2dp"
+                android:layout_gravity="center_horizontal"
+                android:layout_marginTop="8dp"
+                android:layout_marginBottom="16dp"
+                android:background="?attr/vesna_outline"
+                android:alpha="0.5"
+                android:importantForAccessibility="no"
+                android:visibility="gone" />
+        </LinearLayout>
 
         <HorizontalScrollView
             android:id="@+id/drawer_search_history_scroller"

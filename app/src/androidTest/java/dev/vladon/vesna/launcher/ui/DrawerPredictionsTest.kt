@@ -9,6 +9,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import androidx.lifecycle.Lifecycle
+import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -16,6 +17,7 @@ import dev.vladon.vesna.launcher.R
 import dev.vladon.vesna.launcher.apps.AppKey
 import dev.vladon.vesna.launcher.apps.LauncherApp
 import dev.vladon.vesna.launcher.data.DrawerProfileAccess
+import dev.vladon.vesna.launcher.settings.DrawerGrid
 import dev.vladon.vesna.launcher.settings.DrawerLayoutMode
 import dev.vladon.vesna.launcher.settings.DrawerPreferences
 import dev.vladon.vesna.launcher.settings.DrawerTabBarPlacement
@@ -151,7 +153,7 @@ class DrawerPredictionsTest {
                 scenario.onActivity { activity ->
                     drawer = DrawerView(object : ContextWrapper(activity) {
                         override fun getSharedPreferences(name: String, mode: Int) =
-                            if (name == "feed_cards") prefs else super.getSharedPreferences(name, mode)
+                            if (name == "feed_cards" || name == "vesna_launcher") prefs else super.getSharedPreferences(name, mode)
                     })
                     drawer.profileAccessProvider = provider
                     drawer.tabBarPlacement = DrawerTabBarPlacement.TOP
@@ -165,7 +167,7 @@ class DrawerPredictionsTest {
                 fun labels(): List<String> {
                     var result = emptyList<String>()
                     scenario.onActivity {
-                        val row = drawer.findViewById<LinearLayout>(R.id.drawer_predictions)
+                        val row = drawer.findViewById<LinearLayout>(R.id.drawer_predictions) ?: return@onActivity
                         result = (0 until row.childCount).map { row.getChildAt(it).contentDescription.toString() }
                     }
                     return result
@@ -245,10 +247,32 @@ class DrawerPredictionsTest {
                 assertTrue(await { labels() == listOf(work.accessibilityLabel) })
                 scenario.onActivity {
                     val row = drawer.findViewById<LinearLayout>(R.id.drawer_predictions)
+                    drawer.gridConfiguration = DrawerGrid(6, 3, 6, 3)
                     drawer.openSearch()
                     drawer.showFrequentApps = false
+                    assertEquals(0, row.childCount)
                     drawer.showFrequentApps = true
                     drawer.onWindowFocusChanged(true)
+                    assertEquals(0, row.childCount)
+                }
+                assertTrue(await { labels() == listOf(work.accessibilityLabel) })
+                assertTrue("The suggestion and result should share the first grid column", await {
+                    var aligned = false
+                    scenario.onActivity {
+                        val row = drawer.findViewById<LinearLayout>(R.id.drawer_predictions) ?: return@onActivity
+                        val first = row.getChildAt(0) ?: return@onActivity
+                        val list = drawer.findViewById<RecyclerView>(R.id.drawer_list)
+                        val appIndex = (list.adapter as DrawerAppsAdapter).currentList.indexOfFirst { it is DrawerEntry.App }
+                        val result = list.findViewHolderForAdapterPosition(appIndex)?.itemView ?: return@onActivity
+                        aligned = first.getGlobalVisibleRect(android.graphics.Rect()) && !list.canScrollVertically(-1) &&
+                            result.isShown && result.width > 0 &&
+                            kotlin.math.abs(first.width - result.width) <= 1
+                    }
+                    aligned
+                })
+                scenario.onActivity {
+                    val row = drawer.findViewById<LinearLayout>(R.id.drawer_predictions)
+                    drawer.findViewById<EditText>(R.id.drawer_search).setText("Work")
                     assertEquals(0, row.childCount)
                     drawer.close()
                     drawer.showFrequentApps = false
@@ -260,6 +284,63 @@ class DrawerPredictionsTest {
             }
         } finally {
             context.deleteSharedPreferences(preferenceName)
+        }
+    }
+
+    @Test
+    fun browsingScrollsSuggestionsUnderOneFixedAccessibleSearchRow() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "drawer-scroll-${UUID.randomUUID()}"
+        val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+        val apps = List(72) { LauncherApp(AppKey("fixture.grid", ".App$it"), "Item $it", null) }
+        try {
+            FeedCards(prefs).recordLaunch(apps.first().key)
+            ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+                lateinit var drawer: DrawerView
+                scenario.onActivity { activity ->
+                    drawer = DrawerView(object : ContextWrapper(activity) {
+                        override fun getSharedPreferences(name: String, mode: Int) = prefs
+                    })
+                    drawer.profileAccessProvider = { required -> DrawerProfileAccess(required + 0L, true) }
+                    drawer.gridConfiguration = DrawerGrid()
+                    activity.findViewById<FrameLayout>(android.R.id.content).addView(drawer)
+                    drawer.submitApps(apps)
+                    drawer.open(showKeyboard = false)
+                }
+                fun bounds(id: Int) = android.graphics.Rect().also { rect ->
+                    drawer.findViewById<View>(id)?.getGlobalVisibleRect(rect)
+                }
+                assertTrue("The suggested app must share the first grid column and row height", await {
+                    var ready = false
+                    scenario.onActivity {
+                        val list = drawer.findViewById<RecyclerView>(R.id.drawer_list)
+                        val first = list.findViewHolderForAdapterPosition(1)?.itemView ?: return@onActivity
+                        val suggested = drawer.findViewById<LinearLayout>(R.id.drawer_predictions).getChildAt(0)
+                            ?: return@onActivity
+                        ready = !bounds(R.id.drawer_predictions_divider).isEmpty && first.height > 0 &&
+                            suggested.height == first.height && kotlin.math.abs(suggested.width - first.width) <= 1 &&
+                            !bounds(R.id.drawer_predictions).isEmpty
+                    }
+                    ready
+                })
+                scenario.onActivity {
+                    val search = bounds(R.id.drawer_search)
+                    val close = bounds(R.id.drawer_close)
+                    val target = (48 * drawer.resources.displayMetrics.density + .5f).toInt()
+                    assertTrue(search.height() >= target && close.width() >= target && close.height() >= target)
+                    assertTrue(close.centerY() in search.top until search.bottom)
+                    assertFalse(android.graphics.Rect.intersects(close, search))
+                    val list = drawer.findViewById<RecyclerView>(R.id.drawer_list)
+                    list.scrollBy(0, list.height)
+                    assertTrue(bounds(R.id.drawer_predictions).isEmpty)
+                    assertEquals(search, bounds(R.id.drawer_search))
+                    assertEquals(close, bounds(R.id.drawer_close))
+                    list.scrollBy(0, -list.height)
+                    assertFalse(bounds(R.id.drawer_predictions).isEmpty)
+                }
+            }
+        } finally {
+            context.deleteSharedPreferences(name)
         }
     }
 

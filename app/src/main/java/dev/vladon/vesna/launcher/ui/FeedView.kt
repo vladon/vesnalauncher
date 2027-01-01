@@ -194,7 +194,7 @@ internal class FeedView(
     private var searchExtras: LinearLayout? = null
     private var providerScope: CoroutineScope? = null
     private val mediaCard = FeedMediaCard(context)
-    private val calendarCard = FeedCalendarCard(context, onConnectCalendar)
+    private val calendarCard = FeedCalendarCard(context, onConnect = onConnectCalendar)
     private val query = input(R.string.drawer_search_hint, Color.WHITE, MUTED)
     private val defaultSearchCursor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         query.textCursorDrawable?.constantState
@@ -222,6 +222,8 @@ internal class FeedView(
         var name: String,
         val actions: MutableList<AppKey>,
         var featured: AppKey?,
+        val fromAppSearch: Boolean,
+        val sourceApp: AppKey?,
         var pendingNew: FeedCard? = null,
     )
     private var editorDraft: EditorDraft? = null
@@ -236,7 +238,8 @@ internal class FeedView(
     private var managing = false
     private var mediaSettings = false
     private var mediaSettingsView: FeedMediaSettings? = null
-    private var editorFromManager = false
+    internal var onAppCardEditorClosed: (() -> Unit)? = null
+    internal var onCardsManagerClosed: (() -> Unit)? = null
     private val darkEditor = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
         Configuration.UI_MODE_NIGHT_YES
     private val editorText = if (darkEditor) Color.WHITE else 0xff172b50.toInt()
@@ -478,6 +481,8 @@ internal class FeedView(
         editorDraft?.takeIf { editing }?.let { draft ->
             putInt("index", draft.index ?: -1)
             putBoolean("fromManager", draft.fromManager)
+            putBoolean("fromAppSearch", draft.fromAppSearch)
+            draft.sourceApp?.let { putBundle("sourceApp", keyState(it)) }
             putBundle("draft", cardState(FeedCard(draft.name, draft.actions.toList(), draft.featured)))
             draft.original?.let { putBundle("original", cardState(it)) }
             draft.pendingNew?.let { putBundle("pendingNew", cardState(it)) }
@@ -520,12 +525,13 @@ internal class FeedView(
                         state.getBoolean("fromManager"),
                         state.getBundle("original")?.let(::cardFromState),
                         saved.name, saved.actions.toMutableList(), saved.featured,
+                        state.getBoolean("fromAppSearch"), state.getBundle("sourceApp")?.let(::keyFromState),
                     )
                     draft.pendingNew = state.getBundle("pendingNew")?.let(::cardFromState)
                     editorDraft = draft
                     val previous = state.getParcelableArrayList<Bundle>("cards").orEmpty().map(::cardFromState)
                     rebaseDraft(previous, cards)
-                    editCard(draft.index, draft)
+                    showCardEditor(draft)
                 }
             }
             else -> showFeed()
@@ -596,9 +602,9 @@ internal class FeedView(
         val focused = findFocus()
         val description = focused?.contentDescription?.toString()
         val label = (focused as? TextView)?.text?.toString()
-        val scrollY = (screen.getChildAt(screen.childCount - 1) as? ScrollView)?.scrollY ?: 0
+        val scrollY = (screen.getChildAt(1) as? ScrollView)?.scrollY ?: 0
         showCardsManager()
-        val scroll = screen.getChildAt(screen.childCount - 1) as? ScrollView
+        val scroll = screen.getChildAt(1) as? ScrollView
         val text = description ?: label
         if (text == null) {
             scroll?.let { target -> target.post { target.scrollTo(0, scrollY) } }
@@ -695,7 +701,11 @@ internal class FeedView(
         hiddenApps = nextHidden
         appSearch = AppSearch(visible, hiddenApps)
         mediaSettingsView?.updateApps(visible.filter { it.key !in hiddenApps }, invalidate = changed)
-        if (editing) refreshEditor?.invoke() else if (managing && cardsChanged) refreshManagerPreservingFocus() else if (!managing && !mediaSettings) renderResultsPreservingFocus()
+        when {
+            editing -> refreshEditor?.invoke()
+            managing -> if (cardsChanged || changed) refreshManagerPreservingFocus()
+            !mediaSettings -> renderResultsPreservingFocus()
+        }
         screen.visibility = VISIBLE
         resolveSavedActions()
     }
@@ -718,6 +728,7 @@ internal class FeedView(
                 it.key in requested && it.key in currentKeys && it.key.userSerial in eligibleProfileSerials
             }
             appsByKey = appsByKey + accepted.associateBy { it.key }
+            if (managing && accepted.isNotEmpty()) refreshManagerPreservingFocus()
             if (editing) {
                 val draft = editorDraft
                 if (draft != null && accepted.any { it.key in draft.actions || it.key == draft.featured }) {
@@ -733,14 +744,32 @@ internal class FeedView(
     fun handleBack(): Boolean {
         if (mediaSettings) { showCardsManager(); return true }
         if (editing) {
-            if (editorFromManager) showCardsManager() else showFeed()
+            editorDraft?.let { closeCardEditor(it) }
             return true
         }
         if (managing) {
-            showFeed()
+            onCardsManagerClosed?.invoke() ?: showFeed()
             return true
         }
         return false
+    }
+
+    private fun closeCardEditor(draft: EditorDraft) {
+        if (editorDraft !== draft) return
+        when {
+            draft.fromAppSearch -> {
+                invalidateChooser()
+                hideKeyboard()
+                editorDraft = null
+                refreshEditor = null
+                refreshSaveControls = null
+                editing = false
+                screen.removeAllViews()
+                onAppCardEditorClosed?.invoke()
+            }
+            draft.fromManager -> showCardsManager()
+            else -> showFeed()
+        }
     }
 
     fun hideKeyboard() {
@@ -840,6 +869,7 @@ internal class FeedView(
         }
         feedPaints.forEach { (view, paint) -> applyFeedPaint(view, paint) }
         mediaCard.applyFeedColors(feedColors)
+        if (managing) screen.findViewWithTag<FeedMediaCard>(FeedMediaCard::class.java)?.applyFeedColors(feedColors)
         calendarCard.applyFeedColors(feedColors)
         mediaSettingsView?.applyFeedColors(feedColors)
     }
@@ -862,7 +892,11 @@ internal class FeedView(
         }
         when (paint) {
             FeedPaint.CARD -> fill(card)
-            FeedPaint.CANVAS_TEXT -> (view as TextView).setTextColor(text(Color.WHITE, canvas))
+            FeedPaint.CANVAS_TEXT -> {
+                val ink = text(Color.WHITE, canvas)
+                (view as TextView).setTextColor(ink)
+                if (view.compoundDrawableTintList != null) view.compoundDrawableTintList = ColorStateList.valueOf(ink)
+            }
             FeedPaint.CANVAS_MUTED -> (view as TextView).setTextColor(text(MUTED, canvas))
             FeedPaint.CARD_TEXT -> (view as TextView).setTextColor(text(Color.WHITE, card))
             FeedPaint.CARD_MUTED -> (view as TextView).setTextColor(text(MUTED, card))
@@ -973,31 +1007,63 @@ internal class FeedView(
         setBackgroundColor(editorBackground)
         onLightSystemBars(!darkEditor)
         screen.addView(row().apply {
-            setPaddingRelative(0, dp(12), 0, dp(8))
-            addView(button(if (layoutDirection == LAYOUT_DIRECTION_RTL) "→" else "←", Color.TRANSPARENT, editorText) {
-                showFeed()
-            }.apply { contentDescription = context.getString(R.string.feed_back) }, LinearLayout.LayoutParams(dp(48), dp(56)))
+            addView(android.widget.ImageButton(context).apply {
+                setImageResource(R.drawable.ic_settings_back)
+                imageTintList = ColorStateList.valueOf(editorText)
+                setBackgroundResource(R.drawable.app_tile_states)
+                contentDescription = context.getString(R.string.settings_style_back)
+                setOnClickListener { handleBack() }
+            }, LinearLayout.LayoutParams(dp(48), dp(48)))
             addView(label(context.getString(R.string.feed_cards_manager), 22f, editorText).apply {
-                setTypeface(typeface, Typeface.BOLD)
-            }, LinearLayout.LayoutParams(0, dp(56), 1f))
+                typeface = resources.getFont(R.font.inter_regular)
+                minimumHeight = dp(64)
+                ViewCompat.setAccessibilityHeading(this, true)
+            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         })
         val list = column()
-        list.addView(row().apply {
-            addView(label(context.getString(R.string.feed_media_title), 18f, editorText),
-                LinearLayout.LayoutParams(0, dp(56), 1f))
-            addView(button("⚙", Color.TRANSPARENT, editorText) { showMediaSettings() }.apply {
-                contentDescription = context.getString(R.string.feed_media_settings)
-            }, LinearLayout.LayoutParams(dp(48), dp(56)))
-        }, margins(after = 8))
+        fun editRow(title: String, description: String, open: () -> Unit) {
+            list.addView(button(title, Color.TRANSPARENT, editorText, open).apply {
+                contentDescription = description
+                gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                typeface = resources.getFont(R.font.inter_medium)
+                maxLines = Int.MAX_VALUE
+                setPaddingRelative(dp(4), dp(8), dp(12), dp(8))
+                val gear = requireNotNull(context.getDrawable(R.drawable.ic_home_edit_settings)).mutate()
+                gear.setTint(editorText)
+                gear.setBounds(0, 0, dp(24), dp(24))
+                setCompoundDrawablesRelative(null, null, gear, null)
+                compoundDrawablePadding = dp(12)
+            }, margins(before = 8))
+        }
+        val media = context.getString(R.string.feed_media_settings)
+        editRow(media, media) { showMediaSettings() }
+        list.addView(FeedMediaCard(context, preview = true).apply {
+            tag = FeedMediaCard::class.java
+            applyFeedColors(feedColors)
+        }, margins(after = 16))
         list.addView(button(context.getString(R.string.feed_calendar_title), editorSurface, editorText) {
             query.setText(context.getString(R.string.feed_calendar_title))
             showFeed()
         }, margins(after = 8))
         cards.forEachIndexed { index, card ->
-            list.addView(button(card.name, editorSurface, editorText) { editCard(index) }, margins(after = 8))
+            editRow(card.name, context.getString(R.string.feed_edit_card, card.name)) {
+                if (managing && cards.getOrNull(index) == card) editCard(index)
+            }
+            val panel = cardPanel()
+            addCardContent(panel, card)
+            if (panel.childCount > 0) list.addView(panel, margins(after = 8))
         }
-        list.addView(button(context.getString(R.string.feed_add_card), editorSurface, editorText) { editCard(null) }, margins(before = 8))
         addScroll(list)
+        screen.addView(button(context.getString(R.string.feed_add_card), editorSurface, editorText) {
+            editCard(null)
+        }.apply {
+            maxLines = Int.MAX_VALUE
+            minimumHeight = dp(56)
+            setPaddingRelative(dp(20), dp(8), dp(20), dp(8))
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            gravity = Gravity.END
+            topMargin = dp(8)
+        })
         requestFocus()
     }
 
@@ -1088,9 +1154,10 @@ internal class FeedView(
         }
         val extras = column()
         searchExtras = extras
-        val calculated = populateSearchExtras(
+        val microresults = LauncherSearchPreferences(context).microresultsEnabled
+        val localResult = populateSearchExtras(
             extras, rawQuery, searchDrawerPreferences.externalSearchActions && hasWindowFocus(),
-            LauncherSearchPreferences(context).microresultsEnabled, Color.WHITE,
+            microresults, Color.WHITE,
             providerCache, { if (searchDrawerPreferences.externalSearchActions && hasWindowFocus()) eligibleProfileSerials else emptySet() },
             { activeQuery },
             { if (isAttachedToWindow && !editing && !managing && !mediaSettings) renderResults() },
@@ -1104,7 +1171,7 @@ internal class FeedView(
             results.addView(mediaCard, margins(before = 8))
             matched = true
         }
-        if (searchKey(context.getString(R.string.feed_calendar_title)).contains(needle) || "calendar".contains(needle)) {
+        if (calendarSearchMatches(rawQuery, context.getString(R.string.feed_calendar_title))) {
             results.addView(calendarCard, margins(before = 8))
             matched = true
         }
@@ -1119,7 +1186,7 @@ internal class FeedView(
         for (app in apps) {
             results.addView(appButton(app, SURFACE, Color.WHITE) { onLaunch(app) }.feedPaint(FeedPaint.CHIP), margins(after = 4))
         }
-        if (!matched && apps.isEmpty() && !calculated) {
+        if (!matched && apps.isEmpty() && localResult == null) {
             results.addView(label(context.getString(R.string.feed_no_results), 16f, MUTED).feedPaint(FeedPaint.CANVAS_MUTED).apply {
                 gravity = Gravity.CENTER
             }, margins(64, before = 12))
@@ -1127,11 +1194,13 @@ internal class FeedView(
         restoreResultFocus()
     }
 
+    private fun cardPanel() = column().apply {
+        background = rounded(SURFACE, 16)
+        setPaddingRelative(dp(12), dp(4), dp(12), dp(8))
+    }.feedPaint(FeedPaint.CARD)
+
     private fun addResultCard(index: Int, card: FeedCard) {
-        val panel = column().apply {
-            background = rounded(SURFACE, 16)
-            setPaddingRelative(dp(12), dp(4), dp(12), dp(8))
-        }.feedPaint(FeedPaint.CARD)
+        val panel = cardPanel()
         val heading = row()
         heading.addView(label(card.name, 18f, Color.WHITE).feedPaint(FeedPaint.CARD_TEXT).apply { setTypeface(typeface, Typeface.BOLD) },
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
@@ -1139,39 +1208,85 @@ internal class FeedView(
             contentDescription = context.getString(R.string.feed_edit_card, card.name)
         }, LinearLayout.LayoutParams(dp(48), dp(48)))
         panel.addView(heading)
-        card.featured?.takeIf { it.userSerial in eligibleProfileSerials }?.let { key ->
-            val app = appsByKey[key]
-            if (app != null) panel.addView(appButton(app, 0xff31394d.toInt(), Color.WHITE) { onLaunch(app) }.feedPaint(FeedPaint.CARD_CHIP),
-                margins(after = 4))
-            else panel.addView(label(unavailable(key), 14f, MUTED).feedPaint(FeedPaint.CARD_MUTED), margins(after = 4))
-        }
-        for (key in card.actions.filter { it.userSerial in eligibleProfileSerials }) {
-            val app = appsByKey[key]
-            if (app != null) panel.addView(appButton(app, 0xff31394d.toInt(), Color.WHITE) { onLaunch(app) }.feedPaint(FeedPaint.CARD_CHIP),
-                margins(after = 4))
-            else panel.addView(label(unavailable(key), 14f, MUTED).feedPaint(FeedPaint.CARD_MUTED), margins(after = 4))
-        }
+        addCardContent(panel, card)
         results.addView(panel, margins(before = 8))
     }
 
-    private fun editCard(index: Int?, restored: EditorDraft? = null) {
+    private fun addCardContent(panel: LinearLayout, card: FeedCard) {
+        val generation = screenGeneration
+        fun add(key: AppKey) {
+            if (key.userSerial !in eligibleProfileSerials) return
+            val app = appsByKey[key]
+            if (managing && (key in hiddenApps || (key.shortcutId != null && app == null))) return
+            if (app != null) panel.addView(appButton(app, 0xff31394d.toInt(), Color.WHITE) {
+                if (generation == screenGeneration && card in cards && (!managing || key !in hiddenApps)) onLaunch(app)
+            }.feedPaint(FeedPaint.CARD_CHIP), margins(after = 4))
+            else panel.addView(label(unavailable(key), 14f, MUTED).feedPaint(FeedPaint.CARD_MUTED), margins(after = 4))
+        }
+        card.featured?.let(::add)
+        card.actions.forEach(::add)
+    }
+
+    private fun cardApp(key: AppKey): LauncherApp? = appsByKey[key]?.takeIf {
+        key.shortcutId == null && key.legacyId == null && key !in hiddenApps && key.userSerial in eligibleProfileSerials
+    }
+
+    internal fun editAppCard(app: LauncherApp): Boolean {
+        if (editing || mediaSettings) return false
+        val current = cardApp(app.key) ?: return false
+        refreshSavedCards()
+        val index = cards.indexOfFirst { it.featured == current.key }.takeIf { it >= 0 }
+        editCard(index, current)
+        return true
+    }
+
+    private fun editCard(index: Int?, app: LauncherApp? = null) {
+        val existing = index?.let(cards::getOrNull)
+        showCardEditor(EditorDraft(
+            index, managing && app == null, existing, existing?.name ?: app?.label.orEmpty(),
+            existing?.actions?.toMutableList() ?: mutableListOf(), existing?.featured ?: app?.key,
+            fromAppSearch = app != null, sourceApp = app?.key,
+        ))
+    }
+
+    private fun canEditCard(draft: EditorDraft): Boolean =
+        !draft.fromAppSearch || draft.sourceApp?.let(::cardApp) != null
+
+    private fun showCardEditor(draft: EditorDraft) {
         restoredResultFocus = null
         screenGeneration++
         invalidateChooser()
         invalidateShortcutSuggestions()
-        val existing = index?.let(cards::getOrNull)
-        val draft = restored ?: EditorDraft(
-            index, managing, existing, existing?.name.orEmpty(),
-            existing?.actions?.toMutableList() ?: mutableListOf(), existing?.featured,
-        )
         editorDraft = draft
         hideKeyboard()
-        editorFromManager = draft.fromManager
         managing = false
         editing = true
         screen.removeAllViews()
         setBackgroundColor(editorBackground)
         onLightSystemBars(!darkEditor)
+        val save = button(context.getString(R.string.feed_save), editorSurface, editorText) { saveCard(draft, delete = false) }
+        screen.addView(row().apply {
+            setPaddingRelative(0, dp(12), 0, dp(8))
+            addView(button(if (layoutDirection == LAYOUT_DIRECTION_RTL) "→" else "←", Color.TRANSPARENT, editorText) {
+                closeCardEditor(draft)
+            }.apply {
+                contentDescription = context.getString(if (draft.fromAppSearch) R.string.settings_style_back else R.string.feed_back)
+            }, LinearLayout.LayoutParams(dp(48), dp(56)))
+            addView(label(context.getString(R.string.feed_card_details), 22f, editorText).apply {
+                setTypeface(typeface, Typeface.BOLD)
+            }, LinearLayout.LayoutParams(0, dp(56), 1f))
+            addView(save)
+        })
+        // The draft name can contain the original app label even after replacing its featured item.
+        if (!canEditCard(draft)) {
+            save.isEnabled = false
+            save.alpha = 0.48f
+            screen.addView(label(context.getString(R.string.menu_action_unavailable), 16f, editorText))
+            refreshSaveControls = null
+            refreshEditor = { if (canEditCard(draft)) showCardEditor(draft) }
+            requestFocus()
+            return
+        }
         val actions = draft.actions
         var featured = draft.featured
         val name = input(R.string.feed_card_name, editorText, editorText).apply {
@@ -1187,7 +1302,6 @@ internal class FeedView(
             minimumHeight = dp(112)
         }
         val actionRows = column()
-        val save = button(context.getString(R.string.feed_save), editorSurface, editorText) { saveCard(draft, delete = false) }
         var deleteButton: TextView? = null
         lateinit var redraw: () -> Unit
         lateinit var refresh: () -> Unit
@@ -1246,7 +1360,9 @@ internal class FeedView(
         }
         fun refreshPreview() {
             preview.removeAllViews()
-            if (name.text.isNotBlank()) preview.addView(label(name.text.toString(), 18f, editorText))
+            if (name.text.isNotBlank() && name.text.toString() != appsByKey[featured]?.label) {
+                preview.addView(label(name.text.toString(), 18f, editorText))
+            }
             (listOfNotNull(featured) + actions).filter { it.userSerial in eligibleProfileSerials }.forEach { key ->
                 val app = appsByKey[key]
                 if (app != null) preview.addView(appButton(app, editorSurface, editorText) { onLaunch(app) }, margins(before = 4))
@@ -1287,16 +1403,6 @@ internal class FeedView(
             addAction.visibility = if (actions.size < FeedCard.MAX_ACTIONS) View.VISIBLE else View.GONE
             refreshPreview()
         }
-        screen.addView(row().apply {
-            setPaddingRelative(0, dp(12), 0, dp(8))
-            addView(button(if (layoutDirection == LAYOUT_DIRECTION_RTL) "→" else "←", Color.TRANSPARENT, editorText) {
-                if (editorFromManager) showCardsManager() else showFeed()
-            }.apply { contentDescription = context.getString(R.string.feed_back) }, LinearLayout.LayoutParams(dp(48), dp(56)))
-            addView(label(context.getString(R.string.feed_card_details), 22f, editorText).apply {
-                setTypeface(typeface, Typeface.BOLD)
-            }, LinearLayout.LayoutParams(0, dp(56), 1f))
-            addView(save)
-        })
         editor.addView(preview, margins(before = 18, after = 28))
         editor.addView(name, margins(56, after = 28))
         editor.addView(label(context.getString(R.string.feed_featured), 16f, editorText).apply {
@@ -1330,7 +1436,11 @@ internal class FeedView(
         name.doAfterTextChanged { draft.name = it?.toString().orEmpty(); refreshPreview() }
         requestFocus()
         var editorResolutionGeneration = -1
-        refresh = {
+        refresh = refresh@{
+            if (!canEditCard(draft)) {
+                showCardEditor(draft)
+                return@refresh
+            }
             redraw()
             val generation = submissionGeneration
             if (editorResolutionGeneration != generation) {
@@ -1363,7 +1473,7 @@ internal class FeedView(
     }
 
     private fun saveCard(draft: EditorDraft, delete: Boolean) {
-        if (cardSavePending || externalSaveInProgress || !editing || editorDraft !== draft) return
+        if (cardSavePending || externalSaveInProgress || !editing || editorDraft !== draft || !canEditCard(draft)) return
         val index = draft.index
         if (delete && index == null) return
         val generation = screenGeneration
@@ -1391,9 +1501,7 @@ internal class FeedView(
                         }
                     }
                     val now = FeedCard(draft.name, draft.actions.toList(), draft.featured)
-                    if (now == submitted) {
-                        if (draft.fromManager) showCardsManager() else showFeed()
-                    }
+                    if (now == submitted) closeCardEditor(draft)
                 }
             } else {
                 draft.pendingNew = null
@@ -1584,11 +1692,7 @@ internal class FeedView(
             invalidateShortcutSuggestions()
             return
         }
-        val shortcuts = snapshot.entries.filterIsInstance<ShortcutSearchEntry.AndroidShortcut>()
-            .filter { (shortcutUsage[it.key]?.count ?: 0) > 0 && shortcutInScope(it) }
-            .sortedWith(compareByDescending<ShortcutSearchEntry.AndroidShortcut> { shortcutUsage[it.key]?.count ?: 0 }
-                .thenByDescending { shortcutUsage[it.key]?.last ?: 0 })
-            .take(feedColumns() * feedPreferences.suggestedShortcutRows)
+        val shortcuts = snapshot.frequentShortcuts(shortcutUsage, feedColumns() * feedPreferences.suggestedShortcutRows, ::shortcutInScope)
         if (shortcuts.isEmpty()) return
         displayedShortcuts = shortcuts
         val grid = suggestionGrid(shortcuts.map { feedShortcutButton(it, snapshot) }, feedColumns())

@@ -6,6 +6,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.vladon.vesna.launcher.apps.AppKey
 import dev.vladon.vesna.launcher.apps.LauncherApp
+import dev.vladon.vesna.launcher.data.FolderEntity
 import dev.vladon.vesna.launcher.data.LauncherDatabase
 import dev.vladon.vesna.launcher.data.WorkspaceItemEntity
 import dev.vladon.vesna.launcher.data.toDomain
@@ -42,11 +43,19 @@ class ConfiguredShortcutPlacementTest {
         ApplicationProvider.getApplicationContext<Context>().deleteSharedPreferences(preferences)
     }
 
-    private suspend fun place(item: WorkspaceItem = action, validate: () -> Boolean = { true }) =
-        repository.placeConfiguredShortcut(source, sourceId, 0, DEFAULT_WORKSPACE_PAGE_ID, item, access, 0, validate)
+    private suspend fun place(
+        anchor: ConfiguredShortcutAnchor? = ConfiguredShortcutAnchor(sourceId, 0),
+        pageId: Long = DEFAULT_WORKSPACE_PAGE_ID,
+        item: WorkspaceItem = action,
+        validate: () -> Boolean = { true },
+    ) = repository.placeConfiguredShortcut(source, anchor, pageId, item, access, 0, validate)
 
-    private suspend fun preflight(item: WorkspaceItem = action, validate: () -> Boolean = { true }) =
-        repository.checkConfiguredShortcut(source, sourceId, 0, DEFAULT_WORKSPACE_PAGE_ID, item, access, 0, validate)
+    private suspend fun preflight(
+        anchor: ConfiguredShortcutAnchor? = ConfiguredShortcutAnchor(sourceId, 0),
+        pageId: Long = DEFAULT_WORKSPACE_PAGE_ID,
+        item: WorkspaceItem = action,
+        validate: () -> Boolean = { true },
+    ) = repository.checkConfiguredShortcut(source, anchor, pageId, item, access, 0, validate)
 
     @Test fun preflightDoesNotInsertAndCommitUsesFirstFreeCell() = runBlocking {
         assertEquals(AppActionPinResult.PINNED, preflight())
@@ -56,6 +65,95 @@ class ConfiguredShortcutPlacementTest {
         assertEquals(1, rows.size)
         assertEquals(1, rows.single().cellIndex)
         assertEquals(setOf("configured"), repository.shortcutIds(source.packageName, 0))
+    }
+
+    @Test fun workspaceAnchorRequiresTheSamePageCellAndOrdinaryApp() = runBlocking {
+        val page = checkNotNull(repository.createPage())
+        assertEquals(AppActionPinResult.UNAVAILABLE, preflight(pageId = page))
+        assertEquals(AppActionPinResult.PINNED, preflight())
+        val dao = db.workspaceItemDao()
+        dao.updateCellIndex(sourceId, 1)
+        assertEquals(AppActionPinResult.UNAVAILABLE, place())
+        val pin = dao.getAll().single()
+        val otherId = dao.insert(pin.copy(id = 0, cellIndex = 0, userSerial = 1))
+        assertEquals(AppActionPinResult.UNAVAILABLE, place(ConfiguredShortcutAnchor(otherId, 0)))
+        val actionId = dao.insert(pin.copy(id = 0, cellIndex = 2, shortcutId = "existing"))
+        val shortcut = source.copy(shortcutId = "existing")
+        val before = dao.getAll()
+        val result = repository.placeConfiguredShortcut(
+            shortcut, ConfiguredShortcutAnchor(actionId, 2), DEFAULT_WORKSPACE_PAGE_ID, action, access, 0,
+        ) { true }
+        assertEquals(AppActionPinResult.UNAVAILABLE, result)
+        assertEquals(before, dao.getAll())
+    }
+
+    @Test fun dockAnchorRequiresTheSameSlotAndContainerAndPlacesOnSelectedPage() = runBlocking {
+        val page = checkNotNull(repository.createPage())
+        assertTrue(repository.selectPage(page))
+        val dao = db.workspaceItemDao()
+        val anchor = ConfiguredShortcutAnchor(sourceId, 2, Container.DOCK)
+        dao.updatePlacement(sourceId, Container.DOCK.name, 2, null)
+        assertEquals(AppActionPinResult.PINNED, preflight(anchor, page))
+        dao.updatePlacement(sourceId, Container.WORKSPACE.name, 2, page)
+        assertEquals(AppActionPinResult.UNAVAILABLE, place(anchor, page))
+        dao.updatePlacement(sourceId, Container.DOCK.name, 3, null)
+        assertEquals(AppActionPinResult.UNAVAILABLE, place(anchor, page))
+        val moved = dao.getAll().single()
+        assertEquals(AppActionPinResult.PINNED, place(anchor.copy(cell = 3), page))
+        val rows = dao.getAll()
+        assertEquals(moved, rows.single { it.id == sourceId })
+        val placed = rows.single { it.shortcutId == "configured" }
+        assertEquals(Container.WORKSPACE.name, placed.container)
+        assertEquals(page, placed.pageId)
+        assertEquals(0, placed.cellIndex)
+    }
+
+    @Test fun folderAnchorTracksExactFolderPositionInsteadOfMemberRank() = runBlocking {
+        val folders = db.folderDao()
+        val folderId = folders.insert(FolderEntity(title = "Apps", cellIndex = 0, exactX = 0.25f, exactY = 0.5f))
+        val dao = db.workspaceItemDao()
+        dao.updateFolder(sourceId, folderId)
+        dao.updateCellIndex(sourceId, 1)
+        val member = dao.getAll().single()
+        dao.insert(member.copy(id = 0, cellIndex = 0, className = "Other"))
+        val anchor = ConfiguredShortcutAnchor(sourceId, 0, folderId = folderId, exactX = 0.25f, exactY = 0.5f)
+        assertEquals(AppActionPinResult.UNAVAILABLE, preflight(anchor, checkNotNull(repository.createPage())))
+        assertEquals(AppActionPinResult.PINNED, preflight(anchor))
+        folders.updateWorkspacePosition(folderId, 0, DEFAULT_WORKSPACE_PAGE_ID, 0.75f, 0.5f)
+        assertEquals(AppActionPinResult.UNAVAILABLE, place(anchor))
+        val current = anchor.copy(exactX = 0.75f)
+        assertEquals(AppActionPinResult.UNAVAILABLE, place(current.copy(exactY = 0.75f)))
+        assertEquals(AppActionPinResult.PINNED, place(current))
+        val rows = dao.getAll()
+        assertEquals(member, rows.single { it.id == sourceId })
+        val placed = rows.single { it.shortcutId == "configured" }
+        assertEquals(null, placed.folderId)
+        assertEquals(2, placed.cellIndex)
+    }
+
+    @Test fun dockFolderAnchorDoesNotFollowAMemberOrAcceptItsReplacement() = runBlocking {
+        val folders = db.folderDao()
+        val folder = FolderEntity(title = "Favorites", cellIndex = 2, container = Container.DOCK.name, pageId = null)
+        val folderId = folders.insert(folder)
+        val dao = db.workspaceItemDao()
+        dao.updateFolder(sourceId, folderId)
+        val member = dao.getAll().single()
+        dao.insert(member.copy(id = 0, cellIndex = 1, className = "Other"))
+        val anchor = ConfiguredShortcutAnchor(sourceId, 2, Container.DOCK, folderId)
+        assertEquals(AppActionPinResult.PINNED, preflight(anchor))
+        folders.update(folder.copy(id = folderId, cellIndex = 3))
+        assertEquals(AppActionPinResult.UNAVAILABLE, place(anchor))
+        val moved = anchor.copy(cell = 3)
+        assertEquals(AppActionPinResult.PINNED, preflight(moved))
+        dao.updatePlacement(sourceId, Container.WORKSPACE.name, 3, DEFAULT_WORKSPACE_PAGE_ID)
+        val replacement = dao.insert(member.copy(id = 0))
+        val before = dao.getAll()
+        assertEquals(AppActionPinResult.UNAVAILABLE, place(moved))
+        assertEquals(before, dao.getAll())
+        assertEquals(AppActionPinResult.PINNED, place(moved.copy(pinId = replacement)))
+        val placed = dao.getAll().single { it.shortcutId == "configured" }
+        assertEquals(DEFAULT_WORKSPACE_PAGE_ID, placed.pageId)
+        assertEquals(0, placed.cellIndex)
     }
 
     @Test fun fullPageAndRecreatedSourceAreRejected() = runBlocking {
@@ -125,19 +223,29 @@ class ConfiguredShortcutPlacementTest {
 
     @Test fun catalogOriginPlacesShortcutWithoutAppPin() = runBlocking {
         db.workspaceItemDao().deleteById(sourceId)
-        assertEquals(AppActionPinResult.PINNED, repository.checkConfiguredShortcut(source, null, null, DEFAULT_WORKSPACE_PAGE_ID, action, access, 0) { true })
-        assertEquals(AppActionPinResult.PINNED, repository.placeConfiguredShortcut(source, null, null, DEFAULT_WORKSPACE_PAGE_ID, action, access, 0) { true })
-        val rows = db.workspaceItemDao().getAll()
-        assertEquals(1, rows.size)
-        val placed = rows.single().toDomain()
+        val page = checkNotNull(repository.createPage())
+        assertTrue(repository.selectPage(page))
+        assertEquals(AppActionPinResult.PINNED, preflight(null, page))
+        assertEquals(AppActionPinResult.PINNED, place(null, page))
+        val placed = db.workspaceItemDao().getAll().single().toDomain()
+        assertEquals(page, placed.pageId)
         assertEquals(0, placed.cellIndex)
         assertEquals(action.key, placed.key)
+    }
+
+    @Test fun unanchoredCommitDoesNotFallBackWhenTheSelectedPageDisappears() = runBlocking {
+        val page = checkNotNull(repository.createPage())
+        assertTrue(repository.selectPage(page))
+        assertEquals(AppActionPinResult.PINNED, preflight(null, page))
+        assertTrue(repository.removeEmptyPage(page))
+        assertEquals(AppActionPinResult.UNAVAILABLE, place(null, page))
+        assertEquals(listOf(sourceId), db.workspaceItemDao().getAll().map { it.id })
     }
 
     @Test fun catalogOriginPlacesLegacyShortcutWithoutAppPin() = runBlocking {
         db.workspaceItemDao().deleteById(sourceId)
         val legacy = WorkspaceItem(0, source.copy(legacyId = java.util.UUID.randomUUID().toString()), Container.WORKSPACE, 0)
-        assertEquals(AppActionPinResult.PINNED, repository.placeConfiguredShortcut(source, null, null, DEFAULT_WORKSPACE_PAGE_ID, legacy, access, 0) { true })
+        assertEquals(AppActionPinResult.PINNED, place(null, item = legacy))
         val restored = db.workspaceItemDao().getAll().single().toDomain()
         assertEquals(legacy.key, restored.key)
         assertEquals(0, restored.cellIndex)
@@ -146,7 +254,7 @@ class ConfiguredShortcutPlacementTest {
     @Test fun catalogOriginRollsBackWhenAvailabilityChangesDuringInsert() = runBlocking {
         db.workspaceItemDao().deleteById(sourceId)
         var validations = 0
-        assertEquals(AppActionPinResult.UNAVAILABLE, repository.placeConfiguredShortcut(source, null, null, DEFAULT_WORKSPACE_PAGE_ID, action, access, 0) { ++validations <= 2 })
+        assertEquals(AppActionPinResult.UNAVAILABLE, place(null) { ++validations <= 2 })
         assertEquals(3, validations)
         assertTrue(db.workspaceItemDao().getAll().isEmpty())
     }
@@ -160,15 +268,13 @@ class ConfiguredShortcutPlacementTest {
         )
         for (key in changedKeys) {
             val changed = action.copy(key = key)
-            assertEquals(AppActionPinResult.UNAVAILABLE, repository.checkConfiguredShortcut(source, null, null, DEFAULT_WORKSPACE_PAGE_ID, changed, access, 0) { true })
-            assertEquals(AppActionPinResult.UNAVAILABLE, repository.placeConfiguredShortcut(source, null, null, DEFAULT_WORKSPACE_PAGE_ID, changed, access, 0) { true })
+            assertEquals(AppActionPinResult.UNAVAILABLE, preflight(null, item = changed))
+            assertEquals(AppActionPinResult.UNAVAILABLE, place(null, item = changed))
         }
-        assertEquals(AppActionPinResult.UNAVAILABLE, repository.checkConfiguredShortcut(source, sourceId, null, DEFAULT_WORKSPACE_PAGE_ID, action, access, 0) { true })
-        assertEquals(AppActionPinResult.UNAVAILABLE, repository.placeConfiguredShortcut(source, null, 0, DEFAULT_WORKSPACE_PAGE_ID, action, access, 0) { true })
         var available = true
-        assertEquals(AppActionPinResult.PINNED, repository.checkConfiguredShortcut(source, null, null, DEFAULT_WORKSPACE_PAGE_ID, action, access, 0) { available })
+        assertEquals(AppActionPinResult.PINNED, preflight(null) { available })
         available = false
-        assertEquals(AppActionPinResult.UNAVAILABLE, repository.placeConfiguredShortcut(source, null, null, DEFAULT_WORKSPACE_PAGE_ID, action, access, 0) { available })
+        assertEquals(AppActionPinResult.UNAVAILABLE, place(null) { available })
         assertTrue(db.workspaceItemDao().getAll().isEmpty())
     }
 
@@ -178,16 +284,17 @@ class ConfiguredShortcutPlacementTest {
             db.workspaceItemDao().insert(WorkspaceItemEntity(packageName = "filler", className = "A$cell", container = "WORKSPACE", cellIndex = cell))
         }
         val existing = db.workspaceItemDao().getAll()
-        assertEquals(AppActionPinResult.FULL, repository.checkConfiguredShortcut(source, null, null, DEFAULT_WORKSPACE_PAGE_ID, action, access, 0) { true })
-        assertEquals(AppActionPinResult.FULL, repository.placeConfiguredShortcut(source, null, null, DEFAULT_WORKSPACE_PAGE_ID, action, access, 0) { true })
+        assertEquals(AppActionPinResult.FULL, preflight(null))
+        assertEquals(AppActionPinResult.FULL, place(null))
         assertEquals(existing, db.workspaceItemDao().getAll())
         db.workspaceItemDao().deleteById(existing.first().id)
         val remaining = db.workspaceItemDao().getAll()
-        assertEquals(AppActionPinResult.PINNED, repository.checkConfiguredShortcut(source, null, null, DEFAULT_WORKSPACE_PAGE_ID, action, access, 0) { true })
+        assertEquals(AppActionPinResult.PINNED, preflight(null))
         access.generation.incrementAndGet()
-        assertEquals(AppActionPinResult.UNAVAILABLE, repository.placeConfiguredShortcut(source, null, null, DEFAULT_WORKSPACE_PAGE_ID, action, access, 0) { true })
+        assertEquals(AppActionPinResult.UNAVAILABLE, place(null))
         assertEquals(remaining, db.workspaceItemDao().getAll())
     }
+
 
     @Test fun legacyMarkerIdentityRoundTripsThroughRoom() = runBlocking {
         val legacyId = java.util.UUID.randomUUID().toString()

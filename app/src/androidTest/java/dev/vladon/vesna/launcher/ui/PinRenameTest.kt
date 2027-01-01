@@ -37,12 +37,15 @@ import dev.vladon.vesna.launcher.apps.LauncherApp
 import dev.vladon.vesna.launcher.data.FolderEntity
 import dev.vladon.vesna.launcher.data.GestureTargetStore
 import dev.vladon.vesna.launcher.data.LauncherDatabase
+import dev.vladon.vesna.launcher.data.WidgetEntity
 import dev.vladon.vesna.launcher.data.PinIconOverride
 import dev.vladon.vesna.launcher.data.parsePinIconOverride
 import dev.vladon.vesna.launcher.data.WorkspaceItemEntity
 import dev.vladon.vesna.launcher.data.WorkspacePageEntity
 import dev.vladon.vesna.launcher.data.drawerProfileAccess
 import dev.vladon.vesna.launcher.settings.DrawerPreferences
+import dev.vladon.vesna.launcher.settings.AppearancePreferences
+import dev.vladon.vesna.launcher.settings.ThemeMode
 import dev.vladon.vesna.launcher.settings.FolderMode
 import dev.vladon.vesna.launcher.settings.FolderPreferences
 import dev.vladon.vesna.launcher.settings.PopupActionVisibility
@@ -54,12 +57,15 @@ import dev.vladon.vesna.launcher.workspace.DockIdentity
 import dev.vladon.vesna.launcher.workspace.DockPages
 import dev.vladon.vesna.launcher.workspace.LauncherController
 import dev.vladon.vesna.launcher.workspace.LauncherUiState
+import dev.vladon.vesna.launcher.workspace.WidgetFixtureProvider
+import dev.vladon.vesna.launcher.workspace.WidgetHostManager
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -1329,6 +1335,8 @@ class PinRenameTest {
             val savedPreferences = f.prefs.all.filterKeys { it in popupKeys }
             var previousTouchMode: Boolean? = null
             var destinationPage: Long? = null
+            var displacedDockItem: WorkspaceItemEntity? = null
+            var displacedDockFolder: FolderEntity? = null
             try {
                 popupPreferences.setActions(PopupActionVisibility(uninstallHome = false, uninstallDrawer = false,
                     storeHome = false, storeDrawer = false, hideDrawer = false))
@@ -1337,6 +1345,16 @@ class PinRenameTest {
                 val widgetContent = requireNotNull(loadAppWidgetPicker(f.context, f.app.key))
                 assertTrue("The app has real widgets, like Photos", widgetContent.widgets.isNotEmpty())
                 assertTrue("The app publishes no shortcuts", f.controller.appActions(f.app).isEmpty())
+                val graph = VesnaApplication.graph(f.context)
+                val widgetHost = WidgetHostManager(f.context, graph.widgetDao)
+                val provider = android.content.ComponentName(f.context, WidgetFixtureProvider::class.java)
+                val widget = widgetContent.widgets.first { it.info.provider == provider }
+                assertTrue(widgetContent.widgets.all {
+                    it.info.provider.packageName == f.app.key.packageName && it.info.profile == android.os.Process.myUserHandle()
+                })
+                assertTrue(widgetContent.shortcuts.all {
+                    it.componentName.packageName == f.app.key.packageName && it.user == android.os.Process.myUserHandle()
+                })
 
                 val beforeDock = f.controller.state.value
                 val fillIds = mutableListOf<Long>()
@@ -1356,6 +1374,27 @@ class PinRenameTest {
                     }
                     val pages = f.db.workspacePageDao()
                     destinationPage = pages.insert(WorkspacePageEntity(rank = pages.getAll().last().rank + 1))
+                    if (fillIds.isEmpty()) {
+                        when (val entry = beforeDock.dock.entryAt(0)) {
+                            is DockEntry.App -> {
+                                val item = f.db.workspaceItemDao().getAll().first { it.id == entry.pin.id }
+                                displacedDockItem = item
+                                f.db.workspaceItemDao().updatePlacement(item.id, Container.WORKSPACE.name, 1, requireNotNull(destinationPage))
+                            }
+                            is DockEntry.Folder -> {
+                                val folder = requireNotNull(f.db.folderDao().getById(entry.folder.id))
+                                displacedDockFolder = folder
+                                f.db.folderDao().update(folder.copy(container = Container.WORKSPACE.name, cellIndex = 1, pageId = requireNotNull(destinationPage), exactX = null, exactY = null))
+                            }
+                            else -> throw AssertionError("The full dock slot has no entry")
+                        }
+                        val id = f.db.workspaceItemDao().insert(WorkspaceItemEntity(
+                            packageName = f.app.key.packageName, className = f.app.key.className,
+                            userSerial = f.app.key.userSerial, container = Container.DOCK.name, cellIndex = 0,
+                        ))
+                        fillIds += id
+                        f.ids += id
+                    }
                 }
                 val targetPage = requireNotNull(destinationPage)
                 awaitState(f.controller, "full dock and destination page") { state ->
@@ -1383,9 +1422,18 @@ class PinRenameTest {
                             } }.firstOrNull()
                     }
                     fun tile(cell: Int, action: (AppIconView) -> Unit) {
-                        scenario.onActivity { activity ->
-                            action(requireNotNull(activity.findViewById<WorkspaceView>(R.id.workspace)
-                                .findChildForCell(cell)) as AppIconView)
+                        val pinId = if (cell == 0) f.firstId else f.secondId
+                        await("Workspace pin $pinId is rendered in cell $cell") {
+                            var ready = false
+                            scenario.onActivity { activity ->
+                                val workspace = activity.findViewById<WorkspaceView>(R.id.workspace)
+                                val icon = workspace.findChildForCell(cell) as? AppIconView
+                                if (icon != null && icon.isShown && (workspace.contentAt(cell) as? CellContent.App)?.pinId == pinId) {
+                                    action(icon)
+                                    ready = true
+                                }
+                            }
+                            ready
                         }
                     }
                     fun open(cell: Int) {
@@ -1401,25 +1449,60 @@ class PinRenameTest {
                         tile(0) { found = it.createAccessibilityNodeInfo().actionList.any { action -> action.id == id } }
                         return found
                     }
+                    suspend fun snapshot() = Triple(widgetHost.host().appWidgetIds.toSet(), graph.widgetDao.all().sortedBy { it.id }, f.db.workspaceItemDao().getAll().sortedBy { it.id })
+                    suspend fun assertScopedPicker(before: Triple<Set<Int>, List<WidgetEntity>, List<WorkspaceItemEntity>>) {
+                        var spans = 0 to 0
+                        scenario.onActivity { spans = it.findViewById<WorkspaceView>(R.id.workspace).defaultWidgetSpans(widget.info) }
+                        assertTrue(requireNotNull(node(f.context.getString(R.string.home_edit_widgets))).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                        val widgetLabel = "${widget.widgetLabel}, ${spans.first} × ${spans.second}"
+                        await("The scoped widget picker opens") { node(widgetLabel) != null }
+                        scenario.onActivity { activity ->
+                            val field = HomeActivity::class.java.getDeclaredField("appWidgetPicker").apply { isAccessible = true }
+                            val picker = field.get(activity) as AppWidgetPickerDialog
+                            fun findScrollView(view: android.view.View): android.widget.ScrollView? {
+                                if (view is android.widget.ScrollView) return view
+                                if (view is android.view.ViewGroup) {
+                                    for (index in 0 until view.childCount) {
+                                        findScrollView(view.getChildAt(index))?.let { return it }
+                                    }
+                                }
+                                return null
+                            }
+                            val scroll = requireNotNull(findScrollView(requireNotNull(picker.window).decorView))
+                            val container = scroll.getChildAt(0) as android.view.ViewGroup
+                            val descriptions = (0 until container.childCount).map { container.getChildAt(it).contentDescription?.toString() }
+                            val workspace = activity.findViewById<WorkspaceView>(R.id.workspace)
+                            val expected = widgetContent.widgets.map { entry ->
+                                val entrySpans = workspace.defaultWidgetSpans(entry.info)
+                                "${entry.widgetLabel}, ${entrySpans.first} × ${entrySpans.second}"
+                            }
+                            assertTrue(descriptions.containsAll(expected))
+                            assertEquals(widgetContent.widgets.size + widgetContent.shortcuts.size, descriptions.size)
+                        }
+                        assertEquals(before, snapshot())
+                        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                        await("The scoped widget picker closes") { node(widgetLabel) == null }
+                        assertEquals(before, snapshot())
+                    }
 
+                    val workspaceBeforePicker = snapshot()
                     open(0)
                     assertTrue(node(f.context.getString(R.string.icon_swipe_edit)) != null)
                     assertTrue(node(f.context.getString(R.string.menu_remove)) != null)
                     val editBounds = android.graphics.Rect().also { requireNotNull(node(f.context.getString(R.string.icon_swipe_edit))).getBoundsInScreen(it) }
                     val infoBounds = android.graphics.Rect().also { requireNotNull(node(f.context.getString(R.string.menu_app_info))).getBoundsInScreen(it) }
+                    val widgetBounds = android.graphics.Rect().also { requireNotNull(node(f.context.getString(R.string.home_edit_widgets))).getBoundsInScreen(it) }
                     val removeBounds = android.graphics.Rect().also { requireNotNull(node(f.context.getString(R.string.menu_remove))).getBoundsInScreen(it) }
                     val iconBounds = android.graphics.Rect()
                     tile(0) { requireNotNull(it.findViewById<android.view.View>(R.id.app_icon)).getGlobalVisibleRect(iconBounds) }
                     if (infoBounds.top >= iconBounds.bottom) {
-                        assertTrue(editBounds.top < infoBounds.top && infoBounds.top < removeBounds.top)
+                        assertTrue(editBounds.top < infoBounds.top && infoBounds.top < widgetBounds.top && widgetBounds.top < removeBounds.top)
                     } else {
-                        assertTrue(removeBounds.top < infoBounds.top && infoBounds.top < editBounds.top)
+                        assertTrue(removeBounds.top < widgetBounds.top && widgetBounds.top < infoBounds.top && infoBounds.top < editBounds.top)
                     }
-                    assertNull("Widgets are not in the plain action list, even for a provider",
-                        node(f.context.getString(R.string.home_edit_widgets)))
                     assertNull(node(f.context.getString(R.string.menu_add_to_dock)))
                     assertNull(node(f.context.getString(R.string.menu_move_to_page)))
-                    dismiss()
+                    assertScopedPicker(workspaceBeforePicker)
                     val editor = PinEditor(scenario)
                     editor.open(0)
                     editor.hideKeyboard()
@@ -1433,6 +1516,9 @@ class PinRenameTest {
                         offered(R.id.workspace_accessibility_move_to_page))
                     assertTrue(f.prefs.edit().putBoolean("workspace_layout_locked", true).commit())
                     await("Locking removes the page-move action") { !offered(R.id.workspace_accessibility_move_to_page) }
+                    open(0)
+                    assertNull(node(f.context.getString(R.string.home_edit_widgets)))
+                    dismiss()
                     tile(0) { assertFalse(it.performAccessibilityAction(R.id.workspace_accessibility_move_to_page, null)) }
                     assertTrue(f.prefs.edit().putBoolean("workspace_layout_locked", false).commit())
                     await("Unlocking restores the page-move action") { offered(R.id.workspace_accessibility_move_to_page) }
@@ -1464,10 +1550,21 @@ class PinRenameTest {
                             addedId
                         } ?: throw AssertionError("Accessible add to dock did not add the pin")
                         f.ids += addedId
+                        fillIds += addedId
                     }
 
+                    await("Home window regains focus before keyboard navigation") {
+                        var focused = false
+                        scenario.onActivity { activity -> focused = activity.window.decorView.hasWindowFocus() }
+                        focused
+                    }
                     instrumentation.setInTouchMode(false)
-                    tile(0) { assertTrue(it.requestFocus()) }
+                    instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_TAB)
+                    tile(0) {
+                        assertFalse("Keyboard navigation must leave touch mode", it.isInTouchMode)
+                        assertTrue(it.requestFocus())
+                        assertTrue(it.isFocused)
+                    }
                     instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_MENU)
                     await("Keyboard opens the workspace popup") { node(f.context.getString(R.string.menu_app_info)) != null }
                     assertTrue("The keyboard menu retains page movement", node(f.context.getString(R.string.menu_move_to_page)) != null)
@@ -1502,43 +1599,42 @@ class PinRenameTest {
                     } ?: throw AssertionError("Remove did not remove the selected workspace pin")
                     assertEquals(f.firstId, f.row(f.firstId)?.id)
 
-                    val dockRow = f.db.workspaceItemDao().getAll().firstOrNull { it.id in fillIds && it.container == Container.DOCK.name }
-                    if (dockRow != null) {
-                        val dockSlot = dockRow.cellIndex
-                        scenario.onActivity { activity ->
-                            activity.findViewById<DockView>(R.id.dock).showPage(DockPages.pageOf(dockSlot))
-                        }
-                        await("The dock tile is visible") {
-                            var shown = false
-                            scenario.onActivity { activity ->
-                                val dock = activity.findViewById<DockView>(R.id.dock)
-                                shown = dock.currentPage == DockPages.pageOf(dockSlot) &&
-                                    dock.getChildAt(DockPages.columnOf(dockSlot))?.isShown == true
-                            }
-                            shown
-                        }
-                        val dockIconBounds = android.graphics.Rect()
+                    val dockRow = requireNotNull(f.db.workspaceItemDao().getAll().firstOrNull { it.id in fillIds && it.container == Container.DOCK.name })
+                    val dockSlot = dockRow.cellIndex
+                    scenario.onActivity { activity ->
+                        activity.findViewById<DockView>(R.id.dock).showPage(DockPages.pageOf(dockSlot))
+                    }
+                    await("The dock tile is visible") {
+                        var shown = false
                         scenario.onActivity { activity ->
                             val dock = activity.findViewById<DockView>(R.id.dock)
-                            val dockTile = requireNotNull(dock.getChildAt(DockPages.columnOf(dockSlot)))
-                            requireNotNull(dockTile.findViewById<android.view.View>(R.id.app_icon))
-                                .getGlobalVisibleRect(dockIconBounds)
-                            assertTrue(dockTile.performAccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, null))
+                            shown = dock.currentPage == DockPages.pageOf(dockSlot) &&
+                                dock.getChildAt(DockPages.columnOf(dockSlot))?.isShown == true
                         }
-                        await("The real dock popup opens") { node(f.context.getString(R.string.menu_app_info)) != null }
-                        assertTrue(node(f.context.getString(R.string.icon_swipe_edit)) != null)
-                        assertTrue(node(f.context.getString(R.string.menu_remove)) != null)
-                        assertNull(node(f.context.getString(R.string.home_edit_widgets)))
-                        val dockEditBounds = android.graphics.Rect().also { requireNotNull(node(f.context.getString(R.string.icon_swipe_edit))).getBoundsInScreen(it) }
-                        val dockInfoBounds = android.graphics.Rect().also { requireNotNull(node(f.context.getString(R.string.menu_app_info))).getBoundsInScreen(it) }
-                        val dockRemoveBounds = android.graphics.Rect().also { requireNotNull(node(f.context.getString(R.string.menu_remove))).getBoundsInScreen(it) }
-                        if (dockInfoBounds.top >= dockIconBounds.bottom) {
-                            assertTrue(dockEditBounds.top < dockInfoBounds.top && dockInfoBounds.top < dockRemoveBounds.top)
-                        } else {
-                            assertTrue(dockRemoveBounds.top < dockInfoBounds.top && dockInfoBounds.top < dockEditBounds.top)
-                        }
-                        dismiss()
+                        shown
                     }
+                    val dockBeforePicker = snapshot()
+                    val dockIconBounds = android.graphics.Rect()
+                    scenario.onActivity { activity ->
+                        val dock = activity.findViewById<DockView>(R.id.dock)
+                        val dockTile = requireNotNull(dock.getChildAt(DockPages.columnOf(dockSlot)))
+                        requireNotNull(dockTile.findViewById<android.view.View>(R.id.app_icon))
+                            .getGlobalVisibleRect(dockIconBounds)
+                        assertTrue(dockTile.performAccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, null))
+                    }
+                    await("The real dock popup opens") { node(f.context.getString(R.string.menu_app_info)) != null }
+                    assertTrue(node(f.context.getString(R.string.icon_swipe_edit)) != null)
+                    assertTrue(node(f.context.getString(R.string.menu_remove)) != null)
+                    val dockEditBounds = android.graphics.Rect().also { requireNotNull(node(f.context.getString(R.string.icon_swipe_edit))).getBoundsInScreen(it) }
+                    val dockInfoBounds = android.graphics.Rect().also { requireNotNull(node(f.context.getString(R.string.menu_app_info))).getBoundsInScreen(it) }
+                    val dockWidgetBounds = android.graphics.Rect().also { requireNotNull(node(f.context.getString(R.string.home_edit_widgets))).getBoundsInScreen(it) }
+                    val dockRemoveBounds = android.graphics.Rect().also { requireNotNull(node(f.context.getString(R.string.menu_remove))).getBoundsInScreen(it) }
+                    if (dockInfoBounds.top >= dockIconBounds.bottom) {
+                        assertTrue(dockEditBounds.top < dockInfoBounds.top && dockInfoBounds.top < dockWidgetBounds.top && dockWidgetBounds.top < dockRemoveBounds.top)
+                    } else {
+                        assertTrue(dockRemoveBounds.top < dockWidgetBounds.top && dockWidgetBounds.top < dockInfoBounds.top && dockInfoBounds.top < dockEditBounds.top)
+                    }
+                    assertScopedPicker(dockBeforePicker)
                 }
             } finally {
                 try {
@@ -1548,6 +1644,18 @@ class PinRenameTest {
                         destinationPage?.let { page ->
                             if (f.row(f.firstId)?.pageId == page) {
                                 f.db.workspaceItemDao().updateWorkspacePosition(f.firstId, 0, f.pageId)
+                            }
+                            if (displacedDockItem != null || displacedDockFolder != null) {
+                                f.db.withTransaction {
+                                    val cells = listOfNotNull(displacedDockItem?.cellIndex, displacedDockFolder?.cellIndex).toSet()
+                                    f.db.workspaceItemDao().getAll().filter {
+                                        it.id in f.ids && it.container == Container.DOCK.name && it.cellIndex in cells
+                                    }.forEach { f.db.workspaceItemDao().deleteById(it.id) }
+                                    displacedDockItem?.let {
+                                        f.db.workspaceItemDao().updatePlacement(it.id, it.container, it.cellIndex, it.pageId, it.exactX, it.exactY)
+                                    }
+                                    displacedDockFolder?.let { f.db.folderDao().update(it) }
+                                }
                             }
                             f.db.workspacePageDao().deleteIfEmpty(page)
                         }
@@ -1564,11 +1672,10 @@ class PinRenameTest {
 
     @Test
     fun workspacePopupForAppWithoutWidgetsOrPublishedShortcutsHasOnlyPrimaryActions() = runBlocking {
-        withFixture(useTestApp = true) { f ->
+        withFixture(usePlainApp = true) { f ->
             val instrumentation = InstrumentationRegistry.getInstrumentation()
             val automation = instrumentation.uiAutomation
-            val manager = f.context.getSystemService(android.appwidget.AppWidgetManager::class.java)
-            assertTrue(manager.getInstalledProvidersForPackage(f.app.key.packageName, Process.myUserHandle()).orEmpty().isEmpty())
+            assertTrue(requireNotNull(loadAppWidgetPicker(f.context, f.app.key)).isEmpty)
             assertTrue(f.controller.appActions(f.app).isEmpty())
             val prefs = PopupMenuPreferences(f.context)
             val keys = listOf(PopupMenuPreferences.UNINSTALL_HOME, PopupMenuPreferences.UNINSTALL_DRAWER,
@@ -1585,6 +1692,18 @@ class PinRenameTest {
                     instrumentation.setInTouchMode(true)
                     f.selectPage()
                     f.awaitPin(0, f.firstId, f.app.label)
+                    await("The rendered pin offers its long-click action") {
+                        var ready = false
+                        scenario.onActivity { activity ->
+                            val workspace = activity.findViewById<WorkspaceView>(R.id.workspace)
+                            val tile = workspace.findChildForCell(0)
+                            ready = (workspace.contentAt(0) as? CellContent.App)?.pinId == f.firstId &&
+                                tile?.isShown == true && tile.hasWindowFocus() && tile.isEnabled &&
+                                !activity.findViewById<DrawerView>(R.id.drawer).profileAccessPending &&
+                                tile.createAccessibilityNodeInfo().actionList.any { it.id == AccessibilityNodeInfo.ACTION_LONG_CLICK }
+                        }
+                        ready
+                    }
                     scenario.onActivity { activity ->
                         assertTrue(requireNotNull(activity.findViewById<WorkspaceView>(R.id.workspace).findChildForCell(0))
                             .performAccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, null))
@@ -2079,6 +2198,589 @@ class PinRenameTest {
         }
     }
 
+    @Test
+    fun folderWidgetMenusAreProviderScopedAndBackDoesNotModifyEitherContainer() = runBlocking {
+        for (dockFolder in listOf(false, true)) {
+            for (theme in listOf(ThemeMode.LIGHT, ThemeMode.DARK)) {
+                withFolderWidgetFixture(dockFolder, theme) { f, scenario, ui, folderId, slot, shortcutPin ->
+                    val instrumentation = InstrumentationRegistry.getInstrumentation()
+                    val content = requireNotNull(loadAppWidgetPicker(f.context, f.app.key))
+                    assertTrue(content.widgets.isNotEmpty())
+                    assertTrue("A provider does not require published shortcuts", f.controller.appActions(f.app).isEmpty())
+                    val before = folderWidgetSnapshot(f)
+                    val widget = openFolderWidgetPicker(f, scenario, ui)
+                    val bounds = android.graphics.Rect().also(widget::getBoundsInScreen)
+                    val minimum = (48 * f.context.resources.displayMetrics.density).toInt()
+                    assertTrue(bounds.width() >= minimum && bounds.height() >= minimum)
+                    val picker = requireNotNull(ui.widgetPicker())
+                    scenario.onActivity { activity ->
+                        fun scroll(view: android.view.View): android.widget.ScrollView? {
+                            if (view is android.widget.ScrollView) return view
+                            if (view is android.view.ViewGroup) {
+                                for (index in 0 until view.childCount) scroll(view.getChildAt(index))?.let { return it }
+                            }
+                            return null
+                        }
+                        val entries = requireNotNull(scroll(requireNotNull(picker.window).decorView)).getChildAt(0) as android.view.ViewGroup
+                        val descriptions = (0 until entries.childCount).map { entries.getChildAt(it).contentDescription.toString() }
+                        val workspace = activity.findViewById<WorkspaceView>(R.id.workspace)
+                        val expected = content.widgets.map { entry ->
+                            val spans = workspace.defaultWidgetSpans(entry.info)
+                            "${entry.widgetLabel}, ${spans.first} × ${spans.second}"
+                        }
+                        assertEquals("Folder pickers contain only this app's widgets", expected, descriptions)
+                    }
+                    assertEquals(before, folderWidgetSnapshot(f))
+                    instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                    await("Back closes the widget picker and its folder and returns focus to Home") {
+                        ui.widgetPicker() == null && ui.folderInstance() == null && ui.closed()
+                    }
+                    widget.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    instrumentation.waitForIdleSync()
+                    assertEquals(before, folderWidgetSnapshot(f))
+
+                    reopenWidgetFolder(ui, dockFolder, folderId, slot, shortcutPin)
+                    ui.showFolderMemberMenu(shortcutPin)
+                    ui.clickFocused(f.context.getString(R.string.home_edit_widgets))
+                    val shortcutLabel = "Configured fixture, ${f.context.getString(R.string.widget_picker_shortcut)}"
+                    var shortcutRow: AccessibilityNodeInfo? = null
+                    await("A shortcut-only app has a configuration row in the focused picker") {
+                        val shortcutPicker = ui.widgetPicker() ?: return@await false
+                        var focused = false
+                        scenario.onActivity { focused = shortcutPicker.window?.decorView?.hasWindowFocus() == true }
+                        if (!focused) return@await false
+                        shortcutRow = ui.action(shortcutLabel)
+                        shortcutRow?.window?.isFocused == true
+                    }
+                    val shortcut = requireNotNull(shortcutRow)
+                    val target = android.graphics.Rect().also(shortcut::getBoundsInScreen)
+                    assertTrue(target.width() >= minimum && target.height() >= minimum)
+                    instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                    await("Back closes the shortcut picker and its folder and returns focus to Home") {
+                        ui.widgetPicker() == null && ui.folderInstance() == null && ui.closed()
+                    }
+                    assertEquals(before, folderWidgetSnapshot(f))
+
+                    reopenWidgetFolder(ui, dockFolder, folderId, slot, f.firstId)
+                    openFolderWidgetPicker(f, scenario, ui)
+                    val reopenedPicker = requireNotNull(ui.widgetPicker())
+                    val location = IntArray(2)
+                    await("The reopened picker has focus before the outside tap") {
+                        var ready = false
+                        scenario.onActivity { activity ->
+                            val decor = requireNotNull(reopenedPicker.window).decorView
+                            decor.getLocationOnScreen(location)
+                            ready = decor.isLaidOut && decor.hasWindowFocus()
+                        }
+                        ready
+                    }
+                    val x = f.context.resources.displayMetrics.widthPixels / 2f
+                    val y = location[1] / 2f
+                    assertTrue("Fixture sheet must leave room for a tap above it", y > minimum)
+                    android.os.ParcelFileDescriptor.AutoCloseInputStream(
+                        instrumentation.uiAutomation.executeShellCommand("input tap ${x.toInt()} ${y.toInt()}")
+                    ).use { it.readBytes() }
+                    await("Tapping outside closes the picker and its folder") { ui.widgetPicker() == null && ui.folderInstance() == null }
+                    assertEquals(before, folderWidgetSnapshot(f))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun folderShortcutConfigurationPlacesOneItemOnThePageAndPreservesItsSource() = runBlocking {
+        for (dockFolder in listOf(false, true)) {
+            withFolderWidgetFixture(dockFolder) { f, _, ui, folderId, _, shortcutPin ->
+                val before = folderWidgetSnapshot(f)
+                val source = requireNotNull(f.row(shortcutPin))
+                assertEquals(folderId, source.folderId)
+                ui.showFolderMemberMenu(shortcutPin)
+                ui.click(f.context.getString(R.string.home_edit_widgets))
+                val label = "Configured fixture, ${f.context.getString(R.string.widget_picker_shortcut)}"
+                await("The configuration action appears") { ui.action(label) != null }
+                ui.click(label)
+                try {
+                    awaitState(f.controller, "configured shortcut on the source page") { state ->
+                        state.activePageId == f.pageId && state.workspaceCells.values.any {
+                            it is CellContent.App && it.app.key.packageName == source.packageName &&
+                                it.app.key.legacyId != null && it.app.label == "Configured fixture"
+                        }
+                    }
+                    val after = folderWidgetSnapshot(f)
+                    val added = (after.third - before.third.toSet()).single()
+                    assertEquals(f.pageId, added.pageId)
+                    assertEquals(source.className, added.className)
+                    assertEquals(source.userSerial, added.userSerial)
+                    assertNull(added.folderId)
+                    assertNotNull(added.legacyId)
+                    assertEquals(before, after.copy(third = after.third - added))
+                    assertNull(ui.folderInstance())
+                } finally {
+                    f.ids += f.db.workspaceItemDao().getAll().filter {
+                        it.pageId == f.pageId && it.packageName == source.packageName && it.legacyId != null
+                    }.map { it.id }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun folderWidgetPickerRejectsClosedReopenedRemovedAndReplacedSources() = runBlocking {
+        for (dockFolder in listOf(false, true)) {
+            withFolderWidgetFixture(dockFolder) { f, scenario, ui, folderId, slot, _ ->
+                val originalRow = requireNotNull(f.row(f.firstId))
+                val before = folderWidgetSnapshot(f)
+                val originalFolder = requireNotNull(ui.folderInstance())
+                val staleClosed = openFolderWidgetPicker(f, scenario, ui)
+                ui.dismissFolder()
+                await("Closing the folder closes its picker") { ui.widgetPicker() == null && ui.folderInstance() == null }
+                reopenWidgetFolder(ui, dockFolder, folderId, slot, f.firstId)
+                assertTrue(ui.folderInstance() !== originalFolder)
+                staleClosed.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                assertEquals(before, folderWidgetSnapshot(f))
+
+                val staleRemoved = openFolderWidgetPicker(f, scenario, ui)
+                f.db.workspaceItemDao().deleteById(f.firstId)
+                awaitState(f.controller, "removed widget source") {
+                    it.folderContents[folderId].orEmpty().none { pin -> pin.id == f.firstId }
+                }
+                await("Removing the member closes its picker") { ui.widgetPicker() == null }
+                val afterRemoval = folderWidgetSnapshot(f)
+                staleRemoved.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                assertEquals(afterRemoval, folderWidgetSnapshot(f))
+                f.db.workspaceItemDao().insert(originalRow)
+                awaitState(f.controller, "restored widget source") {
+                    it.folderContents[folderId].orEmpty().any { pin -> pin.id == f.firstId && pin.app.key == f.app.key }
+                }
+
+                val staleReplaced = openFolderWidgetPicker(f, scenario, ui)
+                val replacement = AppKey(
+                    InstrumentationRegistry.getInstrumentation().context.packageName,
+                    DrawerEditFixtureActivity::class.java.name,
+                    f.app.key.userSerial,
+                )
+                f.db.withTransaction {
+                    f.db.workspaceItemDao().deleteById(f.firstId)
+                    f.db.workspaceItemDao().insert(originalRow.copy(packageName = replacement.packageName, className = replacement.className))
+                }
+                awaitState(f.controller, "replaced widget source") {
+                    it.folderContents[folderId].orEmpty().any { pin -> pin.id == f.firstId && pin.app.key == replacement }
+                }
+                await("Replacing the member closes its picker") { ui.widgetPicker() == null }
+                val afterReplacement = folderWidgetSnapshot(f)
+                staleReplaced.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                assertEquals(afterReplacement, folderWidgetSnapshot(f))
+                f.db.withTransaction {
+                    f.db.workspaceItemDao().deleteById(f.firstId)
+                    f.db.workspaceItemDao().insert(originalRow)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun folderWidgetPickerInvalidatesOnPagePositionLockAndProfileChanges() = runBlocking {
+        for (dockFolder in listOf(false, true)) {
+            withFolderWidgetFixture(dockFolder) { f, scenario, ui, folderId, slot, _ ->
+                val instrumentation = InstrumentationRegistry.getInstrumentation()
+                val originalFolderRow = requireNotNull(f.db.folderDao().getById(folderId))
+
+                val stalePage = openFolderWidgetPicker(f, scenario, ui)
+                val otherPage = f.controller.state.value.pageIds.first { it != f.pageId }
+                f.controller.selectWorkspacePage(otherPage)
+                awaitState(f.controller, "switching workspace pages") { it.activePageId == otherPage && !it.isDragPagePreview }
+                await("Changing workspace pages closes the picker") { ui.widgetPicker() == null }
+                val afterPage = folderWidgetSnapshot(f)
+                stalePage.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                instrumentation.waitForIdleSync()
+                assertEquals(afterPage, folderWidgetSnapshot(f))
+                f.controller.selectWorkspacePage(f.pageId)
+                awaitState(f.controller, "returning to the folder page") { it.activePageId == f.pageId && !it.isDragPagePreview }
+                if (ui.folderInstance() == null) reopenWidgetFolder(ui, dockFolder, folderId, slot, f.firstId)
+                else ui.awaitFolderMember(f.firstId)
+
+                if (dockFolder) {
+                    val staleDockPage = openFolderWidgetPicker(f, scenario, ui)
+                    scenario.onActivity { activity ->
+                        val dock = activity.findViewById<DockView>(R.id.dock)
+                        dock.showPage((dock.currentPage + 1) % dock.pageCount)
+                    }
+                    await("Changing dock pages closes the folder picker") { ui.widgetPicker() == null }
+                    val afterDockPage = folderWidgetSnapshot(f)
+                    staleDockPage.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    instrumentation.waitForIdleSync()
+                    assertEquals(afterDockPage, folderWidgetSnapshot(f))
+                    scenario.onActivity { it.findViewById<DockView>(R.id.dock).showPage(DockPages.pageOf(slot)) }
+                    ui.awaitFolderMember(f.firstId)
+                }
+
+                val stalePosition = openFolderWidgetPicker(f, scenario, ui)
+                val movedSlot = if (dockFolder) {
+                    val state = f.controller.state.value
+                    (0 until state.dockPageCount).asSequence().flatMap { page ->
+                        (0 until state.dockCapacity).asSequence().map { column ->
+                            DockPages.globalSlot(page, column, state.dockCapacity)
+                        }
+                    }.first { it !in state.dock.slots }
+                } else 1
+                f.db.folderDao().update(originalFolderRow.copy(cellIndex = movedSlot))
+                awaitState(f.controller, "moving the source folder") { it.folders[folderId]?.cellIndex == movedSlot }
+                await("Moving the folder closes its picker") { ui.widgetPicker() == null }
+                val afterMove = folderWidgetSnapshot(f)
+                stalePosition.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                instrumentation.waitForIdleSync()
+                assertEquals(afterMove, folderWidgetSnapshot(f))
+                f.db.folderDao().update(originalFolderRow)
+                awaitState(f.controller, "restoring the folder position") { it.folders[folderId]?.cellIndex == slot }
+                if (ui.folderInstance() == null) reopenWidgetFolder(ui, dockFolder, folderId, slot, f.firstId)
+                else ui.awaitFolderMember(f.firstId)
+
+                val staleLocked = openFolderWidgetPicker(f, scenario, ui)
+                assertTrue(f.prefs.edit().putBoolean("workspace_layout_locked", true).commit())
+                await("Locking closes the folder picker") { ui.widgetPicker() == null }
+                val afterLock = folderWidgetSnapshot(f)
+                staleLocked.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                instrumentation.waitForIdleSync()
+                assertEquals(afterLock, folderWidgetSnapshot(f))
+                ui.showFolderMemberMenu(f.firstId)
+                assertNull("A locked folder has no Widgets action", ui.action(f.context.getString(R.string.home_edit_widgets)))
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                await("The locked member menu closes") { ui.action(f.context.getString(R.string.menu_app_info)) == null }
+                assertTrue(f.prefs.edit().putBoolean("workspace_layout_locked", false).commit())
+                await("The workspace unlocks") {
+                    var locked = true
+                    scenario.onActivity { locked = it.findViewById<WorkspaceView>(R.id.workspace).isLayoutLocked() }
+                    !locked
+                }
+
+                val staleProfile = openFolderWidgetPicker(f, scenario, ui)
+                scenario.onActivity { activity ->
+                    activity.findViewById<DrawerView>(R.id.drawer).profileAccessProvider = {
+                        dev.vladon.vesna.launcher.data.DrawerProfileAccess(
+                            emptySet(), false, reportedSerials = setOf(f.app.key.userSerial),
+                            personalSerial = f.app.key.userSerial,
+                        )
+                    }
+                }
+                await("An unavailable profile closes its picker") { ui.widgetPicker() == null }
+                val afterProfile = folderWidgetSnapshot(f)
+                staleProfile.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                instrumentation.waitForIdleSync()
+                assertEquals(afterProfile, folderWidgetSnapshot(f))
+                scenario.onActivity { activity ->
+                    activity.findViewById<DrawerView>(R.id.drawer).profileAccessProvider = { required ->
+                        drawerProfileAccess(f.context, required)
+                    }
+                }
+                await("The profile becomes available again") {
+                    var available = false
+                    scenario.onActivity { available = it.findViewById<DrawerView>(R.id.drawer).isProfileCurrent(f.app.key.userSerial) }
+                    available
+                }
+            }
+        }
+    }
+
+    @Test
+    fun folderWidgetSelectionRechecksMemberAfterTheProviderQuery() = runBlocking {
+        for (dockFolder in listOf(false, true)) {
+            withFolderWidgetFixture(dockFolder) { f, scenario, ui, folderId, _, _ ->
+                val armed = AtomicBoolean(false)
+                val entered = CountDownLatch(1)
+                val release = CountDownLatch(1)
+                val clickDone = CountDownLatch(1)
+                val original = requireNotNull(f.row(f.firstId))
+                var actionSucceeded = false
+                try {
+                    scenario.onActivity { activity ->
+                        activity.findViewById<DrawerView>(R.id.drawer).profileAccessProvider = { required ->
+                            if (armed.get() && Thread.currentThread().stackTrace.any { it.methodName == "pickerSourceCurrent" } &&
+                                armed.compareAndSet(true, false)
+                            ) {
+                                entered.countDown()
+                                check(release.await(20, TimeUnit.SECONDS))
+                            }
+                            drawerProfileAccess(f.context, required)
+                        }
+                    }
+                    await("The profile refresh restores the folder") {
+                        var current = false
+                        scenario.onActivity { current = it.findViewById<DrawerView>(R.id.drawer).isProfileCurrent(f.app.key.userSerial) }
+                        current && ui.folderInstance() != null
+                    }
+                    ui.awaitFolderMember(f.firstId)
+                    val widget = openFolderWidgetPicker(f, scenario, ui)
+                    armed.set(true)
+                    val clickThread = Thread {
+                        try {
+                            actionSucceeded = widget.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                        } finally {
+                            clickDone.countDown()
+                        }
+                    }.apply { isDaemon = true; start() }
+                    try {
+                        assertTrue("Selection reached its post-query source check", entered.await(10, TimeUnit.SECONDS))
+                        f.db.workspaceItemDao().deleteById(f.firstId)
+                        awaitState(f.controller, "member removed while selection is in flight") {
+                            it.folderContents[folderId].orEmpty().none { pin -> pin.id == f.firstId }
+                        }
+                        val afterRemoval = folderWidgetSnapshot(f)
+                        release.countDown()
+                        assertTrue("The selection action completed", clickDone.await(10, TimeUnit.SECONDS))
+                        assertTrue(actionSucceeded)
+                        await("The stale selection cannot leave a picker open") { ui.widgetPicker() == null }
+                        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                        assertEquals(afterRemoval, folderWidgetSnapshot(f))
+                    } finally {
+                        release.countDown()
+                        clickThread.join(10_000)
+                    }
+                } finally {
+                    release.countDown()
+                    if (f.row(f.firstId) == null) f.db.workspaceItemDao().insert(original)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun folderShortcutItemsNeverOfferWidgets() = runBlocking {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val launcher = context.getSystemService(android.content.pm.LauncherApps::class.java)
+        assumeTrue("Published shortcut fixtures require the launcher role", launcher.hasShortcutHostPermission())
+        val shortcuts = context.getSystemService(android.content.pm.ShortcutManager::class.java)
+        val publisher = android.content.ComponentName(context, HomeActivity::class.java)
+        val used = (shortcuts.dynamicShortcuts + shortcuts.manifestShortcuts).count { it.activity == publisher }
+        assumeTrue("The fixture needs an unused shortcut slot", used < shortcuts.maxShortcutCountPerActivity)
+        val shortcutId = "folder_widget_${SystemClock.uptimeMillis()}"
+        val label = "Folder widget shortcut $shortcutId"
+        val shortcut = android.content.pm.ShortcutInfo.Builder(context, shortcutId)
+            .setActivity(publisher)
+            .setShortLabel(label)
+            .setIntent(Intent(context, dev.vladon.vesna.launcher.settings.SettingsActivity::class.java).setAction(Intent.ACTION_VIEW))
+            .build()
+        assertTrue(shortcuts.addDynamicShortcuts(listOf(shortcut)))
+        try {
+            for (dockFolder in listOf(false, true)) {
+                withFolderWidgetFixture(dockFolder) { f, _, ui, folderId, _, _ ->
+                    val pinId = f.db.workspaceItemDao().insert(WorkspaceItemEntity(
+                        packageName = f.app.key.packageName,
+                        className = f.app.key.className,
+                        userSerial = f.app.key.userSerial,
+                        container = Container.WORKSPACE.name,
+                        cellIndex = 3,
+                        folderId = folderId,
+                        shortcutId = shortcutId,
+                        shortcutLabel = label,
+                    ))
+                    f.ids += pinId
+                    awaitState(f.controller, "published shortcut in folder") {
+                        it.folderContents[folderId].orEmpty().any { pin -> pin.id == pinId && pin.app.key.shortcutId == shortcutId }
+                    }
+                    ui.showFolderMemberMenu(pinId)
+                    assertNull("A shortcut from a widget provider is not an app widget source", ui.action(context.getString(R.string.home_edit_widgets)))
+                    instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                }
+            }
+        } finally {
+            shortcuts.removeDynamicShortcuts(listOf(shortcutId))
+        }
+    }
+
+    @Test
+    fun selectingFolderWidgetStartsTheExistingBindOrPlacementFlow() = runBlocking {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        assumeTrue(
+            "Binding the fixture needs explicit user consent",
+            InstrumentationRegistry.getArguments().getString("widgetFixtureBindingConsent") == "confirmed",
+        )
+        for (dockFolder in listOf(false, true)) {
+            withFolderWidgetFixture(dockFolder) { f, scenario, ui, _, _, _ ->
+                val graph = VesnaApplication.graph(f.context)
+                val host = graph.widgetHostManager
+                val manager = android.appwidget.AppWidgetManager.getInstance(f.context)
+                val provider = android.content.ComponentName(f.context, WidgetFixtureProvider::class.java)
+                val beforeIds = host.host().appWidgetIds.toSet()
+                val beforeItems = f.db.workspaceItemDao().getAll().sortedBy { it.id }
+                var selectedId: Int? = null
+                try {
+                    val widget = openFolderWidgetPicker(f, scenario, ui)
+                    assertEquals(beforeIds, host.host().appWidgetIds.toSet())
+                    assertTrue(widget.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                    await("Selecting the widget allocates an ID for the existing bind or placement flow") {
+                        val pending = host.pending()
+                        val committed = runBlocking {
+                            graph.widgetDao.forPage(f.pageId).firstOrNull {
+                                it.providerPackage == provider.packageName && it.providerClass == provider.className &&
+                                    it.userSerial == f.app.key.userSerial && it.appWidgetId !in beforeIds
+                            }?.appWidgetId
+                        }
+                        val id = pending?.takeIf {
+                            it.provider == provider && it.userSerial == f.app.key.userSerial && it.pageId == f.pageId
+                        }?.appWidgetId ?: committed
+                        if (id != null && id !in beforeIds && id in host.host().appWidgetIds) selectedId = id
+                        selectedId != null
+                    }
+                    val id = requireNotNull(selectedId)
+                    var bound = false
+                    await("Binding either succeeds or requests platform permission") {
+                        bound = manager.getAppWidgetInfo(id) != null
+                        bound || scenario.state != androidx.lifecycle.Lifecycle.State.RESUMED
+                    }
+                    if (bound) {
+                        val placed = withTimeoutOrNull(10_000) {
+                            graph.widgetDao.observeAll().first { rows -> rows.any { it.appWidgetId == id } }
+                                .first { it.appWidgetId == id }
+                        } ?: throw AssertionError("The selected widget was not placed")
+                        assertEquals(f.pageId, placed.pageId)
+                        assertEquals(provider.packageName, placed.providerPackage)
+                        assertEquals(provider.className, placed.providerClass)
+                        assertEquals(f.app.key.userSerial, placed.userSerial)
+                        assertEquals(provider, manager.getAppWidgetInfo(id).provider)
+                    } else {
+                        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                        await("Cancelling system binding releases the widget ID") { id !in host.host().appWidgetIds.toSet() }
+                        assertTrue(graph.widgetDao.forPage(f.pageId).none { it.appWidgetId == id })
+                    }
+                    await("A confirmed widget selection closes its source folder") { ui.folderInstance() == null }
+                    assertEquals(beforeItems, f.db.workspaceItemDao().getAll().sortedBy { it.id })
+                } finally {
+                    selectedId?.let { id ->
+                        host.pending()?.takeIf { it.appWidgetId == id }?.let { host.cancel(it.token) }
+                        graph.widgetDao.forPage(f.pageId).filter { it.appWidgetId == id }.forEach {
+                            graph.widgetDao.deleteById(it.id)
+                            host.release(it)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun folderWidgetSnapshot(f: Fixture): Triple<Set<Int>, List<WidgetEntity>, List<WorkspaceItemEntity>> {
+        val graph = VesnaApplication.graph(f.context)
+        return Triple(
+            WidgetHostManager(f.context, graph.widgetDao).host().appWidgetIds.toSet(),
+            graph.widgetDao.all().sortedBy { it.id },
+            f.db.workspaceItemDao().getAll().sortedBy { it.id },
+        )
+    }
+
+    private fun openFolderWidgetPicker(
+        f: Fixture,
+        scenario: ActivityScenario<HomeActivity>,
+        ui: PinEditor,
+    ): AccessibilityNodeInfo {
+        val provider = android.content.ComponentName(f.context, WidgetFixtureProvider::class.java)
+        val entry = requireNotNull(loadAppWidgetPicker(f.context, f.app.key)).widgets.first { it.info.provider == provider }
+        var spans = 0 to 0
+        scenario.onActivity { spans = it.findViewById<WorkspaceView>(R.id.workspace).defaultWidgetSpans(entry.info) }
+        val label = "${entry.widgetLabel}, ${spans.first} × ${spans.second}"
+        ui.showFolderMemberMenu(f.firstId)
+        ui.click(f.context.getString(R.string.home_edit_widgets))
+        await("The folder's scoped widget picker opens") { ui.action(label) != null }
+        return requireNotNull(ui.action(label))
+    }
+
+    private fun reopenWidgetFolder(ui: PinEditor, dockFolder: Boolean, folderId: Long, slot: Int, pinId: Long) {
+        if (dockFolder) ui.openDockFolder(folderId, slot) else ui.openWorkspaceFolder(0, folderId)
+        ui.awaitFolderMember(pinId)
+    }
+
+    private suspend fun withFolderWidgetFixture(
+        dockFolder: Boolean,
+        theme: ThemeMode = ThemeMode.LIGHT,
+        block: suspend (Fixture, ActivityScenario<HomeActivity>, PinEditor, Long, Int, Long) -> Unit,
+    ) {
+        withFixture(useOwnApp = true) { f ->
+            val instrumentation = InstrumentationRegistry.getInstrumentation()
+            val graph = VesnaApplication.graph(f.context)
+            val repository = graph.workspaceRepository
+            val initial = f.controller.state.value
+            val folderPreferences = FolderPreferences(f.context)
+            val savedMode = folderPreferences.mode
+            val appearance = AppearancePreferences(f.context)
+            val savedTheme = appearance.themeMode
+            val popupKeys = listOf(PopupMenuPreferences.UNINSTALL_HOME, PopupMenuPreferences.STORE_HOME, "badge_popup_content")
+            val savedPopup = f.prefs.all.filterKeys { it in popupKeys }
+            var folderId: Long? = null
+            var negativeId: Long? = null
+            try {
+                folderPreferences.mode = if (dockFolder) FolderMode.IMMERSIVE else FolderMode.WINDOW
+                appearance.themeMode = theme
+                f.prefs.edit().putBoolean(PopupMenuPreferences.UNINSTALL_HOME, false)
+                    .putBoolean(PopupMenuPreferences.STORE_HOME, false).putBoolean("badge_popup_content", false).commit()
+                if (dockFolder) {
+                    repository.setDockGeometry(DockPages.MAX_CAPACITY, DockPages.MAX_PAGES)
+                    awaitState(f.controller, "expanded dock for folder widget fixture") {
+                        it.dockCapacity == DockPages.MAX_CAPACITY && it.dockPageCount == DockPages.MAX_PAGES
+                    }
+                }
+                val current = f.controller.state.value
+                val slot = if (dockFolder) {
+                    (0 until current.dockPageCount).asSequence().flatMap { page ->
+                        (0 until current.dockCapacity).asSequence().map { column ->
+                            DockPages.globalSlot(page, column, current.dockCapacity)
+                        }
+                    }.firstOrNull { it !in current.dock.slots }
+                        ?: throw AssertionError("A free dock slot is required")
+                } else 0
+                val noProvider = AppKey(instrumentation.context.packageName, DrawerEditFixtureActivity::class.java.name, f.app.key.userSerial)
+                assertTrue(android.appwidget.AppWidgetManager.getInstance(f.context)
+                    .getInstalledProvidersForPackage(noProvider.packageName, Process.myUserHandle()).orEmpty().isEmpty())
+                f.db.withTransaction {
+                    val id = f.db.folderDao().insert(FolderEntity(
+                        title = "Widget folder fixture",
+                        cellIndex = slot,
+                        pageId = if (dockFolder) null else f.pageId,
+                        container = if (dockFolder) Container.DOCK.name else Container.WORKSPACE.name,
+                    ))
+                    folderId = id
+                    f.db.workspaceItemDao().updateFolder(f.firstId, id)
+                    f.db.workspaceItemDao().updateFolder(f.secondId, id)
+                    negativeId = f.db.workspaceItemDao().insert(WorkspaceItemEntity(
+                        packageName = noProvider.packageName,
+                        className = noProvider.className,
+                        userSerial = noProvider.userSerial,
+                        container = Container.WORKSPACE.name,
+                        cellIndex = 2,
+                        folderId = id,
+                    )).also { f.ids += it }
+                }
+                val id = requireNotNull(folderId)
+                val noWidgetPin = requireNotNull(negativeId)
+                awaitState(f.controller, "folder widget fixture members") {
+                    it.folderContents[id].orEmpty().map { pin -> pin.id }.containsAll(listOf(f.firstId, f.secondId, noWidgetPin))
+                }
+                ActivityScenario.launch(HomeActivity::class.java).use { scenario ->
+                    f.selectPage()
+                    val ui = PinEditor(scenario)
+                    if (dockFolder) ui.openDockFolder(id, slot) else ui.openWorkspaceFolder(0, id)
+                    ui.awaitFolderMember(f.firstId)
+                    block(f, scenario, ui, id, slot, noWidgetPin)
+                }
+            } finally {
+                f.db.withTransaction {
+                    f.db.workspaceItemDao().updatePlacement(f.firstId, Container.WORKSPACE.name, 0, f.pageId)
+                    f.db.workspaceItemDao().updatePlacement(f.secondId, Container.WORKSPACE.name, 1, f.pageId)
+                    f.ids.filter { it != f.firstId && it != f.secondId }.forEach { f.db.workspaceItemDao().deleteById(it) }
+                    folderId?.let { f.db.folderDao().deleteById(it) }
+                }
+                folderPreferences.mode = savedMode
+                appearance.themeMode = savedTheme
+                f.prefs.edit().apply {
+                    popupKeys.forEach(::remove)
+                    savedPopup.forEach { (key, value) -> if (value is Boolean) putBoolean(key, value) }
+                }.commit()
+                if (dockFolder) repository.setDockGeometry(initial.dockCapacity, initial.dockPageCount)
+            }
+        }
+    }
+
     private data class Fixture(
         val context: Context,
         val db: LauncherDatabase,
@@ -2120,7 +2822,7 @@ class PinRenameTest {
         }
     }
 
-    private suspend fun withFixture(useOwnApp: Boolean = false, useTestApp: Boolean = false, block: suspend (Fixture) -> Unit) {
+    private suspend fun withFixture(useOwnApp: Boolean = false, usePlainApp: Boolean = false, block: suspend (Fixture) -> Unit) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val automation = instrumentation.uiAutomation
@@ -2155,11 +2857,14 @@ class PinRenameTest {
             originalPage = initial.activePageId
             val app = when {
                 useOwnApp -> LauncherApp(AppKey(context.packageName, HomeActivity::class.java.name, serial), context.getString(R.string.app_name))
-                useTestApp -> {
-                    val key = AppKey(instrumentation.context.packageName, ShortcutCatalogFixtureActivity::class.java.name, serial)
-                    val label = context.packageManager.getActivityInfo(android.content.ComponentName(key.packageName, key.className), 0)
-                        .loadLabel(context.packageManager).toString()
-                    LauncherApp(key, label)
+                usePlainApp -> initial.apps.first { candidate ->
+                    candidate.key.userSerial == serial &&
+                        candidate.key.shortcutId == null &&
+                        candidate.key.legacyId == null &&
+                        candidate.label.isNotBlank() &&
+                        candidate.key.packageName != context.packageName &&
+                        loadAppWidgetPicker(context, candidate.key)?.isEmpty == true &&
+                        controller.appActions(candidate).isEmpty()
                 }
                 else -> initial.apps.first { it.key.userSerial == serial && it.key.shortcutId == null && it.key.legacyId == null && it.label.isNotBlank() }
             }
@@ -2411,6 +3116,66 @@ class PinRenameTest {
                 throw AssertionError("The workspace folder was not ready; ${folderDiagnostics()}", error)
             }
             scenario.onActivity { activity -> assertTrue(requireNotNull(activity.findViewById<WorkspaceView>(R.id.workspace).findChildForCell(cell)).performClick()) }
+        }
+
+        fun openDockFolder(folderId: Long, slot: Int) {
+            await("The dock folder is ready") {
+                var ready = false
+                scenario.onActivity { activity ->
+                    val dock = activity.findViewById<DockView>(R.id.dock)
+                    dock.showPage(DockPages.pageOf(slot))
+                    val index = VesnaApplication.graph(context).controller.state.value.dock.entries
+                        .indexOfFirst { it.identity == DockIdentity.Folder(folderId) }
+                    val tile = if (index >= 0) dock.childAtPin(index) else null
+                    ready = tile?.isAttachedToWindow == true && tile.isShown &&
+                        !activity.findViewById<DrawerView>(R.id.drawer).profileAccessPending
+                }
+                ready
+            }
+            scenario.onActivity { activity ->
+                val dock = activity.findViewById<DockView>(R.id.dock)
+                val index = VesnaApplication.graph(context).controller.state.value.dock.entries
+                    .indexOfFirst { it.identity == DockIdentity.Folder(folderId) }
+                assertTrue(requireNotNull(dock.childAtPin(index)).performClick())
+            }
+        }
+
+        fun showFolderMemberMenu(pinId: Long) {
+            awaitFolderMember(pinId)
+            scenario.onActivity { activity ->
+                val view = requireNotNull(folderGrid(activity)?.findViewHolderForItemId(pinId)).itemView
+                assertTrue(view.performAccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, null))
+            }
+            await("The folder member menu opens") { action(context.getString(R.string.menu_app_info)) != null }
+        }
+
+        fun action(label: String): AccessibilityNodeInfo? = find {
+            it.isClickable && (it.text?.toString() == label || it.contentDescription?.toString() == label)
+        }
+
+        fun folderInstance(): FolderDialog? {
+            var dialog: FolderDialog? = null
+            scenario.onActivity { activity ->
+                val field = HomeActivity::class.java.getDeclaredField("folderDialog").apply { isAccessible = true }
+                dialog = field.get(activity) as? FolderDialog
+            }
+            return dialog
+        }
+
+        fun widgetPicker(): AppWidgetPickerDialog? {
+            var dialog: AppWidgetPickerDialog? = null
+            scenario.onActivity { activity ->
+                val field = HomeActivity::class.java.getDeclaredField("appWidgetPicker").apply { isAccessible = true }
+                dialog = field.get(activity) as? AppWidgetPickerDialog
+            }
+            return dialog
+        }
+
+        fun dismissFolder() {
+            scenario.onActivity { activity ->
+                val field = HomeActivity::class.java.getDeclaredField("folderDialog").apply { isAccessible = true }
+                (field.get(activity) as? FolderDialog)?.dismiss()
+            }
         }
 
         private fun folderMember(label: String): AccessibilityNodeInfo? =

@@ -11,6 +11,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import dev.vladon.vesna.launcher.apps.AppKey
 import dev.vladon.vesna.launcher.apps.LauncherApp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -133,6 +134,132 @@ class SurfaceStylePreferencesTest {
     }
 
     @Test
+    fun homeSearchAppearancePersistsIndependentlyAndRejectsMalformedValues() {
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = "home-search-appearance-${UUID.randomUUID()}"
+        val context = object : ContextWrapper(target) {
+            override fun getSharedPreferences(name: String?, mode: Int) = target.getSharedPreferences(file, mode)
+        }
+        try {
+            val preferences = SurfaceStylePreferences(context)
+            val drawerPreferences = DrawerPreferences(context)
+            assertEquals(HomeSearchAppearance(0, false, false, 22), preferences.homeSearchAppearance)
+            assertEquals(DrawerSearchAppearance.Default, drawerPreferences.searchAppearance)
+
+            val homeColor = 0xFF223344.toInt()
+            val drawer = DrawerSearchAppearance(35, true, true, 6)
+            preferences.set(StyleSurface.HOME_SEARCH, StyleColorRole.SURFACE, homeColor)
+            drawerPreferences.searchAppearance = drawer
+            preferences.feedSearchShadow = true
+            val savedHome = HomeSearchAppearance(48, true, true, 7)
+            preferences.homeSearchAppearance = savedHome
+
+            val reopened = SurfaceStylePreferences(context)
+            assertEquals(savedHome, reopened.homeSearchAppearance)
+            assertEquals(drawer, DrawerPreferences(context).searchAppearance)
+            assertTrue(reopened.feedSearchShadow)
+            assertEquals(homeColor, reopened.get(StyleSurface.HOME_SEARCH).surface)
+
+            reopened.homeSearchAppearance = HomeSearchAppearance.Default
+            assertFalse(target.getSharedPreferences(file, Context.MODE_PRIVATE).contains(SurfaceStylePreferences.HOME_SEARCH_APPEARANCE))
+            assertEquals(drawer, DrawerPreferences(context).searchAppearance)
+            assertTrue(reopened.feedSearchShadow)
+            assertEquals(homeColor, reopened.get(StyleSurface.HOME_SEARCH).surface)
+
+            for (malformed in listOf("30,true", "101,false,false,8", "0,false,true,23", "0,no,false,8", "-1,false,false,2")) {
+                context.getSharedPreferences("vesna_launcher", Context.MODE_PRIVATE).edit()
+                    .putString(SurfaceStylePreferences.HOME_SEARCH_APPEARANCE, malformed).commit()
+                assertEquals(HomeSearchAppearance.Default, reopened.homeSearchAppearance)
+                assertEquals(drawer, DrawerPreferences(context).searchAppearance)
+            }
+        } finally {
+            target.deleteSharedPreferences(file)
+        }
+    }
+
+    @Test
+    fun homeBarActionsMigrateAssistantAndPersistWithoutChangingDrawer() {
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = "home-actions-${UUID.randomUUID()}"
+        val context = object : ContextWrapper(target) {
+            override fun getSharedPreferences(name: String?, mode: Int) = target.getSharedPreferences(file, mode)
+        }
+        try {
+            val raw = context.getSharedPreferences("vesna_launcher", Context.MODE_PRIVATE)
+            val home = WorkspacePreferences(raw)
+            val drawer = DrawerPreferences(context)
+            val drawerOptions = DrawerBarOptions(DrawerBarLogo.APPS, true, listOf(DrawerBarAction.VOICE))
+            drawer.barOptions = drawerOptions
+            assertEquals(listOf(HomeBarAction.ASSISTANT), home.homeSearchBarActions)
+            assertFalse(raw.contains(WorkspacePreferences.HOME_SEARCH_BAR_ACTIONS))
+            assertFalse(home.homeSearchGoogleInterface)
+
+            home.searchBarAssistantEnabled = false
+            assertTrue(home.homeSearchBarActions.isEmpty())
+            val ordered = listOf(HomeBarAction.WEATHER, HomeBarAction.VOICE, HomeBarAction.DRAWER, HomeBarAction.DATE)
+            home.homeSearchBarActions = ordered
+            assertFalse(home.searchBarAssistantEnabled)
+            assertEquals(ordered, WorkspacePreferences(raw).homeSearchBarActions)
+            assertEquals(drawerOptions, drawer.barOptions)
+
+            home.homeSearchBarActions = listOf(HomeBarAction.VOICE, HomeBarAction.ASSISTANT, HomeBarAction.WEATHER)
+            assertTrue(home.searchBarAssistantEnabled)
+            home.searchBarAssistantEnabled = false
+            assertEquals(listOf(HomeBarAction.VOICE, HomeBarAction.WEATHER), home.homeSearchBarActions)
+            home.searchBarAssistantEnabled = true
+            assertEquals(listOf(HomeBarAction.VOICE, HomeBarAction.ASSISTANT, HomeBarAction.WEATHER), home.homeSearchBarActions)
+
+            home.homeSearchGoogleInterface = true
+            assertTrue(WorkspacePreferences(raw).homeSearchGoogleInterface)
+            raw.edit().putString(WorkspacePreferences.HOME_SEARCH_BAR_ACTIONS, "VOICE,UNKNOWN,VOICE,DATE").commit()
+            assertEquals(listOf(HomeBarAction.VOICE, HomeBarAction.DATE, HomeBarAction.ASSISTANT), home.homeSearchBarActions)
+            home.homeSearchBarActions = emptyList()
+            assertFalse(home.searchBarAssistantEnabled)
+            assertTrue(WorkspacePreferences(raw).homeSearchBarActions.isEmpty())
+            assertEquals(drawerOptions, DrawerPreferences(context).barOptions)
+        } finally {
+            target.deleteSharedPreferences(file)
+        }
+    }
+
+    @Test
+    fun homeSearchIconsMigratePersistAndResetIndependently() {
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = "home-search-icons-${UUID.randomUUID()}"
+        val context = object : ContextWrapper(target) {
+            override fun getSharedPreferences(name: String?, mode: Int) = target.getSharedPreferences(file, mode)
+        }
+        try {
+            val raw = context.getSharedPreferences("vesna_launcher", Context.MODE_PRIVATE)
+            raw.edit().putString(SurfaceStylePreferences.HOME_SEARCH_APPEARANCE, "48,true,false,7").commit()
+            val home = SurfaceStylePreferences(context)
+            val drawer = DrawerPreferences(context)
+            val drawerOptions = DrawerBarOptions(DrawerBarLogo.APPS, true, listOf(DrawerBarAction.VOICE))
+            drawer.barOptions = drawerOptions
+            assertEquals(HomeSearchOptions.Default, home.homeSearchOptions)
+            assertEquals(HomeSearchAppearance(48, true, false, 7), home.homeSearchAppearance)
+            for (icon in HomeSearchIcon.entries) for (monochrome in listOf(false, true)) {
+                val selected = HomeSearchOptions(icon, monochrome)
+                home.homeSearchOptions = selected
+                assertEquals(selected, SurfaceStylePreferences(context).homeSearchOptions)
+                assertEquals(drawerOptions, DrawerPreferences(context).barOptions)
+                assertEquals(HomeSearchAppearance(48, true, false, 7), home.homeSearchAppearance)
+            }
+            for (invalid in listOf("", "UNKNOWN,true", "APPS", "APPS,yes", "APPS,true,extra")) {
+                raw.edit().putString(SurfaceStylePreferences.HOME_SEARCH_OPTIONS, invalid).commit()
+                assertEquals(HomeSearchOptions.Default, home.homeSearchOptions)
+                assertEquals(HomeSearchAppearance(48, true, false, 7), home.homeSearchAppearance)
+                assertEquals(drawerOptions, drawer.barOptions)
+            }
+            home.homeSearchOptions = HomeSearchOptions.Default
+            assertFalse(raw.contains(SurfaceStylePreferences.HOME_SEARCH_OPTIONS))
+            assertEquals(drawerOptions, drawer.barOptions)
+        } finally {
+            target.deleteSharedPreferences(file)
+        }
+    }
+
+    @Test
     fun feedSearchAppearancePersistsWithoutChangingColorsOrOtherSurfaces() {
         val target = InstrumentationRegistry.getInstrumentation().targetContext
         val file = "feed-search-style-${UUID.randomUUID()}"
@@ -226,6 +353,33 @@ class SurfaceStylePreferencesTest {
             assertEquals(feedSearch, reopened.get(StyleSurface.FEED_SEARCH))
         } finally {
             target.deleteSharedPreferences(preferenceFile)
+        }
+    }
+
+    @Test
+    fun popupDefaultUsesSystemRolesOnlyWhenAvailable() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val fallback = 0xFF426173.toInt()
+        val overrideColor = 0xFF92734C.toInt()
+        for (dark in listOf(false, true)) {
+            for (palette in LauncherPalette.values()) {
+                assertEquals(overrideColor, popupSurfaceColor(context, SurfaceStyle(surface = overrideColor), dark, palette) {
+                    error("An explicit popup color must not evaluate the fallback")
+                })
+                var fallbackCalls = 0
+                val actual = popupSurfaceColor(context, SurfaceStyle(), dark, palette) {
+                    fallbackCalls++
+                    fallback
+                }
+                val usesSystem = palette == LauncherPalette.SYSTEM && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                val expected = if (usesSystem) {
+                    context.getColor(if (dark) android.R.color.system_accent1_800 else android.R.color.system_neutral1_10)
+                } else fallback
+                assertEquals(if (usesSystem) 0 else 1, fallbackCalls)
+                assertEquals(expected, actual)
+                val text = SurfaceStyle().readableText(android.graphics.Color.BLACK, actual)
+                assertTrue(ColorUtils.calculateContrast(text, actual) >= 4.5)
+            }
         }
     }
 

@@ -3,6 +3,7 @@ package dev.vladon.vesna.launcher.settings
 import android.content.Context
 import androidx.core.content.edit
 import androidx.core.graphics.ColorUtils
+import dev.vladon.vesna.launcher.R
 
 // WCAG contrast ratios in tenths.
 internal const val MIN_STYLE_TEXT_CONTRAST = 45
@@ -11,6 +12,7 @@ internal const val MIN_STYLE_TEXT_TONE_DIFFERENCE = 20
 internal const val MAX_STYLE_TEXT_TONE_DIFFERENCE = 50
 internal const val MIN_STYLE_ACCENT_CONTRAST = 20
 internal const val MAX_STYLE_ACCENT_CONTRAST = 50
+internal val HOME_SEARCH_WALLPAPER_BACKING = 0xFF18251E.toInt()
 
 internal enum class StyleSurface {
     SETTINGS, HOME, HOME_SEARCH, DRAWER, DRAWER_SEARCH, FEED, FEED_SEARCH, FOLDER, POPUP;
@@ -26,6 +28,32 @@ internal enum class StyleSurface {
         get() = this == HOME_SEARCH || this == DRAWER_SEARCH || this == FEED_SEARCH
 }
 internal enum class StyleColorRole { SURFACE, TEXT, ACCENT }
+
+internal enum class HomeSearchIcon(val title: Int, val drawable: Int) {
+    DEFAULT(DrawerBarLogo.DEFAULT.title, DrawerBarLogo.DEFAULT.icon),
+    SEARCH(DrawerBarLogo.SEARCH.title, DrawerBarLogo.SEARCH.icon),
+    APPS(DrawerBarLogo.APPS.title, DrawerBarLogo.APPS.icon),
+    VESNA(DrawerBarLogo.VESNA.title, DrawerBarLogo.VESNA.icon),
+}
+
+internal data class HomeSearchOptions(
+    val icon: HomeSearchIcon = HomeSearchIcon.DEFAULT,
+    val monochrome: Boolean = false,
+) {
+    fun encode(): String = "${icon.name},$monochrome"
+
+    companion object {
+        val Default = HomeSearchOptions()
+
+        fun decode(saved: String?): HomeSearchOptions {
+            val fields = saved?.split(',') ?: return Default
+            if (fields.size != 2) return Default
+            val icon = HomeSearchIcon.entries.firstOrNull { it.name == fields[0] } ?: return Default
+            val monochrome = fields[1].toBooleanStrictOrNull() ?: return Default
+            return HomeSearchOptions(icon, monochrome)
+        }
+    }
+}
 
 internal data class SurfaceStyle(
     val surface: Int? = null,
@@ -43,9 +71,48 @@ internal data class SurfaceStyle(
         effectiveAccentColor(requested, background, minimumAccentContrast)
 }
 
+internal data class HomeSearchAppearance(
+    val transparency: Int = 0,
+    val wireframe: Boolean = false,
+    val shadow: Boolean = false,
+    // Old 24dp corners were clamped to 22dp by the existing 44dp-high fill.
+    val radiusDp: Int = 22,
+) {
+    init {
+        require(transparency in 0..100)
+        require(radiusDp in 0..22)
+    }
+
+    fun encode(): String = "$transparency,$wireframe,$shadow,$radiusDp"
+
+    companion object {
+        val Default = HomeSearchAppearance()
+
+        fun decode(saved: String?): HomeSearchAppearance {
+            val fields = saved?.split(',') ?: return Default
+            if (fields.size != 4) return Default
+            val transparency = fields[0].toIntOrNull()?.takeIf { it in 0..100 } ?: return Default
+            val wireframe = when (fields[1]) {
+                "true" -> true
+                "false" -> false
+                else -> return Default
+            }
+            val shadow = when (fields[2]) {
+                "true" -> true
+                "false" -> false
+                else -> return Default
+            }
+            val radiusDp = fields[3].toIntOrNull()?.takeIf { it in 0..22 } ?: return Default
+            return HomeSearchAppearance(transparency, wireframe, shadow, radiusDp)
+        }
+    }
+}
+
 internal class SurfaceStylePreferences(context: Context) {
     companion object {
         internal const val POPUP_ICON_PALETTE_INDEX = "style_popup_icon_palette_index"
+        internal const val HOME_SEARCH_APPEARANCE = "style_home_search_appearance"
+        internal const val HOME_SEARCH_OPTIONS = "style_home_search_options"
         internal const val FEED_SEARCH_PREFIX = "style_feed_search_"
         internal const val FEED_SEARCH_ENABLED = "${FEED_SEARCH_PREFIX}enabled"
         internal const val FEED_SEARCH_SHADOW = "${FEED_SEARCH_PREFIX}shadow"
@@ -53,6 +120,24 @@ internal class SurfaceStylePreferences(context: Context) {
     }
 
     private val prefs = context.getSharedPreferences("vesna_launcher", Context.MODE_PRIVATE)
+
+    var homeSearchAppearance: HomeSearchAppearance
+        get() = HomeSearchAppearance.decode(prefs.getString(HOME_SEARCH_APPEARANCE, null))
+        set(value) {
+            prefs.edit {
+                if (value == HomeSearchAppearance.Default) remove(HOME_SEARCH_APPEARANCE)
+                else putString(HOME_SEARCH_APPEARANCE, value.encode())
+            }
+        }
+
+    var homeSearchOptions: HomeSearchOptions
+        get() = HomeSearchOptions.decode(prefs.getString(HOME_SEARCH_OPTIONS, null))
+        set(value) {
+            prefs.edit {
+                if (value == HomeSearchOptions.Default) remove(HOME_SEARCH_OPTIONS)
+                else putString(HOME_SEARCH_OPTIONS, value.encode())
+            }
+        }
 
     var feedSearchEnabled: Boolean
         get() = prefs.getBoolean(FEED_SEARCH_ENABLED, true)

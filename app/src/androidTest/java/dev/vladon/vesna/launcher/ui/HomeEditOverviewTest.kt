@@ -23,6 +23,7 @@ import android.widget.ImageView
 import android.widget.TextView
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -44,6 +45,7 @@ import dev.vladon.vesna.launcher.settings.AppearancePreferences
 import dev.vladon.vesna.launcher.settings.LauncherPalette
 import dev.vladon.vesna.launcher.settings.ThemeMode
 import dev.vladon.vesna.launcher.settings.VesnaTheme
+import dev.vladon.vesna.launcher.settings.paletteColors
 import dev.vladon.vesna.launcher.workspace.WidgetFixtureProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -60,7 +62,7 @@ import kotlin.math.roundToInt
 @RunWith(AndroidJUnit4::class)
 class HomeEditOverviewTest {
     @Test
-    fun explicitLightSystemPaletteUsesReadableDarkWidgetSheet() {
+    fun systemPaletteWidgetSheetFollowsLightAndDarkThemes() {
         ActivityScenario.launch(HomeActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
                 val preferences = activity.getSharedPreferences("overview_sheet_color_test", Context.MODE_PRIVATE)
@@ -70,23 +72,24 @@ class HomeEditOverviewTest {
                         override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
                             if (name == "vesna_launcher") preferences else super.getSharedPreferences(name, mode)
                     }
-                    AppearancePreferences(context).apply {
-                        palette = LauncherPalette.SYSTEM
-                        themeMode = ThemeMode.LIGHT
+                    val appearance = AppearancePreferences(context)
+                    appearance.palette = LauncherPalette.SYSTEM
+                    val palette = context.paletteColors(LauncherPalette.SYSTEM)
+                    for (theme in listOf(ThemeMode.LIGHT, ThemeMode.DARK)) {
+                        appearance.themeMode = theme
+                        val expected = palette.scheme(theme == ThemeMode.DARK)
+                        val catalog = ComposeView(context)
+                        HomeEditOverview(context, "Main page", true, null, null, {}, catalog, mutableStateOf(false), null)
+                        val sheet = catalog.parent as ViewGroup
+                        val sheetColor = (sheet.background as GradientDrawable).color!!.defaultColor
+                        val header = sheet.getChildAt(0) as ViewGroup
+                        val row = header.getChildAt(0) as ViewGroup
+                        val widgets = row.children.filterIsInstance<TextView>()
+                            .first { it.text.toString() == context.getString(R.string.home_edit_widgets) }
+                        assertEquals("$theme sheet", expected.surfaceContainerHigh.toArgb(), sheetColor)
+                        assertEquals("$theme heading", expected.onSurface.toArgb(), widgets.currentTextColor)
+                        assertTrue("$theme heading contrast", ColorUtils.calculateContrast(widgets.currentTextColor, sheetColor) >= 4.5)
                     }
-                    val expanded = mutableStateOf(false)
-                    val catalog = ComposeView(context).apply {
-                        setContent { WidgetCatalog(emptyList(), expanded.value, { expanded.value = true }, {}, { _, _ -> }) }
-                    }
-                    HomeEditOverview(context, "Main page", true, null, null, {}, catalog, expanded, null)
-                    val sheet = catalog.parent as ViewGroup
-                    val sheetColor = (sheet.background as GradientDrawable).color!!.defaultColor
-                    val header = sheet.getChildAt(0) as ViewGroup
-                    val row = header.getChildAt(0) as ViewGroup
-                    val widgets = row.children.filterIsInstance<TextView>()
-                        .first { it.text.toString() == context.getString(R.string.home_edit_widgets) }
-                    assertTrue("Widget sheet must be dark", ColorUtils.calculateLuminance(sheetColor) < 0.1)
-                    assertTrue("Widget sheet text must be readable", ColorUtils.calculateContrast(widgets.currentTextColor, sheetColor) >= 4.5)
                 } finally {
                     preferences.edit().clear().commit()
                 }
@@ -179,7 +182,7 @@ class HomeEditOverviewTest {
                 }
                 val providers = listOf(WidgetCatalogProvider(
                     activity.packageName, serial, "Fixture provider", lazy { null },
-                    listOf(WidgetPickerEntry(info, "Fixture widget", "1 × 1")),
+                    listOf(WidgetPickerEntry(info, "Fixture widget", 1 to 1)),
                 ))
                 catalog = ComposeView(activity).apply {
                     setContent { WidgetCatalog(providers, expanded.value, { expanded.value = true }, {}, { _, _ -> }) }
@@ -293,7 +296,7 @@ class HomeEditOverviewTest {
                 val providers = listOf("A", "B", "C").map { suffix ->
                     WidgetCatalogProvider(
                         "fixture.$suffix", serial, "Provider $suffix", lazy { null },
-                        listOf(WidgetPickerEntry(info, "Widget $suffix", "1 × 1")),
+                        listOf(WidgetPickerEntry(info, "Widget $suffix", 1 to 1)),
                     )
                 }
                 val catalog = ComposeView(activity).apply {
@@ -317,10 +320,8 @@ class HomeEditOverviewTest {
                 disabledWidget.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 assertNull(selected.get())
                 scenario.onActivity { selectionEnabled.value = true }
-                awaitNode("enabled second provider's widget") {
-                    it.text?.toString()?.contains("Widget B") == true && widgetRow(it).isEnabled
-                }
-                tap(awaitNode("second provider's widget") { it.text?.toString()?.contains("Widget B") == true })
+                clickWhenEnabled(disabledWidget)
+
                 assertEquals(ComponentName(instrumentation.targetContext, WidgetFixtureProvider::class.java), selected.get()?.provider)
             } finally {
                 scenario.onActivity { dialog.dismiss() }
@@ -465,7 +466,7 @@ class HomeEditOverviewTest {
                 }
                 val provider = WidgetCatalogProvider(
                     activity.packageName, serial, "Slow fixture", icon,
-                    listOf(WidgetPickerEntry(info, "Slow widget", "1 × 1")),
+                    listOf(WidgetPickerEntry(info, "Slow widget", 1 to 1)),
                 )
                 val catalog = ComposeView(activity).apply {
                     setContent { WidgetCatalog(listOf(provider), expanded.value, { expanded.value = true }, {}, { _, _ -> }) }
@@ -539,7 +540,7 @@ class HomeEditOverviewTest {
                 val serial = activity.getSystemService(UserManager::class.java).getSerialNumberForUser(user)
                 val info = AppWidgetManager.getInstance(activity).getInstalledProvidersForProfile(user)
                     .first { it.provider == ComponentName(activity, WidgetFixtureProvider::class.java) }
-                val widgets = listOf(WidgetPickerEntry(info, "Clock", "1 × 1"))
+                val widgets = listOf(WidgetPickerEntry(info, "Clock", 1 to 1))
                 val providers = listOf(
                     WidgetCatalogProvider("personal.first", serial, "Personal publisher", lazy { null }, widgets),
                     WidgetCatalogProvider("work.first", serial + 1, "Work publisher", lazy { null }, widgets),
@@ -618,7 +619,7 @@ class HomeEditOverviewTest {
                 info.previewImage = R.drawable.ic_search
                 fun provider(packageName: String, profile: Long, title: String, widget: String) =
                     WidgetCatalogProvider(packageName, profile, title, lazy { null },
-                        listOf(WidgetPickerEntry(info, widget, "1 × 1")))
+                        listOf(WidgetPickerEntry(info, widget, 1 to 1)))
                 val providers = listOf(
                     provider("personal.first", serial, "Personal publisher", "Personal Clock"),
                     provider("personal.second", serial, "Other publisher", "Personal Note"),
@@ -662,6 +663,13 @@ class HomeEditOverviewTest {
                 val second = bounds(clickable(await("second provider") { it.text?.toString()?.contains("Other publisher") == true }))
                 assertTrue("Provider cards should have a narrow gap",
                     second.top - first.bottom in 0..(4 * dp).roundToInt())
+
+                setSearch("lock")
+                await("no matching widgets") { it.text?.toString() == context.getString(R.string.widget_picker_no_matches) }
+                assertNull(find { it.text?.toString() == context.getString(R.string.widget_picker_empty) })
+                scenario.onActivity { dialog.onBackPressedDispatcher.onBackPressed() }
+                await("Back restores the profile tabs without closing the catalog") { it.text?.toString() == personalLabel }
+                assertTrue(expanded.value)
 
                 setSearch("Clock")
                 val filtered = clickable(await("collapsed matching provider") {
@@ -717,7 +725,7 @@ class HomeEditOverviewTest {
                 val clearLabel = context.getString(R.string.drawer_clear_search)
                 val clear = clickable(await("clear search") { it.contentDescription?.toString() == clearLabel })
                 val clearBounds = bounds(clear)
-                assertTrue("Clear needs a 48dp touch target",
+                assertTrue("Clear needs a 48dp touch target: bounds=$clearBounds, density=$dp",
                     clearBounds.width() >= (48 * dp).roundToInt() && clearBounds.height() >= (48 * dp).roundToInt())
                 assertTrue(clear.performAction(AccessibilityNodeInfo.ACTION_CLICK))
                 assertNull("Clearing search must not pick a widget", selected.get())
@@ -847,16 +855,16 @@ class HomeEditOverviewTest {
                 second.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 assertNull(selected.get())
                 scenario.onActivity { selectionEnabled.value = true }
-                val enabledSecond = clickable(await("enabled second shortcut") {
-                    it.text?.toString()?.contains("Second shortcut") == true && clickable(it).isEnabled
-                })
-                assertTrue(enabledSecond.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                clickWhenEnabled(second)
                 assertEquals(provider.userSerial to provider.shortcuts[1].info.componentName, selected.get())
 
                 scenario.onActivity {
                     providers.value = listOf(provider.copy(shortcuts = listOf(provider.shortcuts.first().copy(label = "Solo shortcut"))))
                 }
-                val solo = bounds(clickable(await("single shortcut") { it.text?.toString()?.contains("Solo shortcut") == true }))
+                val soloButton = clickable(await("single shortcut") { it.text?.toString()?.contains("Solo shortcut") == true })
+                // The label can already be centered while Android still caches the previous two-column parent.
+                assertTrue(soloButton.refresh())
+                val solo = bounds(soloButton)
                 assertTrue("An odd shortcut must be centered in the provider",
                     abs(solo.centerX() - headerBounds.centerX()) <= (2 * dp).roundToInt())
                 assertTrue("A single shortcut should use half of the provider width",
@@ -868,6 +876,19 @@ class HomeEditOverviewTest {
                 scenario.onActivity { dialog.dismiss() }
             }
         }
+    }
+
+    private fun clickWhenEnabled(row: AccessibilityNodeInfo) {
+        // Older UiAutomation versions cache the disabled Compose node after recomposition.
+        val deadline = SystemClock.uptimeMillis() + 5_000
+        while (SystemClock.uptimeMillis() < deadline) {
+            if (row.refresh() && row.isEnabled) {
+                assertTrue(row.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                return
+            }
+            SystemClock.sleep(50)
+        }
+        throw AssertionError("Catalog row did not become enabled")
     }
 
     private fun View.boundsInWindow(): Rect {

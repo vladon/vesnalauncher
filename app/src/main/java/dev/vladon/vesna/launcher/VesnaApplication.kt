@@ -22,6 +22,7 @@ import dev.vladon.vesna.launcher.platform.PackageChangeMonitor
 import dev.vladon.vesna.launcher.platform.PackageEvent
 import dev.vladon.vesna.launcher.settings.AppearancePreferences
 import dev.vladon.vesna.launcher.settings.WorkspacePreferences
+import dev.vladon.vesna.launcher.ui.launcherActionSerial
 import dev.vladon.vesna.launcher.workspace.LauncherController
 import dev.vladon.vesna.launcher.workspace.WorkspaceRepository
 import dev.vladon.vesna.launcher.workspace.WidgetHostManager
@@ -78,6 +79,7 @@ class LauncherGraph(appContext: Context) {
             db = database,
             folderDao = database.folderDao(),
             prefs = appContext.getSharedPreferences("vesna_launcher", Context.MODE_PRIVATE),
+            personalProfileSerial = { appContext.launcherActionSerial() },
             targetStore = gestureTargetStore,
         )
 

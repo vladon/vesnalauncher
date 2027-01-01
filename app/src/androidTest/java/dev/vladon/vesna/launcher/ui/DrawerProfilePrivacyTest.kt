@@ -353,13 +353,14 @@ class DrawerProfilePrivacyTest {
                     var ready = false
                     scenario.onActivity {
                         ready = drawer.visibleApps.map { it.key } == listOf(work.key) &&
-                            drawer.findViewById<LinearLayout>(R.id.drawer_predictions).childCount == 1
+                            drawer.findViewById<LinearLayout>(R.id.drawer_predictions)?.childCount == 1
                     }
                     ready
                 })
                 scenario.onActivity {
                     val list = drawer.findViewById<RecyclerView>(R.id.drawer_list)
                     val stale = requireNotNull(list.findVisible(work.accessibilityLabel))
+                    val predictions = requireNotNull(drawer.findViewById<LinearLayout>(R.id.drawer_predictions))
                     val oldEpoch = drawer.drawerActionEpoch
                     popupOpen.set(true)
                     drawer.onDrawerActionsInvalidated = { popupOpen.set(false) }
@@ -369,7 +370,7 @@ class DrawerProfilePrivacyTest {
                     assertEquals(setOf(personalSerial), drawer.eligibleProfileSerials)
                     assertTrue(drawer.drawerActionEpoch > oldEpoch)
                     assertFalse(popupOpen.get())
-                    assertEquals(0, drawer.findViewById<LinearLayout>(R.id.drawer_predictions).childCount)
+                    assertEquals(0, predictions.childCount)
                     assertFalse(stale.isShown)
                     stale.performClick()
                     assertNull(launched.get())

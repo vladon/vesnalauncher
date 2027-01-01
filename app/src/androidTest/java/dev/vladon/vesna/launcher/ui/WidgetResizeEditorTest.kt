@@ -154,6 +154,64 @@ class WidgetResizeEditorTest {
         }
     }
 
+    @Test fun holdingTheFarCellCancelsProviderTapAndMovesRelativeToTheAnchor() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        for (rtl in listOf(false, true)) {
+            lateinit var h: Harness
+            var x = 0f
+            var y = 0f
+            var releases = 0
+            var cancels = 0
+            var menus = 0
+            val moves = mutableListOf<Int>()
+            instrumentation.runOnMainSync {
+                h = Harness(rtl = rtl)
+                val cell = h.child()
+                x = if (rtl) cell.left + h.cellSize / 2f else cell.right - h.cellSize / 2f
+                y = cell.bottom - h.cellSize / 2f
+                h.host().setOnTouchListener { _, event ->
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_UP -> releases++
+                        MotionEvent.ACTION_CANCEL -> cancels++
+                    }
+                    true
+                }
+                h.workspace.onWidgetOptions = { item, anchor ->
+                    assertSame(cell, anchor)
+                    assertEquals(h.current, item)
+                    menus++
+                }
+                h.workspace.onWidgetMoveCellPicked = { _, target -> moves.add(target) }
+                h.send(MotionEvent.ACTION_DOWN, x, y)
+                h.send(MotionEvent.ACTION_UP, x, y)
+                assertEquals(1, releases)
+            }
+            for (step in 0..2) {
+                val armed = java.util.concurrent.CountDownLatch(1)
+                instrumentation.runOnMainSync {
+                    val cell = h.child()
+                    val start = requireNotNull(cell.onWidgetLongPress)
+                    cell.onWidgetLongPress = {
+                        cell.onWidgetLongPress = start
+                        start()
+                        armed.countDown()
+                    }
+                    h.send(MotionEvent.ACTION_DOWN, x, y)
+                }
+                assertTrue(armed.await(3, java.util.concurrent.TimeUnit.SECONDS))
+                instrumentation.runOnMainSync {
+                    val end = if (step == 0) x else x + h.cellSize * if (rtl) -1 else 1
+                    if (step != 0) h.send(MotionEvent.ACTION_MOVE, end, y)
+                    h.send(if (step == 2) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_UP, end, y)
+                    assertEquals(1, releases)
+                    assertEquals(step + 1, cancels)
+                    assertEquals(1, menus)
+                    assertEquals(if (step == 0) emptyList<Int>() else listOf(h.current.cellIndex + 1), moves)
+                }
+            }
+        }
+    }
+
     @Test fun eachPhysicalEdgeSnapsAndKeepsTheLiveRemoteViewsInLtrAndRtl() {
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
             for (rtl in listOf(false, true)) {
@@ -181,6 +239,28 @@ class WidgetResizeEditorTest {
                     assertEquals("live widget content", content.text.toString())
                 }
             }
+        }
+    }
+
+    @Test fun onlyActiveScreenEdgeHandlesTakePriorityOverSystemBack() {
+        if (Build.VERSION.SDK_INT < 29) return
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            val h = Harness(initial = widget().copy(cellIndex = 5, spanX = 5, spanY = 1))
+            h.info.resizeMode = AppWidgetProviderInfo.RESIZE_HORIZONTAL
+            h.begin()
+            val right = h.workspace.width - 1
+            val middle = (h.child().top + h.child().bottom) / 2
+            fun excluded(x: Int, y: Int) = h.workspace.systemGestureExclusionRects.any { it.contains(x, y) }
+            assertTrue(excluded(0, middle))
+            assertTrue(excluded(right, middle))
+            assertFalse(excluded(right, h.child().top))
+            assertFalse(excluded(right / 2, middle))
+            h.drag(WidgetResizeEdge.RIGHT, -1)
+            assertEquals(4, h.current.spanX)
+            assertFalse(excluded(right, middle))
+            assertTrue(excluded(0, middle))
+            h.workspace.endWidgetResize()
+            assertTrue(h.workspace.systemGestureExclusionRects.isEmpty())
         }
     }
 

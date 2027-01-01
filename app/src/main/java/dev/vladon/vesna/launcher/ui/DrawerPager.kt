@@ -1,25 +1,34 @@
 package dev.vladon.vesna.launcher.ui
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Rect
+import android.os.Bundle
+import android.provider.Settings
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ScrollView
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import androidx.core.view.doOnPreDraw
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.PagerSnapHelper
 import androidx.recyclerview.widget.RecyclerView
 import dev.vladon.vesna.launcher.apps.AppKey
 import dev.vladon.vesna.launcher.settings.DrawerLabelStyle
+import dev.vladon.vesna.launcher.settings.DrawerPreferences
+import dev.vladon.vesna.launcher.settings.PageTransition
+import kotlin.math.abs
 
 /** Each RecyclerView item is a viewport-sized page of drawer entries. */
 internal class DrawerPager(context: Context, attrs: AttributeSet) : RecyclerView(context, attrs) {
-    private val pages = LinearLayoutManager(context, HORIZONTAL, false)
+    private val pages = PageLayout(context)
     private val snap = PagerSnapHelper()
     private val pageAdapter = PageAdapter()
     private var entries = emptyList<DrawerEntry>()
@@ -29,6 +38,35 @@ internal class DrawerPager(context: Context, attrs: AttributeSet) : RecyclerView
     private var rows = 1
     private var viewportAnchor: Int? = null
     private val capacity get() = columns * rows
+    private var infiniteScroll = false
+    private var transition = PageTransition.SIMPLE
+    private var outgoing: Page? = null
+    private val pageCount get() = (entries.size + capacity - 1) / capacity
+    // One extra page at either end lets the normal snap gesture cross the seam.
+    private val inset get() = if (infiniteScroll && pageCount > 1) 1 else 0
+
+    private fun logicalPage(position: Int): Int = when {
+        inset == 0 || position == NO_POSITION -> position
+        position == 0 -> pageCount - 1
+        position > pageCount -> 0
+        else -> position - 1
+    }
+
+    fun applyPaging(preferences: DrawerPreferences) {
+        val effect = if (!ValueAnimator.areAnimatorsEnabled() ||
+            Settings.Secure.getInt(context.contentResolver, "accessibility_remove_animations", 0) == 1
+        ) PageTransition.NONE else preferences.pageTransition
+        if (transition != effect) {
+            transition = effect
+            updateEffects(0)
+        }
+        val loop = preferences.infiniteScroll
+        if (infiniteScroll == loop) return
+        val anchor = viewportAppPosition()
+        val focus = focusedIdentity()
+        infiniteScroll = loop
+        if (pageCount > 1) reflow(anchor, focus)
+    }
 
     var bindEntry: ((AppIconView, DrawerEntry) -> Unit)? = null
     var labelStyle = DrawerLabelStyle()
@@ -94,7 +132,7 @@ internal class DrawerPager(context: Context, attrs: AttributeSet) : RecyclerView
     fun viewportAppPosition(): Int {
         viewportAnchor?.let { return it }
         val pageView = (snap.findSnapView(pages) ?: pages.findViewByPosition(pages.findFirstVisibleItemPosition())) as? Page
-        val pagePosition = pageView?.let(pages::getPosition) ?: NO_POSITION
+        val pagePosition = logicalPage(pageView?.let(pages::getPosition) ?: NO_POSITION)
         return (pagePosition.coerceAtLeast(0) * capacity + (pageView?.firstVisibleTile() ?: 0)).coerceAtMost(entries.lastIndex.coerceAtLeast(0))
     }
 
@@ -116,16 +154,16 @@ internal class DrawerPager(context: Context, attrs: AttributeSet) : RecyclerView
     fun scrollToApp(position: Int) {
         val target = position.coerceIn(0, entries.lastIndex.coerceAtLeast(0))
         viewportAnchor = target
-        pages.scrollToPositionWithOffset(target / capacity, 0)
+        pages.scrollToPositionWithOffset(target / capacity + inset, 0)
         doOnPreDraw {
-            (pages.findViewByPosition(target / capacity) as? Page)?.revealTile(target % capacity)
+            (pages.findViewByPosition(target / capacity + inset) as? Page)?.revealTile(target % capacity)
             viewportAnchor = target
         }
     }
 
     fun focusedIdentity(): DrawerIdentity? {
         val page = focusedChild as? Page ?: return null
-        val pagePosition = getChildAdapterPosition(page)
+        val pagePosition = logicalPage(getChildAdapterPosition(page))
         val tile = page.findFocus() ?: return null
         val index = page.indexOfTile(tile)
         return if (pagePosition == NO_POSITION || index < 0) null else identityAt(pagePosition * capacity + index)
@@ -145,7 +183,7 @@ internal class DrawerPager(context: Context, attrs: AttributeSet) : RecyclerView
     fun refreshNotificationDots() {
         for (pageIndex in 0 until childCount) {
             val page = getChildAt(pageIndex) as Page
-            val pagePosition = getChildAdapterPosition(page)
+            val pagePosition = logicalPage(getChildAdapterPosition(page))
             if (pagePosition == NO_POSITION) continue
             for (index in 0 until page.tileCount) {
                 val tile = page.tileAt(index)!!
@@ -160,7 +198,7 @@ internal class DrawerPager(context: Context, attrs: AttributeSet) : RecyclerView
 
     private fun requestAppFocus(position: Int): Boolean {
         if (position < 0) return false
-        val page = pages.findViewByPosition(position / capacity) as? Page ?: return false
+        val page = pages.findViewByPosition(position / capacity + inset) as? Page ?: return false
         return page.tileAt(position % capacity)?.requestFocus() == true
     }
 
@@ -174,22 +212,138 @@ internal class DrawerPager(context: Context, attrs: AttributeSet) : RecyclerView
                 val focus = focusedIdentity()
                 rows = rowCount
                 columns = requestedColumns
-                pageAdapter.notifyDataSetChanged()
-                scrollToApp(anchor)
-                if (focus != null) {
-                    doOnPreDraw { if (isShown && !isInTouchMode) restoreFocus(focus) }
-                }
+                reflow(anchor, focus)
             }
         }
         super.onMeasure(widthSpec, heightSpec)
     }
 
+    private fun reflow(anchor: Int, focus: DrawerIdentity?) {
+        pageAdapter.notifyDataSetChanged()
+        scrollToApp(anchor)
+        if (focus != null) doOnPreDraw { if (isShown && !isInTouchMode) restoreFocus(focus) }
+    }
+
+    // Recenter only after snapping: the same logical page stays visible in both directions.
+    private fun recenterEdge() {
+        if (inset == 0 || hasPendingAdapterUpdates()) return
+        val page = snap.findSnapView(pages) as? Page ?: return
+        if (page.left != paddingLeft) return
+        val position = getChildAdapterPosition(page)
+        if (position != 0 && position != pageCount + 1) return
+        val focus = if (page.hasFocus()) focusedIdentity() else null
+        val target = logicalPage(position) + inset
+        val x = page.scrollX
+        val y = page.contentScrollY
+        pages.scrollToPositionWithOffset(target, 0)
+        doOnPreDraw {
+            (pages.findViewByPosition(target) as? Page)?.scrollContentTo(x, y)
+            if (focus != null && isShown && !isInTouchMode) restoreFocus(focus)
+        }
+    }
+
+    override fun onScrollStateChanged(state: Int) {
+        super.onScrollStateChanged(state)
+        if (state == SCROLL_STATE_IDLE) recenterEdge()
+    }
+
+    override fun fling(velocityX: Int, velocityY: Int): Boolean {
+        if (transition != PageTransition.NONE) return super.fling(velocityX, velocityY)
+        if (abs(velocityX) >= minFlingVelocity) {
+            val target = snap.findTargetSnapPosition(pages, velocityX, 0)
+            pages.findViewByPosition(target)?.let { scrollBy(it.left - paddingLeft, 0) }
+        }
+        return false
+    }
+
+    override fun smoothScrollBy(dx: Int, dy: Int) {
+        if (transition == PageTransition.NONE) scrollBy(dx, dy) else super.smoothScrollBy(dx, dy)
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        super.onLayout(changed, l, t, r, b)
+        updateEffects(0)
+    }
+
     override fun onScrolled(dx: Int, dy: Int) {
         super.onScrolled(dx, dy)
-        // A reflow may temporarily place the same app on a different page
-        // (for example, clearing search with the keyboard still visible).
-        // Use the original anchor until the user actually scrolls again.
+        // Keep the original anchor through reflows until the user actually scrolls again.
         if (dx != 0) viewportAnchor = null
+        updateEffects(dx)
+        if (dx != 0 && scrollState == SCROLL_STATE_IDLE) recenterEdge()
+    }
+
+    private fun updateEffects(dx: Int) {
+        val enabled = transition != PageTransition.NONE && transition != PageTransition.SIMPLE
+        if (!enabled && outgoing == null) return
+        var left: Page? = null
+        var right: Page? = null
+        for (index in 0 until childCount) {
+            val page = getChildAt(index) as Page
+            when {
+                !enabled || page.right <= paddingLeft || page.left >= width - paddingRight -> page.resetEffect()
+                page.left < paddingLeft -> left = page
+                page.left > paddingLeft -> right = page
+                else -> page.resetEffect()
+            }
+        }
+        if (left == null || right == null) {
+            left?.resetEffect()
+            right?.resetEffect()
+            outgoing = null
+            return
+        }
+        // Reversing a drag must unwind the same effect, not swap the stack halfway through.
+        val from = when (outgoing) {
+            left -> left
+            right -> right
+            else -> if (dx < 0) right else left
+        }
+        val to = if (from === left) right else left
+        outgoing = from
+        val width = from.width.toFloat()
+        val progress = abs(from.left - paddingLeft) / width
+        from.hasEffect = true
+        to.hasEffect = true
+        applyWorkspacePageEffect(transition, progress, if (from === left) -1 else 1, width, from.height / 2f, from, to)
+        // Unlike Home's overlaid pages, RecyclerView already moved both children.
+        from.translationX -= from.left - paddingLeft
+        to.translationX -= to.left - paddingLeft
+        from.translationZ = 1f
+        to.translationZ = 0f
+    }
+
+    private inner class PageLayout(context: Context) : LinearLayoutManager(context, RecyclerView.HORIZONTAL, false) {
+        override fun getColumnCountForAccessibility(recycler: RecyclerView.Recycler, state: RecyclerView.State): Int = pageCount
+
+        override fun onInitializeAccessibilityEvent(event: AccessibilityEvent) {
+            super.onInitializeAccessibilityEvent(event)
+            event.itemCount = pageCount
+            event.fromIndex = logicalPage(event.fromIndex)
+            event.toIndex = logicalPage(event.toIndex)
+        }
+
+        override fun onInitializeAccessibilityNodeInfoForItem(
+            recycler: RecyclerView.Recycler, state: RecyclerView.State, host: View, info: AccessibilityNodeInfoCompat,
+        ) {
+            super.onInitializeAccessibilityNodeInfoForItem(recycler, state, host, info)
+            val page = logicalPage(getPosition(host))
+            if (inset != 0 && page >= 0) {
+                info.setCollectionItemInfo(AccessibilityNodeInfoCompat.CollectionItemInfoCompat.obtain(
+                    0, 1, page, 1, false, false,
+                ))
+            }
+        }
+
+        override fun performAccessibilityAction(recycler: RecyclerView.Recycler, state: RecyclerView.State, action: Int, args: Bundle?): Boolean {
+            if (inset != 0 && action == android.R.id.accessibilityActionScrollToPosition) {
+                val page = args?.getInt(AccessibilityNodeInfo.ACTION_ARGUMENT_COLUMN_INT, -1) ?: -1
+                if (page !in 0 until pageCount) return false
+                scrollToPositionWithOffset(page + inset, 0)
+                return true
+            }
+            return super.performAccessibilityAction(recycler, state, action, args)
+        }
     }
 
     private inner class PageAdapter : Adapter<PageHolder>() {
@@ -198,7 +352,12 @@ internal class DrawerPager(context: Context, attrs: AttributeSet) : RecyclerView
             holder.page.setLabelStyle(labelStyle)
         }
 
-        override fun getItemCount(): Int = (entries.size + capacity - 1) / capacity
+        override fun onViewDetachedFromWindow(holder: PageHolder) {
+            holder.page.resetEffect()
+            if (outgoing === holder.page) outgoing = null
+        }
+
+        override fun getItemCount(): Int = pageCount + 2 * inset
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PageHolder =
             PageHolder(Page(parent.context) { viewportAnchor = null }.apply {
@@ -214,10 +373,11 @@ internal class DrawerPager(context: Context, attrs: AttributeSet) : RecyclerView
         }
 
         override fun onBindViewHolder(holder: PageHolder, position: Int) {
-            val start = position * capacity
+            val logical = logicalPage(position)
+            val start = logical * capacity
             val count = minOf(capacity, entries.size - start)
             val page = holder.page
-            page.bindPosition(position)
+            page.bindPosition(logical)
             page.setGrid(columns, rows)
             while (page.tileCount < count) {
                 page.addTile(AppIconView(page.context).apply { useSurfaceLabel(); tag = false })
@@ -256,6 +416,7 @@ internal class DrawerPager(context: Context, attrs: AttributeSet) : RecyclerView
         private var resetOnLayout = false
 
         init {
+            cameraDistance = 8000f * resources.displayMetrics.density
             isFillViewport = true
             scroll.isFillViewport = true
             scroll.setOnScrollChangeListener { _, _, _, _, _ -> onContentScrolled?.invoke() }
@@ -277,6 +438,15 @@ internal class DrawerPager(context: Context, attrs: AttributeSet) : RecyclerView
             return 0
         }
 
+        val contentScrollY get() = scroll.scrollY
+
+        var hasEffect = false
+
+        fun scrollContentTo(x: Int, y: Int) {
+            scrollTo(x, 0)
+            scroll.scrollTo(0, y)
+        }
+
         fun revealTile(index: Int) {
             val tile = tileAt(index) ?: return
             val x = when {
@@ -289,13 +459,26 @@ internal class DrawerPager(context: Context, attrs: AttributeSet) : RecyclerView
                 tile.bottom > scroll.scrollY + scroll.height -> tile.bottom - scroll.height
                 else -> scroll.scrollY
             }
-            scrollTo(x.coerceAtLeast(0), 0)
-            scroll.scrollTo(0, y.coerceAtLeast(0))
+            scrollContentTo(x.coerceAtLeast(0), y.coerceAtLeast(0))
         }
 
         override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
             super.onScrollChanged(l, t, oldl, oldt)
             if (l != oldl) onContentScrolled?.invoke()
+        }
+
+        fun resetEffect() {
+            if (!hasEffect) return
+            hasEffect = false
+            translationX = 0f
+            translationZ = 0f
+            rotationX = 0f
+            rotationY = 0f
+            alpha = 1f
+            scaleX = 1f
+            scaleY = 1f
+            pivotX = width / 2f
+            pivotY = height / 2f
         }
 
         fun bindPosition(position: Int) {

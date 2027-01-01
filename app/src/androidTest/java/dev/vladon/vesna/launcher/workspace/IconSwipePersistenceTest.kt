@@ -47,6 +47,7 @@ class IconSwipePersistenceTest {
     private fun repo(db: LauncherDatabase, name: String) = WorkspaceRepository(
         db.workspaceItemDao(), db, db.folderDao(), context.getSharedPreferences(name, Context.MODE_PRIVATE),
         GestureTargetStore(context.getSharedPreferences("$name-targets", Context.MODE_PRIVATE)) { it == 0L },
+        personalProfileSerial = { 0L },
     )
 
     private suspend fun resolved(repository: WorkspaceRepository, row: WorkspaceItemEntity): WorkspaceItem =
@@ -342,8 +343,10 @@ class IconSwipePersistenceTest {
             val repository = repo(db, name)
             val dao = db.workspaceItemDao()
             dao.insert(pin(0))
-            val base = repository.exportLayout()
-            val legacy = base.copy(pins = base.pins.map { it.copy(swipeTarget = clock, swipeDownTarget = clock) })
+            val base = repository.exportLayout().copy(drawerOverrides = null)
+            val upOnly = base.copy(pins = base.pins.map { it.copy(swipeTarget = clock) })
+            assertEquals(5, org.json.JSONObject(upOnly.toJson()).getInt("version"))
+            val legacy = upOnly.copy(pins = upOnly.pins.map { it.copy(swipeDownTarget = clock) })
             val json = legacy.toJson()
             assertEquals(7, org.json.JSONObject(json).getInt("version"))
             val invalid = org.json.JSONObject(json)
@@ -394,6 +397,7 @@ class IconSwipePersistenceTest {
             val workBefore = dao.getAll().single { it.id == work }
             val json = repository.exportLayout().toJson()
             assertFalse(json.contains("example.clock"))
+            assertEquals(11, org.json.JSONObject(json).getInt("version"))
             assertFalse(json.contains("example.work"))
             val portable = LayoutSnapshot.fromJson(json)
             assertTrue(portable.pins.all { it.swipeTarget == null && it.swipeDownTarget == null })

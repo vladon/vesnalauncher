@@ -52,6 +52,7 @@ class DockView @JvmOverloads constructor(
     internal var onFolderOptions: ((Folder, View) -> Unit)? = null
     internal var onFolderRename: ((Folder) -> Unit)? = null
     internal var onFolderUngroup: ((Folder) -> Unit)? = null
+    internal var onPageChanged: (() -> Unit)? = null
 
     internal var showAppNames = false
         set(value) {
@@ -131,7 +132,11 @@ class DockView @JvmOverloads constructor(
         }
 
     var currentPage: Int = 0
-        private set
+        private set(value) {
+            if (field == value) return
+            field = value
+            onPageChanged?.invoke()
+        }
 
     private var entries: List<DockEntry> = emptyList()
     private var slots: Map<Int, dev.vladon.vesna.launcher.workspace.DockIdentity> = emptyMap()

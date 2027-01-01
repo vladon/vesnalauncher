@@ -263,6 +263,7 @@ class HomeDockBackgroundTest {
                     val nav = dp(root, 28)
                     val folder = Folder(id = -7, title = "Test folder", cellIndex = 0, pageId = null, container = Container.DOCK)
                     val originalWidgetProvider = workspace.widgetViewProvider
+                    val originalWidgetCanAttach = workspace.widgetCanAttach
                     val oldSearchFocusableInTouchMode = search.isFocusableInTouchMode
                     val oldPage = dock.currentPage
                     val oldClick = dock.onFolderClick
@@ -272,6 +273,7 @@ class HomeDockBackgroundTest {
                         dock.cancelDrag()
                         dock.onFolderClick = oldClick
                         workspace.widgetViewProvider = originalWidgetProvider
+                        workspace.widgetCanAttach = originalWidgetCanAttach
                         val state = VesnaApplication.graph(activity).controller.state.value
                         workspace.bind(state.grid, emptyMap())
                         workspace.bind(state.grid, state.workspaceCells, state.isDragPagePreview, state.folderContents)
@@ -286,6 +288,7 @@ class HomeDockBackgroundTest {
                     activity.updateSystemBarInsets(insets(root, Insets.of(0, 0, 0, nav)))
                     val widget = WidgetEntity(id = -701, appWidgetId = -702, providerPackage = "example", providerClass = "Example",
                         pageId = 1, cellIndex = 0, spanX = 2, spanY = 1)
+                    workspace.widgetCanAttach = { it == widget }
                     workspace.widgetViewProvider = { View(activity) }
                     workspace.bind(GridCanvas.DEFAULT, mapOf(0 to CellContent.WidgetCell(widget)))
                     dock.onFolderClick = { clicks++ }

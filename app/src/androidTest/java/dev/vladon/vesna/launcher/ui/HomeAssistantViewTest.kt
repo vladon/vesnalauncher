@@ -8,6 +8,7 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
 import android.view.ContextThemeWrapper
 import android.view.KeyEvent
@@ -21,12 +22,16 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import androidx.core.graphics.ColorUtils
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.vladon.vesna.launcher.R
 import dev.vladon.vesna.launcher.settings.AppearancePreferences
+import dev.vladon.vesna.launcher.settings.HomeSearchAppearance
+import dev.vladon.vesna.launcher.settings.HomeSearchIcon
+import dev.vladon.vesna.launcher.settings.HomeSearchOptions
 import dev.vladon.vesna.launcher.settings.LauncherPalette
 import dev.vladon.vesna.launcher.settings.SettingsActivity
 import dev.vladon.vesna.launcher.settings.StyleColorRole
@@ -86,6 +91,189 @@ class HomeAssistantViewTest {
             assertTrue(containsColor(bitmap, 0xFF34A853.toInt()))
             assertTrue(assistant.width >= (48 * context.resources.displayMetrics.density).toInt())
             assertTrue(if (direction == View.LAYOUT_DIRECTION_LTR) assistant.left > icon.right else assistant.right < icon.left)
+        }
+    }
+
+    @Test
+    fun searchIconChoicesAndMonochromeRemainReadableAndReversible() = onMain {
+        for (night in listOf(Configuration.UI_MODE_NIGHT_NO, Configuration.UI_MODE_NIGHT_YES)) {
+            for (direction in listOf(View.LAYOUT_DIRECTION_LTR, View.LAYOUT_DIRECTION_RTL)) {
+                for (landscape in listOf(false, true)) {
+                    val bar = inflateBar(themedContext(night))
+                    if (landscape) {
+                        bar.orientation = LinearLayout.VERTICAL
+                        configureLandscapeHomeSearchBar(bar)
+                        applyHomeSearchSurfaceInset(bar, true)
+                    }
+                    bar.layoutDirection = direction
+                    val density = bar.resources.displayMetrics.density
+                    val width = ((if (landscape) 48 else 320) * density).toInt()
+                    val height = ((if (landscape) 320 else 48) * density).toInt()
+                    fun draw(): Bitmap {
+                        bar.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+                        bar.layout(0, 0, width, height)
+                        return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { bar.draw(Canvas(it)) }
+                    }
+                    val style = SurfaceStyle(surface = Color.WHITE)
+                    val action = bar.findViewById<View>(R.id.home_search_action)
+                    val icon = bar.findViewById<ImageView>(R.id.home_search_icon)
+                    val assistant = bar.findViewById<ImageView>(R.id.home_assistant)
+                    for (appearance in listOf(HomeSearchAppearance.Default,
+                        HomeSearchAppearance(transparency = 100),
+                        HomeSearchAppearance(wireframe = true))) {
+                        applyHomeSearchBarStyle(bar, style, appearance)
+                        val original = draw()
+                        var defaultIcon: Bitmap? = null
+                        try {
+                            for (choice in HomeSearchIcon.entries) {
+                                applyHomeSearchBarStyle(bar, style, appearance, options = HomeSearchOptions(choice))
+                                val colored = draw()
+                                if (choice != HomeSearchIcon.DEFAULT) {
+                                    val tint = requireNotNull(icon.imageTintList).defaultColor
+                                    val background = if (appearance.wireframe || appearance.transparency > 0)
+                                        (icon.background as GradientDrawable).color!!.defaultColor else Color.WHITE
+                                    assertTrue(ColorUtils.calculateContrast(tint, background) >= 4.5)
+                                }
+                                colored.recycle()
+                                applyHomeSearchBarStyle(bar, style, appearance, options = HomeSearchOptions(choice, true))
+                                val monochrome = draw()
+                                try {
+                                    val background = if (appearance.wireframe || appearance.transparency > 0)
+                                        (icon.background as GradientDrawable).color!!.defaultColor else Color.WHITE
+                                    val ink = requireNotNull(assistant.imageTintList).defaultColor
+                                    assertTrue(ColorUtils.calculateContrast(ink, background) >= 4.5)
+                                    if (choice != HomeSearchIcon.DEFAULT) assertEquals(ink, icon.imageTintList!!.defaultColor)
+                                    val iconBitmap = Bitmap.createBitmap(icon.width, icon.height, Bitmap.Config.ARGB_8888)
+                                    try {
+                                        icon.draw(Canvas(iconBitmap))
+                                        assertTrue("The selected icon must render in readable ink", containsColor(iconBitmap, ink))
+                                        if (choice == HomeSearchIcon.DEFAULT) {
+                                            defaultIcon = iconBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                                        } else {
+                                            assertFalse("Each alternative must differ from the default icon", requireNotNull(defaultIcon).sameAs(iconBitmap))
+                                        }
+                                    } finally { iconBitmap.recycle() }
+                                    assertTrue(action.isClickable && action.isFocusable)
+                                    assertEquals(bar.context.getString(R.string.search_bar_hint), action.contentDescription.toString())
+                                } finally { monochrome.recycle() }
+                            }
+                            applyHomeSearchBarStyle(bar, style, appearance)
+                            val restored = draw()
+                            try {
+                                assertTrue("Reset must restore the original two-tone bar", original.sameAs(restored))
+                                assertNull(assistant.imageTintList)
+                            } finally { restored.recycle() }
+                        } finally { original.recycle(); defaultIcon?.recycle() }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun homeAppearanceUsesRealAlphaReadableBackingsAndIndependentGeometry() = onMain {
+        for (night in listOf(Configuration.UI_MODE_NIGHT_NO, Configuration.UI_MODE_NIGHT_YES)) {
+            val bar = inflateBar(themedContext(night))
+            val density = bar.resources.displayMetrics.density
+            for (direction in listOf(View.LAYOUT_DIRECTION_LTR, View.LAYOUT_DIRECTION_RTL)) {
+                val style = SurfaceStyle(surface = Color.WHITE, text = Color.BLACK)
+                applyHomeSearchBarStyle(bar, style, HomeSearchAppearance(transparency = 50, shadow = true, radiusDp = 0))
+                val square = render(bar, direction)
+                try {
+                    assertEquals(128, Color.alpha(square.getPixel(square.width / 2, square.height / 2)))
+                    assertTrue(bar.elevation > 0f)
+                    val backing = (bar.findViewById<ImageView>(R.id.home_search_icon).background as GradientDrawable).color!!.defaultColor
+                    assertTrue(ColorUtils.calculateContrast(Color.WHITE, backing) >= 4.5)
+                    for (assistantColor in listOf(0xFF4285F4.toInt(), 0xFFEA4335.toInt(), 0xFFFBBC04.toInt(), 0xFF34A853.toInt())) {
+                        assertTrue(ColorUtils.calculateContrast(assistantColor, backing) >= 3.0)
+                    }
+                    assertTrue(containsColor(square, Color.WHITE))
+                    assertTrue(Color.alpha(square.getPixel((3 * density).toInt(), (4 * density).toInt())) > 0)
+                } finally { square.recycle() }
+                applyHomeSearchBarStyle(bar, style, HomeSearchAppearance(transparency = 50, radiusDp = 22))
+                val rounded = render(bar, direction)
+                try {
+                    assertEquals(0, Color.alpha(rounded.getPixel((3 * density).toInt(), (4 * density).toInt())))
+                    assertEquals(0f, bar.elevation, 0f)
+                } finally { rounded.recycle() }
+                applyHomeSearchBarStyle(bar, style, HomeSearchAppearance(transparency = 100, radiusDp = 0))
+                val transparent = render(bar, direction)
+                try {
+                    assertEquals(0, Color.alpha(transparent.getPixel(transparent.width / 2, transparent.height / 2)))
+                    assertTrue(bar.findViewById<ImageView>(R.id.home_search_icon).background != null)
+                } finally { transparent.recycle() }
+                applyHomeSearchBarStyle(bar, style, HomeSearchAppearance(transparency = 50, wireframe = true, shadow = true, radiusDp = 0))
+                val outline = render(bar, direction)
+                try {
+                    assertEquals(0, Color.alpha(outline.getPixel(outline.width / 2, outline.height / 2)))
+                    assertTrue(Color.alpha(outline.getPixel(outline.width / 2, (2 * density).toInt() + 1)) > 0)
+                    assertTrue(bar.elevation > 0f)
+                } finally { outline.recycle() }
+                applyHomeSearchBarStyle(bar, style)
+                val reset = render(bar, direction)
+                try {
+                    assertEquals(Color.WHITE, reset.getPixel(reset.width / 2, reset.height / 2))
+                    assertNull(bar.findViewById<ImageView>(R.id.home_search_icon).background)
+                    assertEquals(0f, bar.elevation, 0f)
+                } finally { reset.recycle() }
+            }
+        }
+    }
+
+    @Test
+    fun homeAppearanceDoesNotChangeAssistantArtworkGeometry() = onMain {
+        for (nightMode in listOf(Configuration.UI_MODE_NIGHT_NO, Configuration.UI_MODE_NIGHT_YES)) {
+            for (direction in listOf(View.LAYOUT_DIRECTION_LTR, View.LAYOUT_DIRECTION_RTL)) {
+                val context = themedContext(nightMode)
+                val bar = inflateBar(context)
+                val assistant = bar.findViewById<HomeAssistantView>(R.id.home_assistant)
+                val initial = render(bar, direction)
+                val barPadding = intArrayOf(bar.paddingLeft, bar.paddingTop, bar.paddingRight, bar.paddingBottom)
+                val assistantPadding = intArrayOf(assistant.paddingLeft, assistant.paddingTop, assistant.paddingRight, assistant.paddingBottom)
+                val drawableBounds = android.graphics.Rect(assistant.drawable.bounds)
+                val imageMatrix = android.graphics.Matrix(assistant.imageMatrix)
+                val density = context.resources.displayMetrics.density
+                assertEquals((12 * density + .5f).toInt(), assistant.paddingLeft)
+                val appearances = listOf(
+                    HomeSearchAppearance(),
+                    HomeSearchAppearance(transparency = 50),
+                    HomeSearchAppearance(transparency = 50, wireframe = true, shadow = true),
+                    HomeSearchAppearance(),
+                )
+                try {
+                    for ((index, appearance) in appearances.withIndex()) {
+                        applyHomeSearchBarStyle(bar, SurfaceStyle(), appearance)
+                        val rendered = render(bar, direction)
+                        try {
+                            assertEquals(barPadding.toList(), listOf(bar.paddingLeft, bar.paddingTop, bar.paddingRight, bar.paddingBottom))
+                            assertEquals(assistantPadding.toList(), listOf(assistant.paddingLeft, assistant.paddingTop, assistant.paddingRight, assistant.paddingBottom))
+                            assertEquals(drawableBounds, assistant.drawable.bounds)
+                            assertEquals(imageMatrix, assistant.imageMatrix)
+                            if (index == 2) {
+                                val freshBar = inflateBar(context)
+                                applyHomeSearchBarStyle(freshBar, SurfaceStyle(), appearance)
+                                val fresh = render(freshBar, direction)
+                                try {
+                                    if (!rendered.sameAs(fresh)) {
+                                        var count = 0
+                                        var first = ""
+                                        for (y in 0 until rendered.height) for (x in 0 until rendered.width) {
+                                            val actual = rendered.getPixel(x, y)
+                                            val expected = fresh.getPixel(x, y)
+                                            if (actual != expected) {
+                                                count++
+                                                if (first.isEmpty()) first = "($x,$y): actual=0x${actual.toUInt().toString(16)}, fresh=0x${expected.toUInt().toString(16)}"
+                                            }
+                                        }
+                                        org.junit.Assert.fail("Reapplying appearance must match a fresh bar; night=$nightMode direction=$direction, differences=$count, first=$first")
+                                    }
+                                } finally { fresh.recycle() }
+                            }
+                        } finally { rendered.recycle() }
+                    }
+                } finally { initial.recycle() }
+            }
         }
     }
 

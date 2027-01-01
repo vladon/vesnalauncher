@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="drawer_color_description_almost_black">Почти чёрный</string>
+    <string name="drawer_color_description_almost_white">Почти белый</string>
+    <string name="drawer_color_description_gray">Серый</string>
+    <string name="drawer_color_description_red">Красный</string>
+    <string name="drawer_color_description_orange">Оранжевый</string>
+    <string name="drawer_color_description_yellow">Жёлтый</string>
+    <string name="drawer_color_description_green">Зелёный</string>
+    <string name="drawer_color_description_cyan">Голубой</string>
+    <string name="drawer_color_description_blue">Синий</string>
+    <string name="drawer_color_description_purple">Фиолетовый</string>
+    <string name="drawer_color_description_pink">Розовый</string>
+</resources>

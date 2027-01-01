@@ -122,7 +122,7 @@ class WorkspaceGridResizeTest {
         val before = db.workspaceItemDao().getAll()
         assertTrue(repo.setSubgridEnabled(false))
         assertEquals(before, db.workspaceItemDao().getAll())
-        val reopened = WorkspaceRepository(db.workspaceItemDao(), db, db.folderDao(), prefs)
+        val reopened = WorkspaceRepository(db.workspaceItemDao(), db, db.folderDao(), prefs) { 0L }
         assertEquals(false, reopened.grid.first().subgrid)
         assertTrue(reopened.setSubgridEnabled(true))
         assertEquals(before, db.workspaceItemDao().getAll())

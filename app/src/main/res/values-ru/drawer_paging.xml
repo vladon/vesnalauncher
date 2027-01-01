@@ -1,0 +1,9 @@
+<resources>
+    <string name="settings_drawer_horizontal_scroll">Горизонтальная прокрутка</string>
+    <string name="settings_drawer_horizontal_scroll_detail">Настройте перелистывание страниц в горизонтальном списке приложений.</string>
+    <string name="settings_drawer_infinite_scroll">Бесконечная прокрутка</string>
+    <string name="settings_drawer_infinite_scroll_detail">Листайте с последней страницы на первую и обратно.</string>
+    <string name="settings_drawer_page_transition_detail">Анимация между страницами списка приложений</string>
+    <string name="settings_drawer_advanced">Дополнительно</string>
+    <string name="settings_drawer_advanced_detail">Закрытие списка приложений, позиция прокрутки, поиск, уведомления и фон</string>
+</resources>

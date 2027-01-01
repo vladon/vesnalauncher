@@ -151,6 +151,71 @@ class DrawerGroupsProjectionTest {
     }
 
     @Test
+    fun mainTabOverridesUseExactActivityKeysWithoutChangingGroupsOrOrder() {
+        val alternate = personal.copy(className = "Other")
+        val absent = AppKey("missing.app", "Main", 42)
+        val first = DrawerFolder(id = "first", title = "First", includedApps = listOf(personal, work))
+        val second = DrawerFolder(id = "second", title = "Second", keepAppsInMain = true, includedApps = listOf(personal, other))
+        val tab = DrawerTab(id = "tab", title = "Tab", apps = listOf(personal, alternate), folderIds = listOf(second.id))
+        val groups = DrawerGroups(folders = listOf(first, second)).addingTab(tab)
+        val available = listOf(other, shortcut, work, alternate, personal)
+        assertEquals(listOf(shortcut), groups.mainTabApps(available, emptyMap()))
+
+        val overridden = groups.withMainTabOverride(personal, true)
+            .withMainTabOverride(work, true)
+            .withMainTabOverride(other, false)
+            .withMainTabOverride(absent, true)
+        assertEquals(listOf(shortcut, work, personal), overridden.mainTabApps(available, emptyMap()))
+        assertEquals(listOf(shortcut, work, alternate, personal), overridden.mainTabApps(available, emptyMap(), customTabsVisible = false))
+        assertEquals(groups.tabs, overridden.tabs)
+        assertEquals(groups.folders, overridden.folders)
+        assertEquals(groups.orderedTabIds, overridden.orderedTabIds)
+        assertEquals(listOf(personal, alternate, other), overridden.tabApps(tab.id, emptyMap()))
+        assertEquals(setOf(10L, 11L, 42L), overridden.requiredProfileSerials())
+
+        val reset = overridden.withMainTabOverride(personal, null)
+            .withMainTabOverride(work, null)
+            .withMainTabOverride(other, null)
+            .withMainTabOverride(absent, null)
+        assertEquals(groups, reset)
+        assertEquals(listOf(shortcut), reset.mainTabApps(available, emptyMap()))
+    }
+
+    @Test
+    fun mainTabOverridesApplyAfterSmartDiscoveryAndKeepShortcutIdentitySeparate() {
+        val games = DrawerSmartCategory.GAMES
+        val defaults = DrawerGroups()
+        val groups = defaults.copy(folders = defaults.folders.map {
+            if (it.smartCategory == games) it.copy(enabled = true) else it
+        })
+        val discovered = mapOf(games to listOf(personal, shortcut))
+        val available = listOf(other, personal, shortcut, work)
+        val overridden = groups.withMainTabOverride(personal, true).withMainTabOverride(work, false)
+        assertEquals(listOf(other, personal), overridden.mainTabApps(available, discovered))
+        assertEquals(listOf(personal, shortcut), overridden.folderApps(games.folderId, discovered))
+        assertEquals(listOf(other, work), overridden.withMainTabOverride(personal, null)
+            .withMainTabOverride(work, null).mainTabApps(available, discovered))
+    }
+
+    @Test
+    fun mainTabOverridesRejectShortcutsLegacyAndIncompleteActivityKeys() {
+        val groups = DrawerGroups()
+        val invalid = listOf(
+            shortcut, personal.copy(legacyId = "legacy"),
+            personal.copy(packageName = ""), personal.copy(className = " "),
+            personal.copy(userSerial = -1),
+        )
+        invalid.forEach { key ->
+            for (visible in listOf(true, false, null)) {
+                assertThrows(IllegalArgumentException::class.java) { groups.withMainTabOverride(key, visible) }
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                groups.copy(mainTabOverrides = mapOf(key to true)).validate()
+            }
+        }
+    }
+
+    @Test
     fun selectorMergePreservesUnavailableProfilesAndShortcutIdentities() {
         assertEquals(
             listOf(work, shortcut, unavailable, other),

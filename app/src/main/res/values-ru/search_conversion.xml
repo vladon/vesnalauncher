@@ -1,0 +1,17 @@
+<resources>
+    <string name="search_copy_conversion">%1$s из %2$s. Скопировать %3$s</string>
+    <string name="search_unit_millimetre">мм</string>
+    <string name="search_unit_centimetre">см</string>
+    <string name="search_unit_metre">м</string>
+    <string name="search_unit_kilometre">км</string>
+    <string name="search_unit_inch">in</string>
+    <string name="search_unit_foot">ft</string>
+    <string name="search_unit_yard">yd</string>
+    <string name="search_unit_mile">mi</string>
+    <string name="search_unit_gram">г</string>
+    <string name="search_unit_kilogram">кг</string>
+    <string name="search_unit_pound">lb</string>
+    <string name="search_unit_ounce">oz</string>
+    <string name="search_unit_millilitre">мл</string>
+    <string name="search_unit_litre">л</string>
+</resources>

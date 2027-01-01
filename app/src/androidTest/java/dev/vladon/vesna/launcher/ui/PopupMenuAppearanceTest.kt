@@ -1,16 +1,21 @@
 package dev.vladon.vesna.launcher.ui
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Context
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import android.widget.TextView
@@ -31,6 +36,7 @@ import dev.vladon.vesna.launcher.settings.DrawerPreferences
 import dev.vladon.vesna.launcher.settings.DrawerTabBarPlacement
 import dev.vladon.vesna.launcher.settings.PopupMenuAppearance
 import dev.vladon.vesna.launcher.settings.PopupMenuPreferences
+import dev.vladon.vesna.launcher.settings.StyleSurface
 import dev.vladon.vesna.launcher.settings.SurfaceStyle
 import dev.vladon.vesna.launcher.settings.SurfaceStylePreferences
 import kotlinx.coroutines.Job
@@ -94,20 +100,20 @@ class PopupMenuAppearanceTest {
         raw.edit().remove("style_popup_surface").remove("style_popup_text").commit()
         var activated = false
         ActivityScenario.launch(HomeActivity::class.java).use { home ->
-            rememberTouchMode(home)
-            requireTouchMode(home, true)
+            enterPopupTouchMode(home) { previousTouchMode = it }
             assertTrue(until { var shown = false; home.onActivity { shown = it.findViewById<View>(R.id.menu_anchor).isShown }; shown })
+            var popup: VesnaPopupMenu? = null
             var defaultPopupSurface = 0
             home.onActivity { activity ->
                 val colors = FeedColors(activity, SurfaceStyle())
                 defaultPopupSurface = ColorUtils.blendARGB(colors.canvas, colors.card, 0.5f)
-                VesnaPopupMenu(activity.findViewById(R.id.menu_anchor), feedColors = colors).apply {
+                popup = VesnaPopupMenu(activity.findViewById(R.id.menu_anchor), feedColors = colors).apply {
                     add("Feed default palette action") {}
                     show {}
                 }
             }
             assertTrue(until { row("Feed default palette action") != null })
-            assertEquals(defaultPopupSurface, cornerPixel("Feed default palette action", 8, 32))
+            assertPopupPixel(home, popup, "Feed default palette action", 8, 32, defaultPopupSurface)
             assertTrue(ColorUtils.calculateLuminance(defaultPopupSurface) < 0.2)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             assertTrue(until { row("Feed default palette action") == null })
@@ -118,14 +124,14 @@ class PopupMenuAppearanceTest {
                 val colors = FeedColors(activity, SurfaceStyle(surface = 0xfffe4e7f.toInt(), text = Color.BLACK, accent = 0xff363b93.toInt()))
                 popupSurface = ColorUtils.blendARGB(colors.canvas, colors.card, 0.5f)
                 popupBorder = colors.accent(popupSurface)
-                VesnaPopupMenu(activity.findViewById(R.id.menu_anchor), feedColors = colors).apply {
+                popup = VesnaPopupMenu(activity.findViewById(R.id.menu_anchor), feedColors = colors).apply {
                     add("Feed palette fixture action") { activated = true }
                     show {}
                 }
             }
             assertTrue(until { row("Feed palette fixture action") != null })
-            assertEquals(popupSurface, cornerPixel("Feed palette fixture action", 8, 32))
-            assertEquals(popupBorder, cornerPixel("Feed palette fixture action", 1, 32))
+            assertPopupPixel(home, popup, "Feed palette fixture action", 8, 32, popupSurface)
+            assertPopupPixel(home, popup, "Feed palette fixture action", 1, 32, popupBorder)
             assertTrue("The feed border must meet WCAG contrast", ColorUtils.calculateContrast(popupBorder, popupSurface) >= 4.5)
             assertTrue("The feed action must use its readable foreground", rowContainsColor("Feed palette fixture action", Color.BLACK))
             assertTrue("The feed foreground must meet WCAG contrast", ColorUtils.calculateContrast(Color.BLACK, popupSurface) >= 4.5)
@@ -134,25 +140,25 @@ class PopupMenuAppearanceTest {
 
             raw.edit().putInt("style_popup_surface", surface).putInt("style_popup_text", Color.BLACK).commit()
             home.onActivity { activity ->
-                VesnaPopupMenu(activity.findViewById(R.id.menu_anchor)).apply {
+                popup = VesnaPopupMenu(activity.findViewById(R.id.menu_anchor)).apply {
                     add("Ordinary palette fixture action") {}
                     show {}
                 }
             }
             assertTrue(until { row("Ordinary palette fixture action") != null })
-            assertEquals(surface, cornerPixel("Ordinary palette fixture action", 8, 32))
+            assertPopupPixel(home, popup, "Ordinary palette fixture action", 8, 32, surface)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             assertTrue(until { row("Ordinary palette fixture action") == null })
 
             home.onActivity { activity ->
                 val colors = FeedColors(activity, SurfaceStyle())
-                VesnaPopupMenu(activity.findViewById(R.id.menu_anchor), feedColors = colors).apply {
+                popup = VesnaPopupMenu(activity.findViewById(R.id.menu_anchor), feedColors = colors).apply {
                     add("Feed explicit palette action") {}
                     show {}
                 }
             }
             assertTrue(until { row("Feed explicit palette action") != null })
-            assertEquals(surface, cornerPixel("Feed explicit palette action", 8, 32))
+            assertPopupPixel(home, popup, "Feed explicit palette action", 8, 32, surface)
         }
     }
 
@@ -181,6 +187,7 @@ class PopupMenuAppearanceTest {
                 }
             }
             assertTrue(until { row("Ordinary first") != null && row("Ordinary second") != null })
+            assertPopupPixel(home, null, "Ordinary first", 8, 32, surface)
             val ordinary = boundary("Ordinary first")
             assertNotEquals("Ordinary menus keep their divider", ordinary.first, ordinary.second)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
@@ -237,12 +244,12 @@ class PopupMenuAppearanceTest {
                 assertTrue(named(context.getString(R.string.menu_app_info)) != null)
             }
             open(grouped = false)
+            assertTrue("Publisher artwork must retain its colors", until { rowContainsColor("Fixture shortcut A", iconColor) })
             assertNotEquals("Each shortcut has its own separated card", surface, pixelAtRowTop("Fixture shortcut B"))
-            assertTrue("Publisher artwork must retain its colors", rowContainsColor("Fixture shortcut A", iconColor))
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             assertTrue(until { row("Fixture shortcut B") == null })
             open(grouped = true)
-            assertEquals("Adjacent shortcuts share a bounded group", surface, pixelAtRowTop("Fixture shortcut B"))
+            assertTrue("Adjacent shortcuts share a bounded group", until { pixelAtRowTop("Fixture shortcut B") == surface })
             assertNotEquals("Notifications must stay outside the shortcut group", surface, pixelAtRowTop("Fixture shortcut A"))
             assertTrue(requireNotNull(row("Fixture notification\nVisible content")).performAction(AccessibilityNodeInfo.ACTION_CLICK))
             assertTrue(until { opened == 1 && row("Fixture shortcut A") == null })
@@ -275,13 +282,14 @@ class PopupMenuAppearanceTest {
                     }
                 }
                 assertTrue(until { row("Fixture first row") != null && row("Fixture second row") != null })
+                assertPopupPixel(home, null, "Fixture first row", 8, 32, surface)
             }
             open(appMenu = true, radius = 0)
             assertEquals(surface, cornerPixel("Fixture first row", 8, 3))
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             assertTrue(until { row("Fixture first row") == null })
             open(appMenu = true, radius = 28)
-            assertEquals("The interior retains the selected surface at large radii", surface, cornerPixel("Fixture first row", 8, 32))
+
             assertNotEquals(surface, cornerPixel("Fixture first row", 8, 3))
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             assertTrue(until { row("Fixture first row") == null })
@@ -297,6 +305,7 @@ class PopupMenuAppearanceTest {
         ActivityScenario.launch(HomeActivity::class.java).use { home ->
             rememberTouchMode(home)
             assertTrue(until { var shown = false; home.onActivity { shown = it.findViewById<View>(R.id.menu_anchor).isShown }; shown })
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_TAB)
             requireTouchMode(home, false)
             home.onActivity { activity ->
                 VesnaPopupMenu(activity.findViewById(R.id.menu_anchor), appMenu = true).apply {
@@ -392,18 +401,9 @@ class PopupMenuAppearanceTest {
                     !drawerHasFocus && row(appInfo) != null
                 })
                 val infoRow = requireNotNull(row(appInfo))
+                assertPopupPixel(home, null, appInfo, 8, 32, surface)
                 val popupWindowId = infoRow.windowId
-                val bounds = Rect().also(infoRow::getBoundsInScreen)
-                val image = requireNotNull(automation.takeScreenshot())
-                try {
-                    assertEquals("The Drawer popup interior must use the selected surface", surface,
-                        image.getPixel(bounds.left + dp(8), bounds.top + dp(32)))
-                    assertNotEquals("Drawer app popup must use the configured radius", surface,
-                        image.getPixel(bounds.left + dp(8), bounds.top + dp(3)))
-                } finally {
-                    image.recycle()
-                }
-                if (android.os.Build.VERSION.SDK_INT >= 34) automation.clearCache()
+                assertNotEquals("Drawer app popup must use the configured radius", surface, cornerPixel(appInfo, 8, 3))
                 val root = requireNotNull(automation.rootInActiveWindow)
                 assertEquals("The drawer popup must remain active through the capture", popupWindowId, root.windowId)
                 fun hasRow(label: String) = find(root) { it.isClickable && it.text?.toString() == label } != null
@@ -813,7 +813,11 @@ class PopupMenuAppearanceTest {
                     bounds.centerX().toFloat(), bounds.centerY().toFloat(), 0,
                 )
                 event.source = InputDevice.SOURCE_TOUCHSCREEN
-                try { assertTrue(automation.injectInputEvent(event, true)) } finally { event.recycle() }
+                    try {
+                    // Dismissal already cancels the popup touch target on Android 8.
+                    val sent = automation.injectInputEvent(event, true)
+                    if (action == MotionEvent.ACTION_DOWN || drags == 0) assertTrue(sent)
+                } finally { event.recycle() }
             }
             touch(MotionEvent.ACTION_DOWN)
             try {
@@ -853,6 +857,91 @@ class PopupMenuAppearanceTest {
         val bounds = Rect().apply { requireNotNull(row(label)).getBoundsInScreen(this) }
         val image = requireNotNull(automation.takeScreenshot())
         return try { image.getPixel(bounds.centerX(), bounds.top + dp(1)) } finally { image.recycle() }
+    }
+
+    private fun assertPopupPixel(
+        home: ActivityScenario<HomeActivity>,
+        menu: VesnaPopupMenu?,
+        label: String,
+        xDp: Int,
+        yDp: Int,
+        expected: Int,
+    ) {
+        fun hex(color: Int?) = color?.let { "#%08X".format(it) } ?: "null"
+        var observation = "not sampled"
+        val matches = until {
+            val node = row(label)
+            if (node == null) {
+                observation = "row not found in active accessibility window"
+                false
+            } else {
+                val bounds = Rect().also(node::getBoundsInScreen)
+                val image = automation.takeScreenshot()
+                if (image == null) {
+                    observation = "rowWindow=${node.windowId} bounds=$bounds screenshot=null"
+                    false
+                } else {
+                    try {
+                        val x = bounds.left + dp(xDp)
+                        val y = bounds.top + dp(yDp)
+                        val pixel = if (x in 0 until image.width && y in 0 until image.height) image.getPixel(x, y) else null
+                        observation = "rowWindow=${node.windowId} bounds=$bounds sample=($x,$y) screenshot=${image.width}x${image.height} pixel=${hex(pixel)}"
+                        pixel == expected
+                    } finally { image.recycle() }
+                }
+            }
+        }
+        if (matches) return
+        var native = ""
+        home.onActivity { activity ->
+            val window = menu?.popupForTesting
+            val content = window?.contentView
+            val card = (content as? ViewGroup)?.getChildAt(0)
+            fun details(view: View?): String {
+                if (view == null) return "null"
+                val position = IntArray(2)
+                val visible = Rect()
+                view.getLocationOnScreen(position)
+                val visibleBounds = if (view.getGlobalVisibleRect(visible)) visible.toString() else "none"
+                return "${view.javaClass.simpleName}(attached=${view.isAttachedToWindow}, shown=${view.isShown}, size=${view.width}x${view.height}, location=${position.toList()}, visible=$visibleBounds, focused=${view.hasFocus()})"
+            }
+            val background = card?.background
+            var backgroundPixel: Int? = null
+            if (card != null && background != null && card.width > 0 && card.height > 0) {
+                val image = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+                try {
+                    val canvas = Canvas(image)
+                    canvas.translate(-card.width / 2f, -card.height / 2f)
+                    background.draw(canvas)
+                    backgroundPixel = image.getPixel(0, 0)
+                } finally { image.recycle() }
+            }
+            native = "popupShowing=${window?.isShowing} popupSize=${window?.width}x${window?.height} " +
+                "touchMode=${activity.window.decorView.isInTouchMode} content=${details(content)} card=${details(card)} " +
+                "style=${card?.context?.let { SurfaceStylePreferences(it).get(StyleSurface.POPUP) }} " +
+                "tint=${hex(card?.backgroundTintList?.defaultColor)} backgroundBounds=${background?.bounds} " +
+                "backgroundColor=${hex((background as? GradientDrawable)?.color?.defaultColor)} backgroundPixel=${hex(backgroundPixel)}"
+        }
+        val service = automation.serviceInfo
+        val previousFlags = service.flags
+        val windows = try {
+            service.flags = previousFlags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            automation.serviceInfo = service
+            if (android.os.Build.VERSION.SDK_INT >= 34) automation.clearCache()
+            automation.windows.joinToString("\n") { window ->
+                val bounds = Rect().also(window::getBoundsInScreen)
+                val root = window.root
+                val matchesInWindow = root?.findAccessibilityNodeInfosByText(label).orEmpty().joinToString { node ->
+                    val rowBounds = Rect().also(node::getBoundsInScreen)
+                    "window=${node.windowId},bounds=$rowBounds,visible=${node.isVisibleToUser},text=${node.text}"
+                }
+                "window id=${window.id} type=${window.type} active=${window.isActive} focused=${window.isFocused} bounds=$bounds rootPackage=${root?.packageName} rows=[$matchesInWindow]"
+            }
+        } finally {
+            service.flags = previousFlags
+            automation.serviceInfo = service
+        }
+        throw AssertionError("Popup pixel for '$label' expected=${hex(expected)}\n$observation\n$native\n$windows")
     }
 
     private fun cornerPixel(label: String, x: Int, y: Int): Int {

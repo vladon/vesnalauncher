@@ -63,9 +63,13 @@ internal data class DrawerGroups(
     val knownProfileSerials: List<Long> = emptyList(),
     val smartFoldersEnabled: Boolean = true,
     val knownWorkProfileSerials: List<Long> = emptyList(),
+    val appsTabTitle: String? = null,
+    val appsTabColor: Int? = null,
+    val mainTabOverrides: Map<AppKey, Boolean> = emptyMap(),
 ) {
     fun requiredProfileSerials(): Set<Long> = buildSet {
         addAll(knownProfileSerials)
+        mainTabOverrides.keys.forEach { add(it.userSerial) }
         autoMembers.values.forEach { apps -> apps.forEach { add(it.userSerial) } }
         tabs.forEach { tab -> tab.apps.forEach { add(it.userSerial) } }
         folders.forEach { folder ->
@@ -252,6 +256,13 @@ internal data class DrawerGroups(
         }.toList()
     }
 
+    fun withMainTabOverride(key: AppKey, visible: Boolean?): DrawerGroups {
+        require(key.isMainTabActivity()) { "Main tab overrides require an activity key" }
+        if (mainTabOverrides[key] == visible) return this
+        val updated = if (visible == null) mainTabOverrides - key else mainTabOverrides + (key to visible)
+        return copy(mainTabOverrides = updated)
+    }
+
     /** Apply after the caller has selected the personal-profile catalogue for Apps. */
     fun mainTabApps(
         availableApps: List<AppKey>,
@@ -275,7 +286,7 @@ internal data class DrawerGroups(
                 }
             }
         }
-        return availableApps.filterNot { it in hidden }
+        return availableApps.filter { mainTabOverrides[it] ?: (it !in hidden) }
     }
 
     fun sortingFolder(
@@ -379,6 +390,10 @@ internal data class DrawerGroups(
     }
 }
 
+private fun AppKey.isMainTabActivity(): Boolean =
+    packageName.isNotBlank() && className.isNotBlank() && userSerial >= 0 &&
+        shortcutId == null && legacyId == null
+
 /** Preserves unavailable selections while merging changes to visible apps. */
 internal fun mergeVisibleAppSelection(
     saved: List<AppKey>,
@@ -407,6 +422,7 @@ internal fun DrawerGroups.frozen(): DrawerGroups = copy(
     }),
     orderedTabIds = immutableList(orderedTabIds),
     autoMembers = Collections.unmodifiableMap(autoMembers.mapValuesTo(LinkedHashMap()) { immutableList(it.value) }),
+    mainTabOverrides = Collections.unmodifiableMap(LinkedHashMap(mainTabOverrides)),
     knownProfileSerials = immutableList(knownProfileSerials),
     knownWorkProfileSerials = immutableList(knownWorkProfileSerials),
 )
@@ -415,6 +431,8 @@ private fun <T> immutableList(items: Collection<T>): List<T> =
     Collections.unmodifiableList(ArrayList(items))
 
 internal fun DrawerGroups.validate() {
+    require(mainTabOverrides.keys.all { it.isMainTabActivity() }) { "Invalid main tab override activity" }
+    require(appsTabColor == null || appsTabColor ushr 24 == 0xFF) { "Apps tab color must be opaque" }
     val ids = HashSet<String>()
     val reserved = setOf(DRAWER_APPS_TAB_ID, DRAWER_WORK_TAB_ID)
     val categories = HashSet<DrawerSmartCategory>()

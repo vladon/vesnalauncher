@@ -4,10 +4,14 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.content.pm.LauncherApps
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Process
 import android.os.UserHandle
 import android.os.UserManager
+import android.provider.Telephony
+import android.telecom.TelecomManager
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.vladon.vesna.launcher.apps.AppKey
@@ -23,6 +27,8 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class DrawerGroupDiscoveryInstrumentedTest {
+    private val telecomFeature = if (Build.VERSION.SDK_INT >= 33) PackageManager.FEATURE_TELECOM else PackageManager.FEATURE_TELEPHONY
+
     @Test
     fun missingServiceProfileOrPackageMakesTheSnapshotIncomplete() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -118,6 +124,45 @@ class DrawerGroupDiscoveryInstrumentedTest {
         assertEquals(Build.VERSION.SDK_INT >= 31, filter.hasAction(Intent.ACTION_PROFILE_ACCESSIBLE))
         assertEquals(Build.VERSION.SDK_INT >= 35, filter.hasAction(Intent.ACTION_PROFILE_UNAVAILABLE))
         assertEquals(Build.VERSION.SDK_INT >= 35, filter.hasAction(Intent.ACTION_PROFILE_AVAILABLE))
+    }
+
+    @Test
+    fun visibleCurrentPhoneAndSmsDefaultsAreSocial() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        assumeTrue("All profiles must be available", drawerProfileAccess(context).complete)
+        val user = Process.myUserHandle()
+        val serial = context.getSystemService(UserManager::class.java).getSerialNumberForUser(user)
+        val launcher = requireNotNull(context.getSystemService(LauncherApps::class.java))
+        val pm = context.packageManager
+        val messagingFeature = if (Build.VERSION.SDK_INT >= 33) {
+            PackageManager.FEATURE_TELEPHONY_MESSAGING
+        } else PackageManager.FEATURE_TELEPHONY
+        val defaults = setOfNotNull(
+            if (pm.hasSystemFeature(telecomFeature)) context.getSystemService(TelecomManager::class.java)?.defaultDialerPackage else null,
+            if (pm.hasSystemFeature(messagingFeature)) Telephony.Sms.getDefaultSmsPackage(context) else null,
+        )
+        val apps = defaults.mapNotNull { pkg ->
+            val activity = launcher.getActivityList(pkg, user).firstOrNull() ?: return@mapNotNull null
+            LauncherApp(AppKey(pkg, activity.componentName.className, serial), pkg)
+        }
+        assumeTrue("No visible default phone or SMS launcher activity", apps.isNotEmpty())
+        val discovery = discoverDrawerGroups(context, apps)
+        assertTrue(discovery.complete)
+        assertEquals(apps.map { it.key }.toSet(), discovery.members.getValue(DrawerSmartCategory.SOCIAL).toSet())
+    }
+
+    @Test
+    fun deniedDialerLookupMakesDiscoveryIncomplete() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        assumeTrue("Telecom must be supported", context.packageManager.hasSystemFeature(telecomFeature))
+        assumeTrue("All profiles must be available", drawerProfileAccess(context).complete)
+        val denied = object : ContextWrapper(context) {
+            override fun getSystemService(name: String): Any? =
+                if (name == Context.TELECOM_SERVICE) throw SecurityException() else super.getSystemService(name)
+        }
+        val serial = context.getSystemService(UserManager::class.java).getSerialNumberForUser(Process.myUserHandle())
+        val app = LauncherApp(AppKey(context.packageName, "Main", serial), "Own package")
+        assertFalse(discoverDrawerGroups(denied, listOf(app)).complete)
     }
 
     @Test

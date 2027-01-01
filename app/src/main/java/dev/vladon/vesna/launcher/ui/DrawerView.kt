@@ -1,6 +1,7 @@
 package dev.vladon.vesna.launcher.ui
 
 import android.app.Activity
+import android.app.KeyguardManager
 import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.ComponentName
@@ -14,8 +15,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Process
+import android.os.PowerManager
 import android.os.SystemClock
 import android.os.UserManager
+import android.provider.CalendarContract
 import android.provider.Settings
 import android.util.AttributeSet
 import android.view.Gravity
@@ -30,7 +33,6 @@ import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
-import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -54,6 +56,7 @@ import dev.vladon.vesna.launcher.VesnaApplication
 import dev.vladon.vesna.launcher.data.DRAWER_APPS_TAB_ID
 import dev.vladon.vesna.launcher.data.DRAWER_WORK_TAB_ID
 import dev.vladon.vesna.launcher.data.DrawerFolder
+import dev.vladon.vesna.launcher.data.DrawerGroups
 import dev.vladon.vesna.launcher.data.DrawerGroupsStore
 import dev.vladon.vesna.launcher.data.DrawerProfileAccess
 import dev.vladon.vesna.launcher.data.DrawerProfileLifecycle
@@ -66,17 +69,21 @@ import dev.vladon.vesna.launcher.apps.AppSearch
 import dev.vladon.vesna.launcher.apps.LauncherApp
 import dev.vladon.vesna.launcher.platform.SearchPackageTimeReader
 import dev.vladon.vesna.launcher.platform.ShortcutSearchEntry
+import dev.vladon.vesna.launcher.platform.ShortcutSearchKey
 import dev.vladon.vesna.launcher.platform.ShortcutSearchSnapshot
 import dev.vladon.vesna.launcher.platform.ShortcutSearchSource
 import dev.vladon.vesna.launcher.platform.ShortcutHostAccess
 import dev.vladon.vesna.launcher.settings.DrawerGrid
+import dev.vladon.vesna.launcher.settings.DrawerPreferences
 import dev.vladon.vesna.launcher.settings.DrawerLabelStyle
 import dev.vladon.vesna.launcher.settings.DrawerLayoutMode
 import dev.vladon.vesna.launcher.settings.DrawerTabBarPlacement
+import dev.vladon.vesna.launcher.settings.DrawerTransition
 import dev.vladon.vesna.launcher.settings.EXTRA_DRAWER_FOLDER_ID
 import dev.vladon.vesna.launcher.settings.SettingsActivity
 import dev.vladon.vesna.launcher.settings.LauncherSearchMode
 import dev.vladon.vesna.launcher.settings.LauncherSearchPreferences
+import dev.vladon.vesna.launcher.settings.isPullToSearchAvailable
 import java.io.IOException
 import java.util.IdentityHashMap
 import kotlin.math.abs
@@ -109,7 +116,7 @@ internal fun openWorkProfileSettings(context: Context, security: Boolean = false
 
 /**
  * Full-height app drawer above Home. Opens by button or swipe-up, and closes
- * by button, downward fling, or Android Back.
+ * by button, Android Back, or a downward fling unless it opens search.
  */
 class DrawerView @JvmOverloads constructor(
     context: Context,
@@ -122,6 +129,24 @@ class DrawerView @JvmOverloads constructor(
 
     /** Launched when the user taps a search action; the drawer stays out of network decisions. */
     var onSearchAction: ((Intent) -> Unit)? = null
+    internal var onConnectCalendar: (() -> Unit)? = null
+    internal var calendarAppHandlesInsert: (String) -> Boolean = { packageName ->
+        try {
+            val intent = Intent(Intent.ACTION_INSERT)
+                .setDataAndType(CalendarContract.Events.CONTENT_URI, "vnd.android.cursor.dir/event")
+                .setPackage(packageName)
+            context.packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY).any { result ->
+                val info = result.activityInfo
+                info != null && info.packageName == packageName && info.enabled && info.exported &&
+                    info.applicationInfo.enabled && (info.permission == null ||
+                    context.checkSelfPermission(info.permission) == PackageManager.PERMISSION_GRANTED)
+            }
+        } catch (_: SecurityException) {
+            false
+        } catch (_: IllegalStateException) {
+            false
+        }
+    }
 
     /** Opt-in actions hand the query to another app only on tap. */
     internal var externalSearchActions = false
@@ -133,13 +158,18 @@ class DrawerView @JvmOverloads constructor(
 
     private val surfaceStyling: DrawerSurfaceStyling
     private val searchPreferences = LauncherSearchPreferences(context)
+    private val drawerPreferences = DrawerPreferences(context)
+    private var renderedFrequentShortcuts = false
     private var renderedMicroresults: Boolean? = null
     private var renderedOneRow: Boolean? = null
     private var renderedFolders: Boolean? = null
     private var renderedShortcuts: Boolean? = null
 
     internal fun refreshSurfaceStyle() {
-        surfaceStyling.refresh()
+        if (layoutMode == DrawerLayoutMode.PAGED) pager.applyPaging(drawerPreferences)
+        updateSearchPlacement()
+        shortcutChips.styleShortcutChips(surfaceStyling)
+        searchCalendarCard?.applyDrawerColors(surfaceStyling.calendarBackground, surfaceStyling.calendarTextColor, surfaceStyling.calendarActionColor)
         styleTabs()
         adapter.labelColors?.let { colors ->
             for (index in 0 until predictions.childCount) {
@@ -148,10 +178,11 @@ class DrawerView @JvmOverloads constructor(
         }
         searchField.applySearchKeyboardPrivacy(searchPreferences.privateKeyboard)
         if (renderedShortcuts != searchPreferences.shortcutsEnabled) invalidateShortcutSearch()
-        if (isOpen && (renderedMicroresults != searchPreferences.microresultsEnabled || renderedOneRow != searchPreferences.limitAppsToOneRow || renderedFolders != searchPreferences.foldersEnabled || renderedShortcuts != searchPreferences.shortcutsEnabled)) applyFilter(resetScroll = false)
+        if (isOpen && (renderedFrequentShortcuts != drawerPreferences.showFrequentShortcuts || renderedMicroresults != searchPreferences.microresultsEnabled || renderedOneRow != searchPreferences.limitAppsToOneRow || renderedFolders != searchPreferences.foldersEnabled || renderedShortcuts != searchPreferences.shortcutsEnabled)) applyFilter(resetScroll = false)
     }
 
     internal var closeOnLaunch: () -> Boolean = { false }
+    internal var onExternalLaunch: (() -> Unit)? = null
     internal var rememberPosition = false
         set(value) {
             field = value
@@ -165,7 +196,8 @@ class DrawerView @JvmOverloads constructor(
         set(value) {
             if (field == value) return
             field = value
-            if (value) refreshPredictions() else updatePredictions(emptyList())
+            if (!value) updatePredictions(emptyList())
+            if (isOpen && !isWindowSearchOpen && searchField.text.isNullOrBlank()) applyFilter(resetScroll = false)
         }
 
     internal var fastScrollbar = true
@@ -179,6 +211,7 @@ class DrawerView @JvmOverloads constructor(
     /** With the opt-in setting, opening the drawer focuses search and raises the keyboard. */
     internal var keyboardOnOpen = false
     internal var onItemOptions: ((LauncherApp, View) -> Unit)? = null
+    internal var onEditAppCard: ((LauncherApp) -> Unit)? = null
 
     /** Long-press on a drawer item arms a drag from the drawer (drag layer drives). */
     var onItemDragStarted: ((LauncherApp, View) -> Unit)? = null
@@ -194,7 +227,12 @@ class DrawerView @JvmOverloads constructor(
         set(value) {
             if (field == value) return
             field = value
+            if (value) {
+                hideSearchCalendar()
+                clearShortcutChips()
+            }
             updateDrawerFocusability()
+            if (!value && isOpen && isAttachedToWindow) applyFilter(resetScroll = false)
         }
     internal var isSearchOpen = false
         private set
@@ -247,7 +285,7 @@ class DrawerView @JvmOverloads constructor(
             pendingPageViewport = null
             homeReturnViewport = null
             autoCloseViewport = null
-            if (value != DrawerLayoutMode.PAGED) pager.submitEntries(emptyList())
+            if (value == DrawerLayoutMode.PAGED) pager.applyPaging(drawerPreferences) else pager.submitEntries(emptyList())
             pager.scrollToApp(0)
             applyFilter(resetScroll = true)
             requestLayout()
@@ -260,7 +298,7 @@ class DrawerView @JvmOverloads constructor(
             field = value
             drawerActionEpoch++
             if (!value && tabBarPlacement != DrawerTabBarPlacement.NONE && restoredTabId == DRAWER_WORK_TAB_ID) restoredTabId = null
-            if (!value && tabBarPlacement != DrawerTabBarPlacement.NONE && tabWork.hasFocus()) searchField.requestFocus()
+            if (!value && tabBarPlacement != DrawerTabBarPlacement.NONE && tabWork.hasFocus()) focusHeader()
             rebuildTabs()
             if (!value && tabBarPlacement != DrawerTabBarPlacement.NONE && workTabActive) selectTab(DRAWER_APPS_TAB_ID)
             else {
@@ -277,7 +315,7 @@ class DrawerView @JvmOverloads constructor(
             field = value
             drawerActionEpoch++
             if (value == DrawerTabBarPlacement.NONE) {
-                if (tabsScroller.hasFocus()) searchField.requestFocus()
+                if (tabsScroller.hasFocus()) focusHeader()
                 restoredTabId = null
                 selectTab(DRAWER_APPS_TAB_ID)
             } else if (!workAppsInOwnTab && workTabActive) selectTab(DRAWER_APPS_TAB_ID)
@@ -289,7 +327,6 @@ class DrawerView @JvmOverloads constructor(
             val index = if (value == DrawerTabBarPlacement.BOTTOM) parent.childCount else parent.indexOfChild(workPausedBanner)
             parent.addView(tabsDivider, index)
             parent.addView(tabsScroller, index + 1, params)
-            tabsDivider.isVisible = value == DrawerTabBarPlacement.BOTTOM
             rebuildTabs()
             if (value != DrawerTabBarPlacement.NONE) focusedTab?.requestFocus()
             updateWorkState()
@@ -370,7 +407,7 @@ class DrawerView @JvmOverloads constructor(
                 onResumeWorkApps = null
                 onTurnOffWorkApps = null
                 onWorkProfileSerialChanged?.invoke(value)
-                if (value == null && tabWork.hasFocus()) searchField.requestFocus()
+                if (value == null && tabWork.hasFocus()) focusHeader()
                 if (value == null && workTabActive) selectedTabId = DRAWER_APPS_TAB_ID
                 if (value != null && restoredTabId == DRAWER_WORK_TAB_ID && (workAppsInOwnTab || tabBarPlacement == DrawerTabBarPlacement.NONE)) {
                     selectedTabId = DRAWER_WORK_TAB_ID
@@ -438,6 +475,8 @@ class DrawerView @JvmOverloads constructor(
     private val fastScroller: DrawerFastScroller
     private var hasFastScrollGutter = false
     private var compactHeader = false
+    private var combineSearchButtons = false
+    private val closeClearsQuery get() = (isWindowSearchOpen || combineSearchButtons) && searchField.length() != 0
     // HorizontalScrollView measures with unspecified width, but the drawer calculates the exact
     // viewport/overflow width; measuring child labels would expand the grid.
     private val grid = object : GridLayoutManager(context, MAX_APP_GRID_COLUMNS) {
@@ -447,6 +486,11 @@ class DrawerView @JvmOverloads constructor(
     private val header: LinearLayout
     private lateinit var mediaHost: LinearLayout
     private lateinit var predictions: LinearLayout
+    private lateinit var shortcutScroller: HorizontalScrollView
+    private lateinit var shortcutChips: LinearLayout
+    private var shortcutUsage: Map<ShortcutSearchKey, SearchUsage>? = null
+    private var shortcutUsageJob: Job? = null
+    private var shortcutAccessJob: Job? = null
     private val frequentApps = FeedCards(context.getSharedPreferences("feed_cards", Context.MODE_PRIVATE))
     internal var searchTimeReader = SearchPackageTimeReader(context)
     internal var historyUsageProvider: () -> Map<AppKey, SearchUsage> = frequentApps::usageSnapshot
@@ -458,6 +502,8 @@ class DrawerView @JvmOverloads constructor(
     private lateinit var historyScroller: HorizontalScrollView
     private lateinit var historyTabs: List<TextView>
     private var predictionApps = emptyList<LauncherApp>()
+    private val suggestions: LinearLayout
+    private val predictionsDivider: View
     private var predictionColumns = MAX_APP_GRID_COLUMNS
     private var mediaCard: FeedMediaCard? = null
     private val mediaLifecycleObserver = LifecycleEventObserver { _, event ->
@@ -466,19 +512,20 @@ class DrawerView @JvmOverloads constructor(
             syncMediaCard()
             mediaCard?.refresh()
             refreshPredictions()
+            if (isOpen) applyFilter(resetScroll = false)
         } else if (event == Lifecycle.Event.ON_PAUSE) {
             focusLostToHomeOwnedWindow = false
             drawerActionEpoch++
+            hideSearchCalendar()
             invalidateShortcutSearch()
         }
     }
-    private val closeButton: View
+    private val closeButton: ImageView
     private val searchBar: View
-    private val searchField: EditText
-    private val searchIcon: Drawable?
+    private val searchField: InlineSearchEditText
+    private val barExtras: DrawerBarExtras
     private val searchVerticalPadding: Int
     private val headerGap: Int
-    private var showsSearchIcon = true
     private val clearSearchButton: View
     private val noResultsView: TextView
     private val workPausedBanner: View
@@ -492,6 +539,14 @@ class DrawerView @JvmOverloads constructor(
     private val profileSwitch: Button
     private val turnOffRow: View
     private val searchActionsView: LinearLayout
+    private val searchExtrasHost: LinearLayout
+    private var searchCalendarCard: FeedCalendarCard? = null
+    private var searchCalendarFeatured: AppKey? = null
+    private var searchCalendarGroups: DrawerGroups? = null
+    private var searchCalendarIgnored = false
+    @Volatile private var searchCalendarGeneration = 0L
+    @Volatile private var searchCalendarVisible = false
+    private val searchCalendarVisibleBounds = android.graphics.Rect()
     private val adapter: DrawerAppsAdapter
     private val density = resources.displayMetrics.density
     private var contentInsets = Insets.NONE
@@ -521,6 +576,14 @@ class DrawerView @JvmOverloads constructor(
         }
     internal val profileReceiver: BroadcastReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_SCREEN_OFF) {
+                hideSearchCalendar()
+                return
+            }
+            if (intent.action == Intent.ACTION_SCREEN_ON || intent.action == Intent.ACTION_USER_PRESENT) {
+                if (isOpen) applyFilter(resetScroll = false)
+                return
+            }
             profileLifecycle.onReceive(context, intent)
             refreshWorkLock()
             refreshDiscovery()
@@ -538,6 +601,7 @@ class DrawerView @JvmOverloads constructor(
             }
         }
     private var catalogue = emptyList<LauncherApp>()
+    private var projectedApps: Map<AppKey, LauncherApp> = emptyMap()
     private var ownLauncher: LauncherApp? = null
     private var displayedAppKeys: Set<AppKey> = emptySet()
     private var heldDrawerApp: AppKey? = null
@@ -574,6 +638,7 @@ class DrawerView @JvmOverloads constructor(
     private var selectedTabId = DRAWER_APPS_TAB_ID
     private var restoredTabId: String? = null
     private val tabViews = linkedMapOf<String, TextView>()
+    private var appsTabHasCustomColor = false
     private var workProfileLocked = false
     private var folderDialog: DrawerFolderDialog? = null
     private var folderSortJob: Job? = null
@@ -665,9 +730,19 @@ class DrawerView @JvmOverloads constructor(
                 syncFastScroller()
                 scheduleHorizontalReset()
                 scheduleFolderRestore()
+                list.doOnPreDraw { syncSearchCalendarPresentation() }
             },
         )
         adapter.onFolderClick = ::openFolder
+        adapter.onEditAppCard = edit@{ app ->
+            val query = searchField.text.toString()
+            if (!isOpen || obscuredByFeed || !hasWindowFocus() || query.isBlank() || profileAccessPending ||
+                privacyRefreshPending || drawerGroups !== groupsStore.state.value || app.key in searchHiddenApps ||
+                !canUseApp(app) || (projectEntries(query).singleOrNull() as? DrawerEntry.App)?.app?.key != app.key
+            ) return@edit
+            hideKeyboard()
+            onEditAppCard?.invoke(app)
+        }
         adapter.canShowOptions = { app -> app.key != ownLauncher?.key }
         adapter.onShortcutClick = ::launchShortcut
         adapter.isShortcutVisible = ::shortcutStillCurrent
@@ -680,7 +755,8 @@ class DrawerView @JvmOverloads constructor(
         pager.bindEntry = adapter::bindEntry
         list.layoutManager = grid
         grid.spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
-            override fun getSpanSize(position: Int): Int = when (adapter.currentList.getOrNull(position)) {
+            override fun getSpanSize(position: Int): Int = when (val entry = adapter.currentList.getOrNull(position)) {
+                is DrawerEntry.App -> if (entry.asCard) grid.spanCount else 1
                 is DrawerEntry.Shortcut, is DrawerEntry.Status, is DrawerEntry.Actions -> grid.spanCount
                 else -> 1
             }
@@ -695,11 +771,20 @@ class DrawerView @JvmOverloads constructor(
             grid.scrollToPositionWithOffset(position, 0)
         }
         list.addOnScrollListener(object : RecyclerView.OnScrollListener() {
-            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) = syncFastScrollViewport(dy != 0)
+            override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                if (newState == RecyclerView.SCROLL_STATE_DRAGGING && !isWindowSearchOpen &&
+                    searchField.text.isNullOrBlank()
+                ) hideKeyboard()
+            }
+
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                syncFastScrollViewport(dy != 0)
+                list.post { syncSearchCalendarVisibility() }
+            }
         })
         list.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> syncFastScrollViewport() }
-        installDrawerFlingToClose(list)
-        installDrawerFlingToClose(pager)
+        installDrawerPullDown(list)
+        installDrawerPullDown(pager)
 
         noResultsView = findViewById(R.id.drawer_no_results)
         workPausedBanner = findViewById(R.id.drawer_work_paused)
@@ -763,7 +848,12 @@ class DrawerView @JvmOverloads constructor(
         findViewById<Button>(R.id.drawer_turn_off_work).setOnClickListener { onTurnOffWorkApps?.invoke() }
         searchActionsView = findViewById(R.id.drawer_search_actions)
         (searchActionsView.parent as ViewGroup).removeView(searchActionsView)
-        adapter.actionsView = searchActionsView
+        searchExtrasHost = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = ViewGroup.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+            addView(searchActionsView)
+        }
+        adapter.actionsView = searchExtrasHost
         historyScroller = findViewById(R.id.drawer_search_history_scroller)
         historyTabs = listOf(findViewById(R.id.drawer_search_frequent), findViewById(R.id.drawer_search_recent), findViewById(R.id.drawer_search_new_updated))
         historyTabs.forEachIndexed { index, tab ->
@@ -792,6 +882,7 @@ class DrawerView @JvmOverloads constructor(
             textSize = 14f
             setAllCaps(false)
             minWidth = (48 * density).toInt()
+            minimumWidth = minWidth // The borderless button theme also sets View's separate 88dp minimum.
             maxWidth = (120 * density).toInt()
             setPaddingRelative((8 * density).toInt(), paddingTop, (8 * density).toInt(), paddingBottom)
             setOnClickListener { selectTab(if (workTabActive) DRAWER_APPS_TAB_ID else DRAWER_WORK_TAB_ID) }
@@ -799,8 +890,12 @@ class DrawerView @JvmOverloads constructor(
         (searchBar as LinearLayout).addView(profileSwitch, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         mediaHost = findViewById(R.id.drawer_media_host)
         predictions = findViewById(R.id.drawer_predictions)
+        suggestions = findViewById(R.id.drawer_suggestions)
+        predictionsDivider = findViewById(R.id.drawer_predictions_divider)
+        shortcutScroller = findViewById(R.id.drawer_frequent_shortcuts)
+        shortcutChips = findViewById(R.id.drawer_shortcut_chips)
         headerGap = (header.layoutParams as MarginLayoutParams).bottomMargin
-        searchIcon = searchField.compoundDrawablesRelative[0]
+        barExtras = DrawerBarExtras(this, searchField, profileSwitch, drawerPreferences)
         searchVerticalPadding = searchField.paddingTop
         searchField.setOnFocusChangeListener { _, focused ->
             searchBar.isActivated = focused
@@ -849,9 +944,10 @@ class DrawerView @JvmOverloads constructor(
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
                 override fun onTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
                 override fun afterTextChanged(s: android.text.Editable?) {
+                    barExtras.updateQuery()
                     pendingFolderState = null
                     applyFilter(resetScroll = true)
-                    if (isOpen && isSearchOpen && s.isNullOrBlank() && historyJob == null) refreshSearchHistory()
+                    if (isOpen && isWindowSearchOpen && s.isNullOrBlank() && historyJob == null) refreshSearchHistory()
                 }
             },
         )
@@ -867,12 +963,12 @@ class DrawerView @JvmOverloads constructor(
 
         closeButton = findViewById(R.id.drawer_close)
         closeButton.setOnClickListener {
-            if (isWindowSearchOpen && !searchField.text.isNullOrEmpty()) {
+            if (closeClearsQuery) {
                 searchField.requestFocus()
                 searchField.text.clear()
             } else close()
         }
-        surfaceStyling = DrawerSurfaceStyling(this, searchIcon, adapter, pager, searchActionsView)
+        surfaceStyling = DrawerSurfaceStyling(this, barExtras.searchIcon, adapter, pager, searchActionsView)
         refreshSurfaceStyle()
         rebuildTabs()
         ViewCompat.setAccessibilityPaneTitle(this, context.getString(R.string.drawer_title))
@@ -899,6 +995,7 @@ class DrawerView @JvmOverloads constructor(
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (isOpen && !searchField.hasFocus() && event.action == KeyEvent.ACTION_DOWN &&
+            !(event.keyCode == KeyEvent.KEYCODE_SPACE && barExtras.hasFocus) &&
             !event.isCtrlPressed && !event.isMetaPressed && event.isPrintingKey && event.unicodeChar != 0 &&
             searchField.requestFocus()
         ) {
@@ -910,24 +1007,34 @@ class DrawerView @JvmOverloads constructor(
     }
 
     private fun styleTabs() {
-        val selectedColor = drawerGroups.tabs.firstOrNull { it.id == selectedTabId }?.color
+        val selectedColor = when (selectedTabId) {
+            DRAWER_APPS_TAB_ID -> drawerGroups.appsTabColor
+            DRAWER_WORK_TAB_ID -> null
+            else -> drawerGroups.tabs.firstOrNull { it.id == selectedTabId }?.color
+        }
+        val restoreApps = appsTabHasCustomColor && (selectedTabId != DRAWER_APPS_TAB_ID || selectedColor == null)
         for ((id, view) in tabViews) {
             view.isSelected = id == selectedTabId
-            if (id != DRAWER_APPS_TAB_ID && id != DRAWER_WORK_TAB_ID) {
-                tabApps.background?.constantState?.newDrawable(resources)?.mutate()?.let { view.background = it }
-                view.setTextColor(tabApps.textColors)
-                if (id == selectedTabId && selectedColor != null) {
-                    surfaceStyling.applyCustomTabColor(view, selectedColor)
-                }
+            if (id != DRAWER_WORK_TAB_ID && (id != DRAWER_APPS_TAB_ID || restoreApps)) {
+                tabWork.background?.constantState?.newDrawable(resources)?.mutate()?.let { view.background = it }
+                view.setTextColor(tabWork.textColors)
+            }
+            if (id == selectedTabId && selectedColor != null) {
+                surfaceStyling.applyCustomTabColor(view, selectedColor)
             }
         }
+        appsTabHasCustomColor = selectedTabId == DRAWER_APPS_TAB_ID && selectedColor != null
         profileSwitch.setTextColor(searchField.textColors)
         profileSwitch.text = if (workTabActive) tabApps.text else tabWork.text
-        profileSwitch.contentDescription = profileSwitch.text
+        profileSwitch.contentDescription = if (workTabActive) tabApps.contentDescription else tabWork.text
     }
+
+    private fun focusHeader() = (if (searchField.isVisible) searchField else closeButton).requestFocus()
 
     private fun rebuildTabs() {
         val focusedId = tabViews.entries.firstOrNull { it.value.hasFocus() }?.key
+        tabApps.text = drawerGroups.appsTabTitle ?: context.getString(R.string.drawer_tab_apps)
+        tabApps.contentDescription = if (tabApps.text.isBlank()) context.getString(R.string.drawer_tab_unnamed) else tabApps.text
         val customIds = drawerGroups.tabs.map { it.id }.toSet()
         tabViews.keys.removeAll { it != DRAWER_APPS_TAB_ID && it != DRAWER_WORK_TAB_ID && it !in customIds }
         for (tab in drawerGroups.tabs) {
@@ -959,14 +1066,23 @@ class DrawerView @JvmOverloads constructor(
             customIds.isEmpty() -> INVISIBLE
             else -> GONE
         }
-        val showTabs = tabBarPlacement != DrawerTabBarPlacement.NONE
-        workTabBar.isVisible = showTabs
-        tabsScroller.isVisible = showTabs
-        val showProfileSwitch = !showTabs && workProfileUserSerial != null
-        if (!showProfileSwitch && profileSwitch.hasFocus()) searchField.requestFocus()
+        updateTabVisibility()
+        val showProfileSwitch = tabBarPlacement == DrawerTabBarPlacement.NONE && workProfileUserSerial != null
+        if (!showProfileSwitch && profileSwitch.hasFocus()) focusHeader()
         profileSwitch.isVisible = showProfileSwitch
+        searchBar.isVisible = searchField.isVisible || showProfileSwitch
         styleTabs()
         focusedId?.let { id -> tabViews[id]?.takeIf { it.isShown }?.requestFocus() }
+    }
+
+    private fun updateTabVisibility() {
+        val loneDefault = !tabWork.isVisible && drawerGroups.tabs.isEmpty() &&
+            drawerGroups.appsTabTitle == null && drawerGroups.appsTabColor == null
+        val showTabs = tabBarPlacement != DrawerTabBarPlacement.NONE && (!loneDefault || searchField.text.isNullOrBlank())
+        if (!showTabs && workTabBar.hasFocus()) focusHeader()
+        workTabBar.isVisible = showTabs
+        tabsScroller.isVisible = showTabs
+        tabsDivider.isVisible = showTabs && tabBarPlacement == DrawerTabBarPlacement.BOTTOM
     }
 
     private fun selectTab(id: String) {
@@ -1010,6 +1126,7 @@ class DrawerView @JvmOverloads constructor(
     private fun refreshWorkLock() {
         profileAccessEpoch++
         profileAccessPending = true
+        hideSearchCalendar()
         drawerActionEpoch++
         discoveryJob?.cancel()
         discoveryJob = null
@@ -1124,7 +1241,7 @@ class DrawerView @JvmOverloads constructor(
             profileAccessPending = false
             onProfileAccessChanged?.invoke(eligibleProfileSerials)
             applyFilter(resetScroll = false)
-            if (isOpen && isSearchOpen) refreshSearchHistory()
+            if (isOpen && isWindowSearchOpen) refreshSearchHistory()
             if (access.complete) refreshDiscovery()
         }
     }
@@ -1146,7 +1263,7 @@ class DrawerView @JvmOverloads constructor(
         historyJob?.cancel()
         historyJob = null
         history = SearchHistoryRankings(emptyList(), emptyList(), emptyList())
-        if (isOpen && isSearchOpen && searchField.text.isNullOrBlank()) {
+        if (isOpen && isWindowSearchOpen && searchField.text.isNullOrBlank()) {
             list.isVisible = false
             gridScroller.isVisible = false
             list.swapAdapter(null, true)
@@ -1156,8 +1273,8 @@ class DrawerView @JvmOverloads constructor(
     }
 
     private fun refreshSearchHistory() {
+        if (!isOpen || !isWindowSearchOpen || !searchField.text.isNullOrBlank()) return
         invalidateSearchHistory()
-        if (!isOpen || !isSearchOpen || !searchField.text.isNullOrBlank()) return
         val scope = drawerScope ?: return
         val eligible = eligibleProfileSerials
         if (eligible.isEmpty()) return
@@ -1171,7 +1288,7 @@ class DrawerView @JvmOverloads constructor(
                 val times = reader.read(candidates.map { it.key }, eligible)
                 val usage = withContext(Dispatchers.IO) { usageProvider() }
                 val ranked = withContext(Dispatchers.Default) { rankSearchHistory(candidates, hidden, eligible, usage, times) }
-                if (generation != historyGeneration || !isOpen || !isSearchOpen ||
+                if (generation != historyGeneration || !isOpen || !isWindowSearchOpen ||
                     eligible != eligibleProfileSerials || hidden != searchHiddenApps) return@launch
                 history = ranked
                 applyFilter(resetScroll = false)
@@ -1195,7 +1312,7 @@ class DrawerView @JvmOverloads constructor(
             app.key.userSerial in eligible && app.key !in searchHiddenApps &&
                 (selectedTabId != DRAWER_WORK_TAB_ID || app.key.userSerial == workProfileUserSerial) &&
                 (groupKeys == null || app.key in groupKeys)
-        }.map { DrawerEntry.App(it) }.toList()
+        }.map { projectDrawerEntry(DrawerEntry.App(it), projectedApps) }.toList()
     }
 
     private fun projectEntries(query: String): List<DrawerEntry> {
@@ -1209,16 +1326,25 @@ class DrawerView @JvmOverloads constructor(
             customTabsVisible = tabBarPlacement != DrawerTabBarPlacement.NONE,
             folderTitle = ::folderTitle,
         )
-        return addOwnLauncherSearchResult(entries, ownLauncher, query, selectedTabId, visibleProfiles)
+        val results = addOwnLauncherSearchResult(entries, ownLauncher, query, selectedTabId, visibleProfiles)
+        return if (projectedApps.isEmpty()) results else results.map { projectDrawerEntry(it, projectedApps) }
     }
 
     private fun applyFilter(resetScroll: Boolean) {
-        if (restoredTabId == DRAWER_WORK_TAB_ID && workProfileUserSerial == null) return
+        if (restoredTabId == DRAWER_WORK_TAB_ID && workProfileUserSerial == null) {
+            searchField.inlineResult = null
+            return
+        }
         filterEpoch++
         val query = searchField.text?.toString().orEmpty()
         val queryChanged = renderedQuery != query || renderedScope != selectedTabId ||
             renderedSearch != isSearchOpen || renderedWindow != isWindowSearchOpen
         if (queryChanged) {
+            if (renderedQuery.isNullOrBlank() != query.isBlank()) {
+                updateTabVisibility()
+                post { updateGridCellHeight() }
+            }
+            searchCalendarIgnored = false
             drawerActionEpoch++
             if (adapter.maskShortcutRows(list) && isOpen) searchField.requestFocus()
             renderedQuery = query
@@ -1241,9 +1367,12 @@ class DrawerView @JvmOverloads constructor(
         renderedFolders = searchPreferences.foldersEnabled
         renderedShortcuts = shortcutsEnabled
         val search = appSearch
-        val filtered = if (isSearchOpen && query.isBlank()) searchHistoryEntries() else projectEntries(query)
+        val showHistory = isWindowSearchOpen && query.isBlank()
+        val filtered = if (showHistory) searchHistoryEntries() else projectEntries(query)
         if (shortcutsEnabled && query.isNotBlank()) ensureShortcutSnapshot()
         if (!shortcutsEnabled && (shortcutSnapshot != null || shortcutJob != null)) invalidateShortcutSearch()
+        renderedFrequentShortcuts = drawerPreferences.showFrequentShortcuts
+        updateShortcutChips(filtered, query)
         val snapshot = if (query.isNotBlank()) shortcutSnapshot?.takeIf(::shortcutSnapshotValid) else null
         val shortcuts = if (snapshot != null) {
             val shortcutProfiles = visibleProfileSerials()
@@ -1259,7 +1388,7 @@ class DrawerView @JvmOverloads constructor(
             snapshot != null &&
             (snapshot.hostAccess != ShortcutHostAccess.AVAILABLE || selectedTabId == DRAWER_WORK_TAB_ID)
         val actionsEpoch = filterEpoch
-        val calculated = populateSearchExtras(
+        val localResult = populateSearchExtras(
             searchActionsView, query, externalSearchActions, microresults, surfaceStyling.supportingTextColor,
             providerCache, ::searchProviderProfiles, { searchField.text?.toString().orEmpty() },
             { if (isOpen) applyFilter(resetScroll = false) },
@@ -1269,9 +1398,11 @@ class DrawerView @JvmOverloads constructor(
                 if (closeOnLaunch()) close()
             }
         }
-        searchActionsView.isVisible = searchActionsView.childCount > 0
-        historyScroller.isVisible = isSearchOpen && query.isBlank()
-        if (!isSearchOpen && query.isEmpty()) refreshPredictions(filtered) else updatePredictions(emptyList())
+        searchField.inlineResult = localResult?.takeIf { isOpen && isSearchOpen && !isWindowSearchOpen && it != query }
+        syncSearchCalendar(query, queryChanged)
+        val hasCalendar = searchCalendarCard != null
+        historyScroller.isVisible = showHistory
+        if (!isWindowSearchOpen && query.isBlank()) refreshPredictions(filtered) else updatePredictions(emptyList())
         val showPages = layoutMode == DrawerLayoutMode.PAGED && query.isEmpty() && !isSearchOpen
         if (layoutMode == DrawerLayoutMode.PAGED && !showPages && pager.isVisible && pendingPageViewport == null) {
             val position = pager.viewportAppPosition()
@@ -1289,7 +1420,14 @@ class DrawerView @JvmOverloads constructor(
         quickLaunchResult = if (query.isNotBlank() && searchActionsView.childCount == 0 && (!shortcutsEnabled || shortcutJob == null && snapshot != null)) {
             unique?.takeIf { it is DrawerEntry.App || it is DrawerEntry.Shortcut }
         } else null
-        val displayedApps = if (isSearchOpen && oneRow && filtered.size > searchColumns && filtered.any { it is DrawerEntry.App }) {
+        val match = filtered.singleOrNull() as? DrawerEntry.App
+        val displayedApps = if (match != null && query.isNotBlank() && onEditAppCard != null &&
+            match.app.key != ownLauncher?.key && match.app.key !in searchHiddenApps &&
+            match.app.key.shortcutId == null && match.app.key.legacyId == null
+        ) {
+            addCardActions(match.app.key, snapshot)
+            listOf(match.copy(asCard = true))
+        } else if ((showHistory || (isSearchOpen && query.isNotBlank())) && oneRow && filtered.size > searchColumns && filtered.any { it is DrawerEntry.App }) {
             buildList<DrawerEntry> {
                 var apps = 0
                 for (entry in filtered) if (entry is DrawerEntry.App && apps < searchColumns) {
@@ -1299,6 +1437,11 @@ class DrawerView @JvmOverloads constructor(
                 for (entry in filtered) if (entry is DrawerEntry.Folder) add(entry)
             }
         } else filtered
+        searchCalendarFeatured = (displayedApps.singleOrNull() as? DrawerEntry.App)?.takeIf {
+            hasCalendar && it.asCard && it.app.key.userSerial == personalProfileSerial &&
+                calendarAppHandlesInsert(it.app.key.packageName)
+        }?.app?.key
+        searchActionsView.isVisible = searchActionsView.childCount > 0
         val newDisplayedAppKeys = displayedApps.asSequence().mapNotNull { (it as? DrawerEntry.App)?.app?.key }.toSet()
         val heldApp = heldDrawerApp
         if (heldApp != null && heldApp !in newDisplayedAppKeys) {
@@ -1307,12 +1450,43 @@ class DrawerView @JvmOverloads constructor(
         }
         if (newDisplayedAppKeys != displayedAppKeys) drawerActionEpoch++
         displayedAppKeys = newDisplayedAppKeys
-        val displayed = if (shortcuts.isNotEmpty() || unavailable || searchActionsView.childCount > 0) {
+        // Scroll recommendations under the fixed search bar in both vertical grids.
+        val scrollSuggestions = !isWindowSearchOpen && (isSearchOpen || layoutMode == DrawerLayoutMode.GRID) && query.isBlank() &&
+            (predictionApps.isNotEmpty() || shortcutChips.childCount > 0)
+        if (scrollSuggestions != (suggestions.parent === searchExtrasHost)) {
+            (suggestions.parent as ViewGroup).removeView(suggestions)
+            if (scrollSuggestions) {
+                searchExtrasHost.addView(suggestions, 0)
+                // A late suggestion row must not push the initial viewport past itself.
+                if (pendingViewport == null && !list.canScrollVertically(-1)) resetScrollOnCommit = true
+            } else {
+                val content = historyScroller.parent as LinearLayout
+                content.addView(suggestions, content.indexOfChild(historyScroller))
+            }
+            post { updateGridCellHeight() }
+        }
+        val displayed = if (scrollSuggestions || shortcuts.isNotEmpty() || unavailable || searchActionsView.childCount > 0 || hasCalendar) {
             buildList {
-                addAll(displayedApps)
-                addAll(shortcuts)
-                if (unavailable) add(DrawerEntry.Status(context.getString(R.string.search_shortcuts_unavailable)))
-                if (searchActionsView.childCount > 0) add(DrawerEntry.Actions)
+             if (scrollSuggestions) add(DrawerEntry.Actions)
+             addCardShortcuts(displayedApps, shortcuts)
+             if (searchCalendarFeatured != null) {
+                 val appIndex = indexOfFirst { it is DrawerEntry.App && it.asCard && it.app.key == searchCalendarFeatured }
+                 val app = get(appIndex) as DrawerEntry.App
+                 set(appIndex, app.copy(hasGroupedShortcuts = true))
+                 var next = appIndex + 1
+                 while (next < size) {
+                     val row = get(next) as? DrawerEntry.Shortcut ?: break
+                     if (row.cardPosition == ShortcutCardPosition.STANDALONE) break
+                     if (row.cardPosition == ShortcutCardPosition.LAST) {
+                         set(next, row.copy(cardPosition = ShortcutCardPosition.MIDDLE))
+                     }
+                     next++
+                 }
+                 add(next, DrawerEntry.Actions)
+             } else if (!scrollSuggestions && hasCalendar) add(DrawerEntry.Actions)
+             if (localResult != null && !hasCalendar) add(DrawerEntry.Actions)
+             if (unavailable) add(DrawerEntry.Status(context.getString(R.string.search_shortcuts_unavailable)))
+             if (localResult == null && !scrollSuggestions && !hasCalendar && searchActionsView.childCount > 0) add(DrawerEntry.Actions)
             }
         } else displayedApps
         if (showPages) {
@@ -1339,6 +1513,7 @@ class DrawerView @JvmOverloads constructor(
                     list.isVisible = true
                     gridScroller.isVisible = true
                     syncFastScrollViewport()
+                    post { if (isOpen && isAttachedToWindow) applyFilter(resetScroll = false) }
                 }
                 resetScrollAfterFilter()
                 restoreCommittedViewport()
@@ -1354,21 +1529,18 @@ class DrawerView @JvmOverloads constructor(
         } else {
             adapter.submitList(displayed, if (resetScrollOnCommit) commitScrollReset else null)
         }
+        if (hasCalendar) list.doOnPreDraw { syncSearchCalendarPresentation() }
         if (queryChanged) {
             adapter.currentList.forEachIndexed { index, entry ->
                 if (entry is DrawerEntry.Shortcut) adapter.notifyItemChanged(index)
             }
         }
         updateWorkState()
-        val closeClearsSearch = isWindowSearchOpen && query.isNotEmpty()
-        clearSearchButton.isVisible = query.isNotEmpty() && !isWindowSearchOpen
-        val closeLabel = context.getString(if (closeClearsSearch) R.string.drawer_clear_search else R.string.drawer_close)
-        closeButton.contentDescription = closeLabel
-        closeButton.tooltipText = closeLabel
-        noResultsView.isVisible = query.isNotBlank() && filtered.isEmpty() && shortcuts.isEmpty() && !calculated
+        updateSearchButtons()
+        noResultsView.isVisible = query.isNotBlank() && filtered.isEmpty() && shortcuts.isEmpty() && localResult == null && !hasCalendar
         val resultContainer = gridScroller.parent as View
         resultContainer.isVisible = !isWindowSearchOpen || query.isBlank() || filtered.isNotEmpty() ||
-            shortcuts.isNotEmpty() || unavailable || searchActionsView.childCount > 0
+            shortcuts.isNotEmpty() || unavailable || searchActionsView.childCount > 0 || hasCalendar
         if (availableProfileSerials.isNotEmpty() && drawerGroups === groupsStore.state.value) folderDialog?.refresh()
         if (pendingFolderState != null) scheduleFolderRestore()
         syncFastScrollViewport()
@@ -1376,8 +1548,74 @@ class DrawerView @JvmOverloads constructor(
         if (hasFastScrollGutter != query.isEmpty()) requestLayout()
     }
 
+    private fun clearShortcutChips() {
+        if (shortcutChips.childCount == 0) return
+        shortcutAccessJob?.cancel()
+        shortcutAccessJob = null
+        if (shortcutChips.hasFocus() && isOpen) searchField.requestFocus()
+        shortcutChips.removeAllViews()
+        shortcutScroller.isVisible = false
+    }
+
+    private fun updateShortcutChips(entries: List<DrawerEntry>, query: String) {
+        if (!isOpen || isWindowSearchOpen || query.isNotBlank() || !hasWindowFocus() || obscuredByFeed ||
+            profileAccessPending || !renderedFrequentShortcuts || !searchPreferences.shortcutsEnabled ||
+            selectedTabId == DRAWER_WORK_TAB_ID
+        ) return clearShortcutChips()
+        val usage = shortcutUsage
+        if (usage == null) {
+            if (shortcutUsageJob == null) shortcutUsageJob = drawerScope?.launch {
+                val loaded = shortcutHistory.usageSnapshot()
+                shortcutUsage = loaded
+                shortcutUsageJob = null
+                if (loaded.isNotEmpty() && isOpen) applyFilter(resetScroll = false)
+            }
+            return
+        }
+        if (usage.isEmpty()) return clearShortcutChips()
+        ensureShortcutSnapshot()
+        val snapshot = shortcutSnapshot ?: return clearShortcutChips()
+        val eligible = visibleProfileSerials()
+        val ranked = snapshot.frequentShortcuts(usage, MAX_APP_GRID_COLUMNS) {
+            it.userSerial in eligible && it.hasVisiblePublisher(entries, searchHiddenApps)
+        }
+        if (ranked.size == shortcutChips.childCount && ranked.indices.all {
+                shortcutChips.getChildAt(it).tag === ranked[it]
+            }) return
+        clearShortcutChips()
+        if (ranked.isEmpty()) return
+        shortcutChips.bindShortcutChips(ranked) { entry ->
+            if (isOpen && !obscuredByFeed && !isWindowSearchOpen && searchField.text.isNullOrBlank() &&
+                drawerPreferences.showFrequentShortcuts && drawerGroups === groupsStore.state.value &&
+                isProfileCurrent(entry.userSerial)
+            ) launchPublishedShortcut(entry, snapshot)
+        }
+        shortcutChips.styleShortcutChips(surfaceStyling)
+        shortcutScroller.isVisible = true
+        shortcutAccessJob = drawerScope?.launch {
+            val size = (24 * density + 0.5f).toInt()
+            ranked.forEachIndexed { index, entry ->
+                val chip = shortcutChips.getChildAt(index) as Button
+                launch {
+                    val icon = shortcutIcon(entry)
+                    if (icon != null && chip.parent === shortcutChips && shortcutSnapshotValid(snapshot)) {
+                        icon.setBounds(0, 0, size, size)
+                        chip.setCompoundDrawablesRelative(icon, null, null, null)
+                    }
+                }
+            }
+            while (true) {
+                kotlinx.coroutines.delay(10_000)
+                if (shortcutScroller.isShown && !shortcutSnapshotValid(snapshot)) {
+                    invalidateShortcutSearch()
+                    return@launch
+                }
+            }
+        }
+    }
+
     private fun refreshPredictions(entries: List<DrawerEntry>? = null) {
-        if (!showFrequentApps || !isOpen || isSearchOpen || !searchField.text.isNullOrEmpty()) return
+        if (!showFrequentApps || !isOpen || isWindowSearchOpen || !searchField.text.isNullOrBlank()) return
         val apps = (entries ?: projectEntries("")).mapNotNull { (it as? DrawerEntry.App)?.app }
         updatePredictions(frequentApps.frequentApps(apps.associateBy { it.key }, emptySet()))
     }
@@ -1394,12 +1632,12 @@ class DrawerView @JvmOverloads constructor(
             tile.keepDefaultTileHeight()
             adapter.bindTile(tile, app)
             tile.setAppNameVisible(showAppNames)
-            predictions.addView(tile, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+            predictions.addView(tile, LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         }
         predictions.isVisible = apps.isNotEmpty()
         if (focusedKey != null) {
             val index = apps.take(predictionColumns).indexOfFirst { it.key == focusedKey }
-            if (index >= 0) predictions.getChildAt(index).requestFocus() else searchField.requestFocus()
+            if (index >= 0) predictions.getChildAt(index).requestFocus() else focusHeader()
         }
     }
 
@@ -1470,6 +1708,7 @@ class DrawerView @JvmOverloads constructor(
                 applyFilter(resetScroll = false)
             }
         }
+        if (!isSearchOpen) updateSearchPlacement()
         state.getString(SELECTED_TAB)?.takeIf { tabBarPlacement != DrawerTabBarPlacement.NONE || it == DRAWER_APPS_TAB_ID || it == DRAWER_WORK_TAB_ID }?.let { tabId ->
             if (tabId == DRAWER_WORK_TAB_ID && !workAppsInOwnTab && tabBarPlacement != DrawerTabBarPlacement.NONE) {
                 selectTab(DRAWER_APPS_TAB_ID)
@@ -1492,7 +1731,7 @@ class DrawerView @JvmOverloads constructor(
         // The saved query arrives through the text watcher, but it isn't a user edit.
         if (pendingViewport != null) resetScrollOnCommit = false
         pendingFocus = focusedApp?.let { DrawerIdentity.App(it) } ?: state.getString(FOCUSED_FOLDER)?.let { DrawerIdentity.Folder(it) }
-        if (isSearchOpen) refreshSearchHistory()
+        if (isWindowSearchOpen) refreshSearchHistory()
         if (appSearch == null) return
         if (pendingPageViewport != null && !pager.isVisible) syncPagedEntries(projectEntries(""))
         if (pendingViewport != null || pendingPageViewport != null || pendingFocus != null || pendingFolderState != null) applyFilter(resetScroll = false)
@@ -1563,7 +1802,7 @@ class DrawerView @JvmOverloads constructor(
         if (!resetScrollOnCommit) return
         resetScrollOnCommit = false
         refreshAnchor = null
-        list.scrollToPosition(0)
+        grid.scrollToPositionWithOffset(0, 0)
         // The grid can change width after the adapter commits.
         horizontalResetPending = true
         scheduleHorizontalReset()
@@ -1581,10 +1820,12 @@ class DrawerView @JvmOverloads constructor(
             val x = pendingHorizontalOffset ?: if (gridScroller.layoutDirection == View.LAYOUT_DIRECTION_RTL) {
                 (list.width + gridScroller.paddingLeft + gridScroller.paddingRight - gridScroller.width).coerceAtLeast(0)
             } else 0
+            val resetOverflow = pendingHorizontalOffset == null && gridScroller.scrollX != x && !searchField.text.isNullOrEmpty()
             horizontalResetPending = false
             pendingHorizontalOffset = null
             horizontalViewportInitialized = true
-            gridScroller.scrollTo(x, 0)
+            // Replace any in-flight keyboard scroll; scrollTo alone lets it resume over the new results.
+            if (resetOverflow) gridScroller.smoothScrollTo(x, 0) else gridScroller.scrollTo(x, 0)
             if (pendingFolderState != null) {
                 scheduleFolderRestore()
                 list.invalidate()
@@ -1641,7 +1882,11 @@ class DrawerView @JvmOverloads constructor(
         val canScrollDown = browsing && list.canScrollVertically(1)
         val canScrollUp = browsing && list.canScrollVertically(-1)
         val available = (canScrollDown || canScrollUp) && list.height >= 2 * fastScroller.width
-        if (isOpen && !available && fastScroller.hasFocus()) searchField.requestFocus()
+        if (isOpen && !available && fastScroller.hasFocus()) focusHeader()
+        if (fastScroller.isVisible != available) {
+            // RecyclerView can first discover overflow while its parent is laying out the full-width grid.
+            if (isInLayout) post { requestLayout() } else requestLayout()
+        }
         fastScroller.syncViewport(available, if (available) grid.findFirstVisibleItemPosition() else 0, !canScrollDown, scrolled)
         list.isVerticalScrollBarEnabled = !fastScroller.isVisible
     }
@@ -1668,6 +1913,10 @@ class DrawerView @JvmOverloads constructor(
     }
 
     internal fun invalidateShortcutSearch() {
+        shortcutUsageJob?.cancel()
+        shortcutUsageJob = null
+        shortcutUsage = null
+        clearShortcutChips()
         filterEpoch++
         providerCache.invalidate()
         searchActionsView.removeAllViews()
@@ -1696,7 +1945,7 @@ class DrawerView @JvmOverloads constructor(
     }
 
     private fun ensureShortcutSnapshot() {
-        if (!isOpen || !hasWindowFocus() || searchField.text.isNullOrBlank() || !searchPreferences.shortcutsEnabled) return
+        if (!isOpen || !hasWindowFocus() || !searchPreferences.shortcutsEnabled) return
         val existing = shortcutSnapshot
         if (existing != null) {
             if (shortcutSnapshotValid(existing)) return
@@ -1767,7 +2016,7 @@ class DrawerView @JvmOverloads constructor(
             shortcutInScope(row.entry) && snapshot.filter(query).any { it === row.entry }
     }
 
-    private fun loadShortcutIcon(row: DrawerEntry.Shortcut, image: ImageView): Job? {
+    private suspend fun shortcutIcon(entry: ShortcutSearchEntry): Drawable? {
         val scope = drawerScope ?: return null
         val density = resources.displayMetrics.densityDpi
         if (density != shortcutIconDensity) {
@@ -1775,15 +2024,70 @@ class DrawerView @JvmOverloads constructor(
             shortcutIcons.clear()
             shortcutIconDensity = density
         }
-        val icon = shortcutIcons.getOrPut(row.entry) {
-            scope.async { shortcutSource.icon(row.entry, density) }
+        val icon = shortcutIcons.getOrPut(entry) {
+            scope.async { shortcutSource.icon(entry, density) }
+        }.await() ?: return null
+        return icon.constantState?.newDrawable(resources)?.mutate() ?: icon
+    }
+
+    private fun loadShortcutIcon(row: DrawerEntry.Shortcut, image: ImageView): Job? = drawerScope?.launch {
+        val icon = shortcutIcon(row.entry)
+        if (image.tag === row && shortcutStillCurrent(row)) image.setImageDrawable(icon)
+    }
+
+    private fun addCardActions(featured: AppKey, snapshot: ShortcutSearchSnapshot?) {
+        if (!isOpen || obscuredByFeed || !hasWindowFocus() || privacyRefreshPending || profileAccessPending) return
+        val card = frequentApps.load().firstOrNull { it.featured == featured } ?: return
+        if (card.actions.isEmpty()) return
+        val epoch = filterEpoch
+        val profiles = visibleProfileSerials()
+        val tab = when (selectedTabId) {
+            DRAWER_APPS_TAB_ID, DRAWER_WORK_TAB_ID -> null
+            else -> drawerGroups.tabApps(selectedTabId, discoveredGroups)
         }
-        return scope.launch {
-            val drawable = icon.await()
-            if (image.tag === row && shortcutStillCurrent(row)) {
-                image.setImageDrawable(drawable?.constantState?.newDrawable(resources)?.mutate() ?: drawable)
+        var position = 0
+        for (key in card.actions) {
+            if (key.userSerial !in profiles || key in searchHiddenApps || key.legacyId != null ||
+                selectedTabId == DRAWER_WORK_TAB_ID && key.userSerial != workProfileUserSerial) continue
+            val publisher = catalogue.firstOrNull {
+                it.key.userSerial == key.userSerial && it.key.packageName == key.packageName &&
+                    (key.shortcutId != null || it.key == key) && it.key !in searchHiddenApps &&
+                    (tab == null || it.key in tab)
+            } ?: continue
+            val shortcut = if (key.shortcutId == null) null else snapshot?.entries?.firstOrNull {
+                it is ShortcutSearchEntry.AndroidShortcut && it.key.packageName == key.packageName &&
+                    it.key.userSerial == key.userSerial && it.key.shortcutId == key.shortcutId
+            } as? ShortcutSearchEntry.AndroidShortcut ?: continue
+            val app = projectedApps[publisher.key] ?: publisher
+            val action = Button(context).apply {
+                text = if (shortcut == null) app.accessibilityLabel
+                    else context.getString(R.string.search_shortcut_label, shortcut.publisherLabel, shortcut.label)
+                isAllCaps = false
+                minimumHeight = (48 * density + 0.5f).toInt()
+                gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                setBackgroundResource(R.drawable.app_tile_states)
+                setPaddingRelative((24 * density).toInt(), 0, (24 * density).toInt(), 0)
+                setTextColor(surfaceStyling.supportingTextColor)
+                setOnClickListener {
+                    if (!isShown || !isOpen || obscuredByFeed || !hasWindowFocus() || epoch != filterEpoch ||
+                        drawerGroups !== groupsStore.state.value || !isProfileCurrent(featured.userSerial) ||
+                        !canUseApp(app) || frequentApps.load().firstOrNull { it.featured == featured } != card) return@setOnClickListener
+                    if (shortcut == null) launchApp(app)
+                    else launchPublishedShortcut(shortcut, requireNotNull(snapshot))
+                }
             }
+            searchActionsView.addView(action, position++, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
+    }
+
+    private fun launchPublishedShortcut(entry: ShortcutSearchEntry.AndroidShortcut, snapshot: ShortcutSearchSnapshot) {
+        if (!shortcutSnapshotValid(snapshot) || !shortcutSource.launch(entry)) {
+            invalidateShortcutSearch()
+            applyFilter(resetScroll = false)
+            return
+        }
+        shortcutHistory.recordSuccessfulLaunch(entry.key)
+        if (closeOnLaunch()) close() else hideKeyboard()
     }
 
     private fun launchShortcut(row: DrawerEntry.Shortcut) {
@@ -1828,6 +2132,10 @@ class DrawerView @JvmOverloads constructor(
         if (!canUseApp(app)) return
         if (isSearchOpen && searchField.text.isNullOrBlank() && app.key in searchHiddenApps) return
         if (onAppClick?.invoke(app) != true) return
+        finishAppLaunch()
+    }
+
+    private fun finishAppLaunch() {
         folderDialog?.dismiss()
         if (closeOnLaunch()) {
             val viewport = rememberableListViewport()
@@ -1838,16 +2146,22 @@ class DrawerView @JvmOverloads constructor(
         }
     }
 
+    internal fun onBarActionLaunched() {
+        onExternalLaunch?.invoke()
+        finishAppLaunch()
+    }
+
     private fun resolveFolder(path: List<String>, anchorId: String): Pair<DrawerEntry.Folder, List<DrawerEntry>>? {
         val eligible = visibleProfileSerials()
         if (!isOpen || drawerGroups !== groupsStore.state.value || eligible.isEmpty() || path.isEmpty() || path.size != path.toSet().size) return null
         val query = searchField.text?.toString().orEmpty()
-        if (isSearchOpen && query.isBlank()) return null
+        if (isWindowSearchOpen && query.isBlank()) return null
         val projected = projectEntries(query)
         if (projected.none { it is DrawerEntry.Folder && it.id == anchorId }) return null
         var folder = (if (query.isBlank()) projected else projectEntries("")).filterIsInstance<DrawerEntry.Folder>().firstOrNull { it.id == path.first() } ?: return null
         val browsing = appSearch?.filter(null) ?: return null
         fun contents(id: String) = drawerFolderContents(drawerGroups, id, browsing, discoveredGroups, eligible, ::folderTitle)
+            .map { projectDrawerEntry(it, projectedApps) }
         if (path.size > 1) {
             val enabledById = drawerGroups.enabledFolders().associateBy { it.id }
             for (index in 1 until path.size) {
@@ -1939,6 +2253,10 @@ class DrawerView @JvmOverloads constructor(
         if (!isOpen || drawerGroups !== groupsStore.state.value) return
         val current = projectEntries(searchField.text?.toString().orEmpty()).filterIsInstance<DrawerEntry.Folder>().firstOrNull { it.id == folder.id } ?: return
         val opening = resolveFolder(folder.path, current.id) ?: return
+        // PopupWindow does not track the drawer's translation during entry or restoration.
+        animate().cancel()
+        resetTransition()
+        syncSearchCalendarVisibility()
         lateinit var dialog: DrawerFolderDialog
         pendingFolderState = null
         fun page(): Pair<DrawerEntry.Folder, List<DrawerEntry>>? = if (folderDialog === dialog) resolveFolder(dialog.path.toList(), current.id) else null
@@ -2016,6 +2334,7 @@ class DrawerView @JvmOverloads constructor(
     }
 
     internal fun submitApps(apps: List<LauncherApp>, hiddenApps: Set<AppKey> = emptySet()) {
+        if (apps != catalogue) projectedApps = emptyMap()
         if (apps != catalogue || hiddenApps != searchHiddenApps) {
             drawerActionEpoch++
             invalidateShortcutSearch()
@@ -2031,7 +2350,14 @@ class DrawerView @JvmOverloads constructor(
             syncPagedEntries(projectEntries(""))
         }
         applyFilter(resetScroll = false)
-        if (isOpen && isSearchOpen) refreshSearchHistory()
+        if (isOpen && isWindowSearchOpen) refreshSearchHistory()
+    }
+
+    internal fun submitAppOverrides(expected: List<LauncherApp>, projected: Map<AppKey, LauncherApp>) {
+        if (catalogue != expected || projectedApps == projected) return
+        projectedApps = projected
+        drawerActionEpoch++
+        applyFilter(resetScroll = false)
     }
 
     private fun refreshDiscovery() {
@@ -2086,23 +2412,71 @@ class DrawerView @JvmOverloads constructor(
         getChildAt(0).setPadding(insets.left, insets.top, insets.right, insets.bottom)
     }
 
+    private fun updateSearchButtons() {
+        val clear = closeClearsQuery
+        val separate = searchField.length() != 0 && !clear
+        if (!separate && clearSearchButton.hasFocus()) searchField.requestFocus()
+        clearSearchButton.isVisible = separate
+        val label = context.getString(if (clear) R.string.drawer_clear_search else R.string.drawer_close)
+        if (closeButton.contentDescription != label) {
+            closeButton.setImageResource(if (clear) R.drawable.ic_clear_search else R.drawable.ic_close_drawer)
+            closeButton.contentDescription = label
+            closeButton.tooltipText = label
+        }
+    }
+
+    private fun positionCloseButton() {
+        val inBar = searchField.isVisible && !compactHeader && !isWindowSearchOpen &&
+            (header.parent as ViewGroup).indexOfChild(header) == 0
+        val parent = if (inBar) searchBar as LinearLayout else header
+        val last = inBar || isWindowSearchOpen
+        val index = if (last) parent.childCount - 1 else 0
+        if (closeButton.parent === parent && parent.indexOfChild(closeButton) == index) return
+        val focused = closeButton.hasFocus()
+        (closeButton.parent as ViewGroup).removeView(closeButton)
+        parent.addView(closeButton, if (last) parent.childCount else 0)
+        if (focused) closeButton.requestFocus()
+    }
+
+    private fun updateSearchPlacement() {
+        val placement = if (isSearchOpen) DrawerTabBarPlacement.TOP else drawerPreferences.searchBarPlacement
+        val visible = placement != DrawerTabBarPlacement.NONE
+        if (!visible && (searchField.hasFocus() || clearSearchButton.hasFocus() || barExtras.hasFocus)) {
+            hideKeyboard()
+            closeButton.requestFocus()
+        }
+        val bottom = placement == DrawerTabBarPlacement.BOTTOM
+        val content = header.parent as LinearLayout
+        if (bottom != (content.indexOfChild(header) > 0)) {
+            val focused = header.findFocus()
+            content.removeView(header)
+            val index = if (!bottom) 0 else if (tabBarPlacement == DrawerTabBarPlacement.BOTTOM) {
+                content.indexOfChild(tabsDivider)
+            } else content.childCount
+            content.addView(header, index)
+            focused?.requestFocus()
+        }
+        searchField.isVisible = visible
+        searchBar.isVisible = visible || profileSwitch.isVisible
+        positionCloseButton()
+        if (!visible && searchField.length() != 0) searchField.text.clear()
+        surfaceStyling.refresh()
+        barExtras.refresh(placement, surfaceStyling)
+    }
+
     private fun setSearchPresentation(search: Boolean, window: Boolean): Boolean {
         if (isSearchOpen == search && isWindowSearchOpen == window) return false
         isSearchOpen = search
         isWindowSearchOpen = window
         ViewCompat.setAccessibilityPaneTitle(this, context.getString(if (search) R.string.drawer_search_hint else R.string.drawer_title))
-        if (!search) {
-            invalidateSearchHistory()
-            invalidateShortcutSearch()
-        }
-        if (window) { animate().cancel(); translationY = 0f }
+        if (!window) invalidateSearchHistory()
+        if (!search) invalidateShortcutSearch()
+        if (window) { animate().cancel(); resetTransition() }
         adapter.singleColumn = layoutMode == DrawerLayoutMode.LIST && !search
         post { updateGridCellHeight() }
-        header.removeView(closeButton)
-        header.addView(closeButton, if (window) header.childCount else 0)
+        updateSearchPlacement()
         searchField.setHint(if (compactHeader && !search) R.string.drawer_search_hint_compact else R.string.drawer_search_hint)
         updateContentPadding()
-        surfaceStyling.refresh()
         styleTabs()
         requestLayout()
         onSearchPresentationChanged?.invoke(window)
@@ -2114,14 +2488,41 @@ class DrawerView @JvmOverloads constructor(
     /** A restored drawer is already open, so only a user opening raises the keyboard. */
     fun open(showKeyboard: Boolean = keyboardOnOpen) = openPresentation(search = false, window = false, showKeyboard = showKeyboard)
 
+    private fun resetTransition() {
+        translationY = 0f
+        alpha = 1f
+        scaleX = 1f
+        scaleY = 1f
+    }
+
+    private fun animateDrawer(opening: Boolean, fromClosed: Boolean = false) {
+        val transition = drawerPreferences.transition
+        val slide = transition == DrawerTransition.SLIDE_UP
+        val offset = if (slide) height.toFloat() else 0f
+        val opacity = if (slide) 1f else 0f
+        val scale = if (transition == DrawerTransition.ZOOM) DrawerTransition.ZOOM_START_SCALE else 1f
+        if (fromClosed) {
+            translationY = offset
+            alpha = opacity
+            scaleX = scale
+            scaleY = scale
+        }
+        val targetScale = if (opening) 1f else scale
+        animate().translationY(if (opening) 0f else offset).alpha(if (opening) 1f else opacity)
+            .scaleX(targetScale).scaleY(targetScale)
+            .withEndAction {
+                if (isOpen) syncSearchCalendarVisibility() else visibility = GONE
+            }.start()
+    }
+
     private fun openPresentation(search: Boolean, window: Boolean, showKeyboard: Boolean) {
         if (isOpen) {
             if (setSearchPresentation(search, window)) {
                 syncMediaCard()
-                applyFilter(resetScroll = false)
-                if (search) refreshSearchHistory()
+                applyFilter(resetScroll = search && showKeyboard)
+                if (window) refreshSearchHistory()
             }
-            if (showKeyboard && searchField.requestFocus()) raiseKeyboard()
+            if (showKeyboard && searchField.isVisible && searchField.requestFocus()) raiseKeyboard()
             return
         }
         discardUnconfirmedAutoCloseViewport()
@@ -2129,22 +2530,22 @@ class DrawerView @JvmOverloads constructor(
         isOpen = true
         setSearchPresentation(search, window)
         refreshSurfaceStyle()
-        if (visibility != VISIBLE && !window) translationY = height.toFloat() else translationY = 0f
+        val fromClosed = visibility != VISIBLE
         visibility = VISIBLE
         syncMediaCard()
-        applyFilter(resetScroll = false)
-        if (search) refreshSearchHistory()
+        applyFilter(resetScroll = search && showKeyboard)
+        if (window) refreshSearchHistory()
         updateDrawerFocusability()
-        homeReturnViewport?.let { viewport ->
+        if (!search) homeReturnViewport?.let { viewport ->
             homeReturnViewport = null
             pendingViewport = viewport
             resetScrollOnCommit = false
             applyFilter(resetScroll = false)
         }
         syncFastScrollViewport()
-        if (height > 0 && !window) animate().translationY(0f).start()
+        if (height > 0 && !window) animateDrawer(opening = true, fromClosed = fromClosed)
         onOpenedChanged?.invoke(true)
-        if (showKeyboard && searchField.requestFocus()) raiseKeyboard() else closeButton.requestFocus()
+        if (showKeyboard && searchField.isVisible && searchField.requestFocus()) raiseKeyboard() else closeButton.requestFocus()
     }
 
     internal fun closeForHome() {
@@ -2178,7 +2579,7 @@ class DrawerView @JvmOverloads constructor(
         animate().cancel()
         val wasWindow = isWindowSearchOpen
         isOpen = false
-        setSearchPresentation(search = false, window = false)
+        if (!setSearchPresentation(search = false, window = false)) invalidateShortcutSearch()
         syncMediaCard()
         updatePredictions(emptyList())
         pendingFocus = null
@@ -2199,9 +2600,7 @@ class DrawerView @JvmOverloads constructor(
         if (wasWindow || height == 0) {
             visibility = GONE
         } else {
-            animate().translationY(height.toFloat())
-                .withEndAction { if (!isOpen) visibility = GONE }
-                .start()
+            animateDrawer(opening = false)
         }
         onOpenedChanged?.invoke(false)
     }
@@ -2222,7 +2621,12 @@ class DrawerView @JvmOverloads constructor(
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         drawerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-        val profileFilter = drawerProfileIntentFilter().apply { addAction(Intent.ACTION_LOCALE_CHANGED) }
+        val profileFilter = drawerProfileIntentFilter().apply {
+            addAction(Intent.ACTION_LOCALE_CHANGED)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
         ContextCompat.registerReceiver(context, profileReceiver, profileFilter, ContextCompat.RECEIVER_EXPORTED)
         profileReceiverRegistered = true
         refreshWorkLock()
@@ -2237,7 +2641,7 @@ class DrawerView @JvmOverloads constructor(
                 invalidateShortcutSearch()
                 if (isOpen) {
                     applyFilter(resetScroll = false)
-                    if (isSearchOpen) refreshSearchHistory()
+                    if (isWindowSearchOpen) refreshSearchHistory()
                 }
             }
         }
@@ -2263,6 +2667,7 @@ class DrawerView @JvmOverloads constructor(
     }
 
     override fun onDetachedFromWindow() {
+        hideSearchCalendar()
         profileAccessEpoch++
         profileAccessPending = true
         if (heldDrawerApp != null) {
@@ -2302,25 +2707,185 @@ class DrawerView @JvmOverloads constructor(
 
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
         super.onVisibilityChanged(changedView, visibility)
+        if (visibility != VISIBLE) hideSearchCalendar() else if (isOpen) {
+            post { if (isOpen && isAttachedToWindow) applyFilter(resetScroll = false) }
+        }
         syncMediaCard()
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
+        if (visibility != VISIBLE) hideSearchCalendar() else if (isOpen) {
+            post { if (isOpen && isAttachedToWindow) applyFilter(resetScroll = false) }
+        }
         syncMediaCard()
     }
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        if (!hasWindowFocus) hideSearchCalendar()
         super.onWindowFocusChanged(hasWindowFocus)
         if (hasWindowFocus) {
             if (!focusLostToHomeOwnedWindow) refreshWorkLock()
             focusLostToHomeOwnedWindow = false
             mediaCard?.refresh()
             refreshPredictions()
+            if (isOpen && !profileAccessPending) applyFilter(resetScroll = false)
         } else {
             focusLostToHomeOwnedWindow = isHomeOwnedWindow?.invoke() == true
             invalidateShortcutSearch()
         }
+    }
+
+    private fun searchCalendarDeviceAvailable(): Boolean = try {
+        val users = context.getSystemService(UserManager::class.java)
+        val keyguard = context.getSystemService(KeyguardManager::class.java)
+        val power = context.getSystemService(PowerManager::class.java)
+        val user = Process.myUserHandle()
+        users != null && keyguard != null && power != null &&
+            users.isUserUnlocked(user) && !users.isQuietModeEnabled(user) &&
+            !keyguard.isDeviceLocked && power.isInteractive
+    } catch (_: SecurityException) {
+        false
+    } catch (_: IllegalStateException) {
+        false
+    }
+
+    private fun isPersonalCalendarScope(): Boolean {
+        val serial = personalProfileSerial ?: return false
+        if (selectedTabId == DRAWER_WORK_TAB_ID || serial !in visibleProfileSerials() ||
+            drawerGroups !== groupsStore.state.value
+        ) return false
+        return selectedTabId == DRAWER_APPS_TAB_ID ||
+            drawerGroups.tabApps(selectedTabId, discoveredGroups).any { it.userSerial == serial }
+    }
+
+    private fun canShowSearchCalendar(query: String): Boolean =
+        !searchCalendarIgnored && isOpen && isAttachedToWindow && isShown && windowVisibility == VISIBLE && hasWindowFocus() &&
+            !obscuredByFeed && !profileAccessPending && !privacyRefreshPending &&
+            isPersonalCalendarScope() &&
+            calendarSearchMatches(query, context.getString(R.string.feed_calendar_title)) &&
+            searchCalendarDeviceAvailable()
+
+    private fun hideSearchCalendar() {
+        searchCalendarGeneration++
+        searchCalendarVisible = false
+        searchCalendarFeatured = null
+        searchCalendarCard?.let { searchExtrasHost.removeView(it) }
+        searchCalendarCard = null
+        searchCalendarGroups = null
+    }
+
+    private fun syncSearchCalendar(query: String, queryChanged: Boolean) {
+        if (!canShowSearchCalendar(query)) {
+            hideSearchCalendar()
+            return
+        }
+        if (searchCalendarCard != null && searchCalendarGroups !== drawerGroups) hideSearchCalendar()
+        if (queryChanged) searchCalendarCard?.renewPermissionPrompt()
+        if (searchCalendarCard == null) {
+            val generation = ++searchCalendarGeneration
+            val groups = drawerGroups
+            searchCalendarGroups = groups
+            fun currentPrompt() = searchCalendarCard?.isShown == true &&
+                canShowSearchCalendar(searchField.text?.toString().orEmpty())
+            val card = FeedCalendarCard(
+                context,
+                consent = FeedCalendarConsent(context, CalendarConsentScope.SEARCH),
+                allowRead = {
+                    generation == searchCalendarGeneration && searchCalendarVisible &&
+                        groupsStore.state.value === groups && searchCalendarDeviceAvailable()
+                },
+                onIgnore = {
+                    if (currentPrompt()) {
+                        searchCalendarIgnored = true
+                        if (searchCalendarCard?.hasFocus() == true) searchField.requestFocus()
+                        applyFilter(resetScroll = false)
+                    }
+                },
+                onConnect = { if (currentPrompt()) onConnectCalendar?.invoke() },
+            )
+            searchCalendarCard = card
+            card.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {
+                    observeSearchCalendarVisibility(card)
+                }
+
+                override fun onViewDetachedFromWindow(v: View) {
+                    if (searchCalendarCard === card) searchCalendarVisible = false
+                }
+            })
+            searchExtrasHost.addView(card, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                marginStart = (16 * density + 0.5f).toInt()
+                marginEnd = (16 * density + 0.5f).toInt()
+                topMargin = (8 * density + 0.5f).toInt()
+                bottomMargin = (8 * density + 0.5f).toInt()
+            })
+        }
+        searchCalendarCard?.applyDrawerColors(
+            surfaceStyling.calendarBackground,
+            surfaceStyling.calendarTextColor,
+            surfaceStyling.calendarActionColor,
+        )
+    }
+
+    private fun syncSearchCalendarPresentation() {
+        val card = searchCalendarCard ?: return
+        val featured = searchCalendarFeatured
+        val entries = adapter.currentList
+        val appIndex = entries.indexOfFirst {
+            it is DrawerEntry.App && it.asCard && it.hasGroupedShortcuts && it.app.key == featured
+        }
+        val actionsIndex = entries.indexOf(DrawerEntry.Actions)
+        val grouped = featured != null && canShowSearchCalendar(searchField.text?.toString().orEmpty()) &&
+            appIndex >= 0 && actionsIndex > appIndex && (appIndex + 1 until actionsIndex).all {
+                (entries[it] as? DrawerEntry.Shortcut)?.cardPosition == ShortcutCardPosition.MIDDLE
+            }
+        if (grouped) {
+            if (searchExtrasHost.indexOfChild(searchActionsView) != searchExtrasHost.childCount - 1) {
+                searchExtrasHost.bringChildToFront(searchActionsView)
+            }
+        } else if (searchExtrasHost.indexOfChild(card) != searchExtrasHost.childCount - 1) {
+            searchExtrasHost.bringChildToFront(card)
+        }
+        val side = ((if (grouped) 12 else 16) * density + 0.5f).toInt()
+        val top = if (grouped) 0 else (8 * density + 0.5f).toInt()
+        val bottom = (8 * density + 0.5f).toInt()
+        val margins = card.layoutParams as LinearLayout.LayoutParams
+        if (margins.marginStart != side || margins.marginEnd != side || margins.topMargin != top || margins.bottomMargin != bottom) {
+            margins.marginStart = side
+            margins.marginEnd = side
+            margins.topMargin = top
+            margins.bottomMargin = bottom
+            card.layoutParams = margins
+        }
+        // Standalone rows already show the publisher; only grouped shortcuts use the bare label.
+        val sameNamedShortcut = grouped && (appIndex + 1 until actionsIndex).any {
+            val row = entries[it] as DrawerEntry.Shortcut
+            row.entry is ShortcutSearchEntry.AndroidShortcut &&
+                row.label.trim().equals(context.getString(R.string.feed_calendar_new_event), ignoreCase = true) &&
+                shortcutStillCurrent(row)
+        }
+        card.setSearchPresentation(grouped, sameNamedShortcut)
+    }
+
+    private fun observeSearchCalendarVisibility(card: FeedCalendarCard) {
+        card.doOnPreDraw {
+            if (searchCalendarCard !== card) return@doOnPreDraw
+            syncSearchCalendarVisibility()
+            if (!searchCalendarVisible && card.isAttachedToWindow) observeSearchCalendarVisibility(card)
+        }
+    }
+
+    private fun syncSearchCalendarVisibility() {
+        val card = searchCalendarCard ?: return
+        val visible = card.isAttachedToWindow && card.isShown && card.getGlobalVisibleRect(searchCalendarVisibleBounds)
+        if (searchCalendarVisible == visible) return
+        searchCalendarVisible = visible
+        card.refresh()
+    }
+
+    internal fun refreshSearchCalendar() {
+        searchCalendarCard?.refresh()
     }
 
     private fun syncMediaCard() {
@@ -2345,8 +2910,7 @@ class DrawerView @JvmOverloads constructor(
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (isOpen && oldh == 0 && !isWindowSearchOpen) {
-            translationY = h.toFloat()
-            animate().translationY(0f).start()
+            animateDrawer(opening = true, fromClosed = true)
         }
     }
 
@@ -2361,12 +2925,12 @@ class DrawerView @JvmOverloads constructor(
     }
 
     /**
-     * Closes the drawer on a fast downward drag from the top of the list. Uses wall
+     * Handles a fast downward drag from the top of the list or a page. Uses wall
      * time and raw distance instead of VelocityTracker: injected events (and some
      * RV-dispatched streams) carry identical event times, which makes tracker-based
      * velocities collapse to zero.
      */
-    private fun installDrawerFlingToClose(results: RecyclerView) {
+    private fun installDrawerPullDown(results: RecyclerView) {
         results.addOnItemTouchListener(object : RecyclerView.SimpleOnItemTouchListener() {
             private var startedAtTop = false
             private var downX = 0f
@@ -2385,13 +2949,22 @@ class DrawerView @JvmOverloads constructor(
                     MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> startedAtTop = false
                     MotionEvent.ACTION_UP -> {
                         // A swipe that scrolls back to the top is still a scroll.
-                        val dismiss = startedAtTop &&
+                        val pulled = startedAtTop &&
                             SystemClock.uptimeMillis() - downElapsedMs in 1..MAX_FLING_DURATION_MS &&
                             e.y - downY > minFlingDistancePx &&
                             (rv != pager || e.y - downY > abs(e.x - downX)) &&
                             !rv.canScrollVertically(-1)
                         startedAtTop = false
-                        if (dismiss) close()
+                        if (!pulled) return false
+                        if (isOpen && !isSearchOpen && searchField.length() == 0 && heldDrawerApp == null &&
+                            drawerPreferences.pullToSearch &&
+                            isPullToSearchAvailable(drawerPreferences.searchBarPlacement, searchPreferences.mode)
+                        ) {
+                            pendingFocus = null
+                            openPresentation(search = true, window = true, showKeyboard = true)
+                            return true
+                        }
+                        close()
                     }
                 }
                 // Observe without taking the scroll away from RecyclerView.
@@ -2403,9 +2976,32 @@ class DrawerView @JvmOverloads constructor(
     private fun updateGridCellHeight() {
         val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         val rows = gridConfiguration?.rows(landscape)
-        adapter.gridCellHeight = if (rows == null || adapter.singleColumn || list.height == 0) 0 else maxOf(
+        if (rows == null || adapter.singleColumn || list.height == 0) {
+            adapter.gridCellHeight = 0
+            return
+        }
+        var viewport = list.height - list.paddingTop - list.paddingBottom
+        var appRows = rows
+        if (!isWindowSearchOpen && renderedQuery.isNullOrBlank()) {
+            // Keep the catalogue pitch stable while scrolling dismisses the keyboard.
+            ViewCompat.getRootWindowInsets(this)?.let { insets ->
+                val ime = minOf(contentInsets.bottom, insets.getInsets(WindowInsetsCompat.Type.ime()).bottom)
+                val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+                viewport += (ime - bars.bottom).coerceAtLeast(0)
+                if (!isSearchOpen && layoutMode == DrawerLayoutMode.GRID && closeButton.parent === searchBar && rows > 1) {
+                    // Measure the scrolling pitch from the bar's center to the display edge, not the clipped viewport.
+                    viewport += header.height / 2 + (header.layoutParams as MarginLayoutParams).bottomMargin +
+                        minOf(contentInsets.bottom, bars.bottom)
+                }
+            }
+            if (isSearchOpen && suggestions.parent === searchExtrasHost) appRows = (rows - 1).coerceAtLeast(1)
+        }
+        adapter.gridCellHeight = maxOf(
             drawerGridAccessibleRowHeight(context, labelStyle, iconScale),
-            (list.height - list.paddingTop - list.paddingBottom).coerceAtLeast(1) / rows,
+            // Scroll search results rather than shrink icons to fit the keyboard viewport.
+            if (!isSearchOpen && renderedQuery.isNullOrBlank()) 0 else drawerGridMinimumRowHeight(context, labelStyle) +
+                ceil(resources.getDimension(R.dimen.app_icon_artwork_size) * (iconScale - 1f).coerceAtLeast(0f)).toInt(),
+            viewport.coerceAtLeast(1) / appRows,
         )
     }
 
@@ -2422,30 +3018,41 @@ class DrawerView @JvmOverloads constructor(
         panelTop = if (isWindowSearchOpen) (contentInsets.top + margin).coerceAtMost(height) else 0
         val availableHeight = if (isWindowSearchOpen) (height - panelTop - contentInsets.bottom - margin).coerceAtLeast(0) else height
         var contentHeight = if (isWindowSearchOpen) minOf((280 * density + 0.5f).toInt(), availableHeight) else height
-        val resultsWidth = (contentWidth - content.paddingLeft - content.paddingRight - list.paddingLeft - list.paddingRight).coerceAtLeast(0)
-        val automaticColumns = appGridColumnCount(resultsWidth, density)
+        val innerWidth = (contentWidth - content.paddingLeft - content.paddingRight).coerceAtLeast(0)
         val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        val columns = gridConfiguration?.columns(landscape) ?: drawerGridColumnCount(resultsWidth, context, labelStyle, iconScale)
+        val configuredColumns = gridConfiguration?.columns(landscape)
+        val gridInset = if (configuredColumns != null && !adapter.singleColumn && !isWindowSearchOpen &&
+            innerWidth - 2 * margin >= configuredColumns * ceil(64f * density).toInt()
+        ) margin else 0
+        if (list.paddingLeft != gridInset) list.setPadding(gridInset, list.paddingTop, gridInset, list.paddingBottom)
+        val resultsWidth = innerWidth - 2 * gridInset
+        val automaticColumns = appGridColumnCount(resultsWidth, density)
+        val columns = configuredColumns ?: drawerGridColumnCount(resultsWidth, context, labelStyle, iconScale)
         if (searchColumns != columns) {
             searchColumns = columns
             if (isOpen && isSearchOpen && searchPreferences.limitAppsToOneRow) {
                 post { if (isOpen && isSearchOpen) applyFilter(resetScroll = false) }
             }
         }
-        if (predictionColumns != automaticColumns) {
-            predictionColumns = automaticColumns
+        val suggestionColumns = if (suggestions.parent === searchExtrasHost) {
+            appGridColumnCount(resultsWidth, density, columns)
+        } else automaticColumns
+        if (predictionColumns != suggestionColumns) {
+            predictionColumns = suggestionColumns
             updatePredictions(predictionApps, force = true)
         }
         val gutter = fastScroller.layoutParams.width
-        // Keep the same grid and search header when the rail appears or disappears.
+        // A non-scrolling catalogue needs no rail; keep its column count when the rail appears.
         val gridColumns = if (adapter.singleColumn) 1 else columns
         val minimumGridWidth = if (adapter.singleColumn) 0 else gridColumns * drawerGridCellWidth(context, labelStyle, iconScale)
         val hadFastScrollGutter = hasFastScrollGutter
         hasFastScrollGutter = !isSearchOpen && layoutMode != DrawerLayoutMode.PAGED && searchField.text.isNullOrEmpty() &&
             resultsWidth - gutter >= (64 * density).toInt() &&
-            (gridColumns == 1 || if (gridConfiguration == null) drawerGridColumnCount(resultsWidth - gutter, context, labelStyle, iconScale) == gridColumns else (resultsWidth - gutter >= minimumGridWidth || resultsWidth < minimumGridWidth))
+            (gridColumns == 1 || if (configuredColumns == null) {
+                drawerGridColumnCount(resultsWidth - gutter, context, labelStyle, iconScale) == gridColumns
+            } else resultsWidth - gutter >= minimumGridWidth || resultsWidth < minimumGridWidth)
         if (hadFastScrollGutter != hasFastScrollGutter) post { syncFastScrollViewport() }
-        val endMargin = if (hasFastScrollGutter) gutter else 0
+        val endMargin = if (hasFastScrollGutter && fastScroller.isVisible) gutter else 0
         if ((gridScroller.layoutParams as MarginLayoutParams).marginEnd != endMargin) {
             gridScroller.updateLayoutParams<MarginLayoutParams> { marginEnd = endMargin }
         }
@@ -2460,6 +3067,8 @@ class DrawerView @JvmOverloads constructor(
         val compact = automaticColumns < MAX_APP_GRID_COLUMNS
         if (compact != compactHeader) {
             compactHeader = compact
+            positionCloseButton()
+            surfaceStyling.refresh()
             searchField.setHint(if (compact && !isSearchOpen) R.string.drawer_search_hint_compact else R.string.drawer_search_hint)
         }
         val preferredMargin = ((if (isWindowSearchOpen) 4 else if (compact) 8 else 16) * density + 0.5f).toInt()
@@ -2470,7 +3079,7 @@ class DrawerView @JvmOverloads constructor(
         }
         grid.spanCount = gridColumns
         pager.setGrid(columns, gridConfiguration?.rows(landscape))
-        updateHeader(contentHeight - content.paddingTop - content.paddingBottom, compact)
+        updateHeader(contentHeight - content.paddingTop - content.paddingBottom, compact, contentWidth - content.paddingLeft - content.paddingRight - 2 * sideMargin)
         if (isWindowSearchOpen && availableHeight > contentHeight) {
             contentHeight = maxOf(contentHeight, minimumSearchPanelHeight(content as LinearLayout, contentWidth, availableHeight))
         }
@@ -2503,8 +3112,9 @@ class DrawerView @JvmOverloads constructor(
     }
 
     private fun fitPredictions(content: View, width: Int, height: Int) {
-        if (predictionApps.isEmpty()) {
+        if (predictionApps.isEmpty() && shortcutChips.childCount == 0) {
             predictions.isVisible = false
+            predictionsDivider.isVisible = false
             return
         }
         val layout = content as LinearLayout
@@ -2512,7 +3122,7 @@ class DrawerView @JvmOverloads constructor(
         var requiredHeight = content.paddingTop + content.paddingBottom + (48 * density + 0.5f).toInt()
         for (index in 0 until layout.childCount) {
             val child = layout.getChildAt(index)
-            if (child === mediaHost || child === predictions || child === gridScroller.parent || child.visibility == GONE) continue
+            if (child === mediaHost || child === suggestions || child === gridScroller.parent || child.visibility == GONE) continue
             val params = child.layoutParams as MarginLayoutParams
             val childWidthSpec = getChildMeasureSpec(
                 MeasureSpec.makeMeasureSpec(availableWidth, MeasureSpec.EXACTLY),
@@ -2522,11 +3132,27 @@ class DrawerView @JvmOverloads constructor(
             child.measure(childWidthSpec, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
             requiredHeight += child.measuredHeight + params.topMargin + params.bottomMargin
         }
+        val pitch = if (!isSearchOpen && suggestions.parent === searchExtrasHost) adapter.gridCellHeight else 0
+        if (predictions.minimumHeight != pitch) predictions.minimumHeight = pitch
         predictions.measure(
             MeasureSpec.makeMeasureSpec(availableWidth, MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
         )
-        predictions.isVisible = requiredHeight + predictions.measuredHeight <= height
+        predictions.isVisible = predictionApps.isNotEmpty() && requiredHeight + predictions.measuredHeight <= height
+        if (predictions.isVisible) requiredHeight += predictions.measuredHeight
+        if (shortcutChips.childCount > 0) {
+            shortcutScroller.measure(
+                MeasureSpec.makeMeasureSpec(availableWidth, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
+            )
+            shortcutScroller.isVisible = requiredHeight + shortcutScroller.measuredHeight <= height
+            if (shortcutScroller.isVisible) requiredHeight += shortcutScroller.measuredHeight
+        }
+        val divider = predictionsDivider.layoutParams as MarginLayoutParams
+        val dividerHeight = divider.topMargin + divider.height + divider.bottomMargin
+        predictionsDivider.isVisible = suggestions.parent === searchExtrasHost &&
+            (predictions.isVisible || shortcutScroller.isVisible) &&
+            availableWidth >= divider.width && requiredHeight + dividerHeight <= height
     }
 
     private fun fitMediaCard(content: View, width: Int, height: Int) {
@@ -2559,7 +3185,7 @@ class DrawerView @JvmOverloads constructor(
         mediaHost.isVisible = requiredHeight <= height
     }
 
-    private fun updateHeader(availableHeight: Int, narrow: Boolean) {
+    private fun updateHeader(availableHeight: Int, narrow: Boolean, barWidth: Int) {
         val searchHeight = maxOf(searchBar.minimumHeight, searchField.lineHeight + 2 * searchVerticalPadding)
         val minResultHeight = (48 * density + 0.5f).toInt()
         val tabsHeight = if (tabsScroller.isVisible) {
@@ -2567,7 +3193,11 @@ class DrawerView @JvmOverloads constructor(
             (48 * density + 0.5f).toInt() + params.topMargin + params.bottomMargin +
                 if (tabsDivider.isVisible) (density + 0.5f).toInt() else 0
         } else 0
-        val oneRow = isWindowSearchOpen || availableHeight < closeButton.layoutParams.height + searchHeight + headerGap + minResultHeight + tabsHeight
+        val minimumBar = minResultHeight * (if (profileSwitch.isVisible) 2 else 1)
+        val fitsClose = !searchField.isVisible || barWidth - closeButton.layoutParams.width >= minimumBar
+        val oneRow = fitsClose && (isWindowSearchOpen || !narrow || !searchField.isVisible ||
+            (header.parent as ViewGroup).indexOfChild(header) > 0 ||
+            availableHeight < closeButton.layoutParams.height + searchHeight + headerGap + minResultHeight + tabsHeight)
         val orientation = if (oneRow) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
         if (header.orientation != orientation) {
             header.orientation = orientation
@@ -2579,20 +3209,31 @@ class DrawerView @JvmOverloads constructor(
                 weight = if (oneRow) 1f else 0f
             }
         }
-        val gap = if (oneRow) (availableHeight - searchHeight).coerceIn(0, headerGap) else headerGap
-        if ((header.layoutParams as MarginLayoutParams).bottomMargin != gap) {
-            header.updateLayoutParams<MarginLayoutParams> { bottomMargin = gap }
+        val preferredGap = if (!isSearchOpen && closeButton.parent === searchBar) 2 * headerGap else headerGap
+        val gap = if (oneRow) (availableHeight - searchHeight).coerceIn(0, preferredGap) else preferredGap
+        val topGap = if (closeButton.parent === searchBar) {
+            (availableHeight - searchHeight - gap - tabsHeight - 2 * minResultHeight)
+                .coerceIn(0, (14 * density + 0.5f).toInt())
+        } else 0
+        val margins = header.layoutParams as MarginLayoutParams
+        if (margins.topMargin != topGap || margins.bottomMargin != gap) {
+            header.updateLayoutParams<MarginLayoutParams> { topMargin = topGap; bottomMargin = gap }
         }
         // On the shortest IME viewport, cut padding before clipping the query.
         val padding = ((availableHeight - searchField.lineHeight) / 2).coerceIn(0, searchVerticalPadding)
         if (searchField.paddingTop != padding) {
             searchField.setPaddingRelative(searchField.paddingStart, padding, searchField.paddingEnd, padding)
         }
-        val showIcon = !(oneRow && narrow)
-        if (showIcon != showsSearchIcon) {
-            showsSearchIcon = showIcon
-            searchField.setCompoundDrawablesRelative(if (showIcon) searchIcon else null, null, null, null)
+        val width = barWidth - if (oneRow) closeButton.layoutParams.width else 0
+        val clear = clearSearchButton.layoutParams as MarginLayoutParams
+        val clearWidth = clear.width + clear.marginStart + clear.marginEnd
+        // Reuse window search's clear-then-close action before a work switch can squeeze the editor to zero.
+        val combine = width < minimumBar + clearWidth
+        if (combineSearchButtons != combine) {
+            combineSearchButtons = combine
+            updateSearchButtons()
         }
+        barExtras.fit(width - if (clearSearchButton.isVisible) clearWidth else 0, oneRow && narrow)
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {

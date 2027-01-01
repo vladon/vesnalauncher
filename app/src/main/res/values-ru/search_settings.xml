@@ -9,7 +9,12 @@
     <string name="search_settings_folders">Папки</string>
     <string name="search_settings_folders_detail">Искать папки в меню приложений.</string>
     <string name="search_settings_microresults">Микрорезультаты</string>
-    <string name="search_settings_microresults_detail">Показывать результаты арифметических вычислений на устройстве.</string>
+    <string name="search_settings_microresults_detail">Показывать вычисления, перевод единиц, веб-ссылки и ссылки для отслеживания UPS. Запрос обрабатывается на устройстве.</string>
+    <string name="search_microresults_examples">Примеры поиска</string>
+    <string name="search_microresults_help">Введите 12 + 4, 70F или 10 km to mi. Нажмите на ответ, чтобы скопировать значение без округления.\n\nВведите адрес сайта или трек-номер UPS, который начинается с 1Z. Весна откроет сайт только по нажатию на ссылку.</string>
+    <string name="search_track_ups">Отследить отправление на www.ups.com</string>
+    <string name="search_open_url">Открыть %1$s</string>
+    <string name="search_url_unavailable">Не удалось открыть ссылку. Проверьте, доступен ли браузер.</string>
     <string name="search_settings_shortcuts">Поиск ярлыков</string>
     <string name="search_settings_shortcuts_detail">Показывать доступные ярлыки приложений в результатах поиска.</string>
     <string name="search_shortcuts_unavailable">Ярлыки других приложений недоступны.</string>

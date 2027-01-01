@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,6 +33,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -47,6 +49,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -112,6 +115,21 @@ internal fun SearchSettingsScreen(onBack: () -> Unit, searchTarget: Int? = null)
     var limitApps by remember(preferences) { mutableStateOf(preferences.limitAppsToOneRow) }
     var folders by remember(preferences) { mutableStateOf(preferences.foldersEnabled) }
     var microresults by remember(preferences) { mutableStateOf(preferences.microresultsEnabled) }
+    var showExamples by rememberSaveable { mutableStateOf(false) }
+    if (showExamples) {
+        AlertDialog(
+            onDismissRequest = { showExamples = false },
+            title = { Text(stringResource(R.string.search_microresults_examples)) },
+            text = {
+                Text(stringResource(R.string.search_microresults_help), Modifier.verticalScroll(rememberScrollState()))
+            },
+            confirmButton = {
+                TextButton(onClick = { showExamples = false }, modifier = Modifier.vesnaFocusRing()) {
+                    Text(stringResource(android.R.string.ok))
+                }
+            },
+        )
+    }
     var shortcuts by remember(preferences) { mutableStateOf(preferences.shortcutsEnabled) }
     var privateKeyboard by remember(preferences) { mutableStateOf(preferences.privateKeyboard) }
     var externalActions by remember(drawerPreferences) { mutableStateOf(drawerPreferences.externalSearchActions) }
@@ -150,6 +168,7 @@ internal fun SearchSettingsScreen(onBack: () -> Unit, searchTarget: Int? = null)
         Scaffold(
             modifier = Modifier.fillMaxSize().safeDrawingPadding().imePadding(),
             containerColor = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onSurface,
             topBar = {
                 TopAppBar(
                     title = {
@@ -175,10 +194,31 @@ internal fun SearchSettingsScreen(onBack: () -> Unit, searchTarget: Int? = null)
             },
         ) { insets ->
             BoxWithConstraints(Modifier.fillMaxSize().padding(insets)) {
-                val previewHeight = minOf(340.dp, maxHeight * .45f)
+                val resultLineHeight = with(density) { MaterialTheme.typography.bodyLarge.lineHeight.toDp() }
+                val searchRowHeight = maxOf(48.dp, resultLineHeight + 16.dp)
+                val windowMargins = if (mode == LauncherSearchMode.WINDOW) 16.dp else 0.dp
+                val minimumContentHeight = searchRowHeight + resultLineHeight + windowMargins
+                val availablePreviewHeight = (maxHeight - 56.dp).coerceAtLeast(0.dp)
+                val preferredPreviewHeight = maxOf(maxHeight * .45f,
+                    minOf(minimumContentHeight + SearchPreviewCompactResultPadding * 2, availablePreviewHeight))
+                val minimumPreviewHeight = if (preferredPreviewHeight >= SearchPreviewWallpaperCaptionMinHeight) {
+                    minimumContentHeight + SearchPreviewWallpaperCaptionGap + SearchPreviewResultPadding * 2
+                } else {
+                    minimumContentHeight + SearchPreviewCompactResultPadding * 2
+                }
+                val previewHeight = minOf(340.dp, maxOf(preferredPreviewHeight,
+                    minOf(minimumPreviewHeight, availablePreviewHeight)))
                 Column(Modifier.widthIn(max = 560.dp).fillMaxSize().align(Alignment.TopCenter)) {
                     SearchSettingsPreview(mode = mode, modeLabel = stringResource(mode.label), limitApps = limitApps, folders = folders, microresults = microresults, shortcuts = shortcuts, privateKeyboard = privateKeyboard, externalActions = externalActions, hiddenApps = hiddenApps, height = previewHeight, wallpaperActive = wallpaperActive, modifier = Modifier.onGloballyPositioned { previewBounds = it.boundsInRoot() })
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
+                        if (!wallpaperActive && previewHeight < SearchPreviewWallpaperCaptionMinHeight) {
+                            Text(
+                                stringResource(R.string.folder_wallpaper_preview_unavailable),
+                                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
                         Text(
                             stringResource(R.string.settings_section_layout),
                             modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 28.dp, bottom = 4.dp).semantics { heading() },
@@ -199,7 +239,7 @@ internal fun SearchSettingsScreen(onBack: () -> Unit, searchTarget: Int? = null)
                             }
                         }
                         SearchSettingsTarget(searchTarget == R.string.search_settings_microresults, R.string.search_settings_microresults) {
-                            SearchToggle(R.string.search_settings_microresults, R.string.search_settings_microresults_detail, microresults) { value ->
+                            SearchToggle(R.string.search_settings_microresults, R.string.search_settings_microresults_detail, microresults, onInfo = { keyboard?.hide(); showExamples = true }) { value ->
                                 preferences.microresultsEnabled = value
                                 microresults = value
                             }
@@ -316,7 +356,7 @@ private fun SearchModeDropdown(title: String, mode: LauncherSearchMode, onChange
 private fun searchPreferenceStyle() = homePreferenceStyle().copy(fontFamily = FontFamily.Default, letterSpacing = 0.sp)
 
 @Composable
-private fun SearchToggle(@StringRes title: Int, @StringRes summary: Int, checked: Boolean, asSwitch: Boolean = false, onChange: (Boolean) -> Unit) {
+private fun SearchToggle(@StringRes title: Int, @StringRes summary: Int, checked: Boolean, asSwitch: Boolean = false, onInfo: (() -> Unit)? = null, onChange: (Boolean) -> Unit) {
     val label = stringResource(title)
     val detail = stringResource(summary)
     val rowModifier = if (asSwitch) {
@@ -325,18 +365,27 @@ private fun SearchToggle(@StringRes title: Int, @StringRes summary: Int, checked
         Modifier.vesnaFocusRing()
     }
     ListItem(
-        headlineContent = { Text(label, style = searchPreferenceStyle()) },
-        supportingContent = { Text(detail, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Default, lineHeight = 16.sp, letterSpacing = 0.sp)) },
+        headlineContent = { Text(label, modifier = Modifier.clearAndSetSemantics {}, style = searchPreferenceStyle()) },
+        supportingContent = { Text(detail, modifier = Modifier.clearAndSetSemantics {}, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Default, lineHeight = 16.sp, letterSpacing = 0.sp)) },
         trailingContent = {
             if (asSwitch) {
                 Switch(checked = checked, onCheckedChange = null, colors = SwitchDefaults.colors(checkedThumbColor = MaterialTheme.colorScheme.primaryContainer, checkedTrackColor = MaterialTheme.colorScheme.primary))
             } else {
-                Checkbox(checked = checked, onCheckedChange = null)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (onInfo != null) {
+                        IconButton(onClick = onInfo, modifier = Modifier.vesnaFocusRing()) {
+                            Icon(painterResource(R.drawable.ic_popup_info),
+                                contentDescription = stringResource(R.string.search_microresults_examples),
+                                tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                    Checkbox(checked = checked, onCheckedChange = null)
+                }
             }
         },
         modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp).then(rowModifier)
             .toggleable(value = checked, role = if (asSwitch) Role.Switch else Role.Checkbox, onValueChange = onChange)
-            .clearAndSetSemantics { contentDescription = "$label. $detail" },
+            .semantics { contentDescription = "$label. $detail" },
         colors = ListItemDefaults.colors(containerColor = if (asSwitch) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent),
     )
 }

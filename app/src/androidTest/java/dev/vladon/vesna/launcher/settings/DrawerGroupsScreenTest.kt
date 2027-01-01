@@ -4,25 +4,45 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.UiAutomation
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Color as AndroidColor
 import android.graphics.Rect
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.view.InputDevice
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.saveable.SaveableStateRegistry
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.graphics.ColorUtils
 import androidx.core.view.WindowCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -31,6 +51,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.vladon.vesna.launcher.R
+import dev.vladon.vesna.launcher.VesnaApplication
 import dev.vladon.vesna.launcher.apps.AppKey
 import dev.vladon.vesna.launcher.apps.LauncherApp
 import dev.vladon.vesna.launcher.data.DRAWER_APPS_TAB_ID
@@ -42,14 +63,17 @@ import dev.vladon.vesna.launcher.data.DrawerProfileAccess
 import dev.vladon.vesna.launcher.data.DrawerProfileLifecycle
 import dev.vladon.vesna.launcher.data.DrawerSmartCategory
 import dev.vladon.vesna.launcher.data.DrawerTab
+import dev.vladon.vesna.launcher.data.drawerProfileAccess
 import java.io.File
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.roundToInt
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -108,21 +132,35 @@ class DrawerGroupsScreenTest {
         directory.deleteRecursively()
     }
 
-    private fun launch(isolatePreferences: Boolean = true): ActivityScenario<SettingsActivity> =
+    private fun launch(
+        isolatePreferences: Boolean = true,
+        hasWorkProfile: Boolean = true,
+        rtl: Boolean = false,
+        fontScale: Float? = null,
+        dark: Boolean = false,
+        colors: ColorScheme? = null,
+        onConvertObserved: (() -> Unit)? = null,
+    ): ActivityScenario<SettingsActivity> =
         ActivityScenario.launch(SettingsActivity::class.java).also { scenario ->
             val baseline: Map<DrawerSmartCategory, Collection<AppKey>> = DrawerSmartCategory.entries.associateWith {
                 if (it == DrawerSmartCategory.GAMES) listOf(personal) else emptyList()
             }
             scenario.onActivity { activity ->
-                activity.setContent {
-                    CompositionLocalProvider(LocalContext provides if (isolatePreferences) isolated else context) {
-                        VesnaTheme(dark = false) {
+                val content = @Composable {
+                    val density = LocalDensity.current
+                    val direction = LocalLayoutDirection.current
+                    CompositionLocalProvider(
+                        LocalContext provides if (isolatePreferences) isolated else context,
+                        LocalLayoutDirection provides if (rtl) LayoutDirection.Rtl else direction,
+                        LocalDensity provides if (fontScale != null) Density(density.density, fontScale) else density,
+                    ) {
+                        VesnaTheme(dark = dark, colorScheme = colors) {
                             DrawerGroupsContent(
                                 store = store,
                                 profileSource = profileSource,
                                 apps = apps.value,
                                 availableSerials = if (profilesAvailable.value) setOf(10L, 11L) else setOf(10L),
-                                hasWorkProfile = true,
+                                hasWorkProfile = hasWorkProfile,
                                 personalSerial = personalSerial.value,
                                 profilesAvailable = profilesAvailable.value,
                                 discovered = if (catalogueReady.value) baseline else null,
@@ -130,17 +168,666 @@ class DrawerGroupsScreenTest {
                                 onRetryDiscovery = { metadataComplete.value = true },
                                 onBack = {},
                                 onConvert = { folder, title ->
+                                    onConvertObserved?.invoke()
                                     store.convertWithDiscovery(folder.id, DrawerGroupDiscovery(baseline, true, setOf(personal, work), setOf(10L, 11L)), title)
                                 },
                             )
                         }
                     }
                 }
+                activity.setContent(content = content)
             }
             assertTrue("Drawer groups screen did not become ready", until {
                 findDescription(context.getString(R.string.drawer_groups_add_tab)) != null
             })
         }
+
+    @Test
+    fun drawerEditorActionsRespectContrastOnDefaultAndCustomSurfaces() {
+        val white = android.graphics.Color.WHITE
+        val black = android.graphics.Color.BLACK
+        val cases = listOf(
+            false to SurfaceStyle(),
+            true to SurfaceStyle(),
+            false to SurfaceStyle(surface = white, accent = 0xFFD64526.toInt(), minimumTextContrast = 70),
+            true to SurfaceStyle(surface = black, accent = 0xFFD64526.toInt(), minimumTextContrast = 70),
+            false to SurfaceStyle(surface = 0xFFF2EEE5.toInt(), text = 0xFF42220A.toInt(),
+                accent = 0xFFAA5511.toInt(), minimumTextContrast = 60, minimumAccentContrast = 50),
+            true to SurfaceStyle(surface = 0xFF777777.toInt(), accent = 0xFF3377AA.toInt(),
+                minimumTextContrast = 70),
+        )
+        for ((dark, style) in cases) {
+            val scheme = settingsBaseColors(dark, LauncherPalette.VESNA).withSettingsStyle(style)
+            val groups = drawerGroupColors(scheme, style)
+            val dialog = drawerGroupDialogColors(scheme, groups, style)
+            val background = dialog.surface.toArgb()
+            val action = dialog.primary.toArgb()
+            val ratio = ColorUtils.calculateContrast(action, background)
+            val best = maxOf(ColorUtils.calculateContrast(black, background), ColorUtils.calculateContrast(white, background))
+            val target = style.minimumTextContrast.coerceIn(MIN_STYLE_TEXT_CONTRAST, MAX_STYLE_TEXT_CONTRAST) / 10.0
+            assertEquals(groups.page, dialog.surface)
+            assertEquals(dialog.primary, dialog.secondary)
+            if (best >= target) {
+                assertTrue("Action contrast $ratio < $target on %08X".format(background), ratio >= target)
+            } else {
+                assertEquals("Impossible target must use the best available contrast", best, ratio, 0.001)
+            }
+            val filledInk = ColorUtils.calculateContrast(dialog.onPrimary.toArgb(), action)
+            val filledBest = maxOf(ColorUtils.calculateContrast(black, action), ColorUtils.calculateContrast(white, action))
+            if (filledBest >= target) assertTrue(filledInk >= target)
+            else assertEquals(filledBest, filledInk, 0.001)
+        }
+
+        for (dark in listOf(false, true)) {
+            val style = SurfaceStyle()
+            val scheme = settingsBaseColors(dark, LauncherPalette.VESNA)
+            val groups = drawerGroupColors(scheme, style)
+            val action = drawerGroupDialogColors(scheme, groups, style).primary.toArgb()
+            assertNotEquals("Default red should not collapse to black", black, action)
+            assertNotEquals("Default red should not collapse to white", white, action)
+            assertTrue(android.graphics.Color.red(action) > android.graphics.Color.green(action))
+            assertTrue(android.graphics.Color.red(action) > android.graphics.Color.blue(action))
+        }
+
+        val alreadyReadable = SurfaceStyle(surface = white, accent = 0xFF8C1B00.toInt())
+        val scheme = settingsBaseColors(false, LauncherPalette.VESNA).withSettingsStyle(alreadyReadable)
+        val groups = drawerGroupColors(scheme, alreadyReadable)
+        assertTrue(ColorUtils.calculateContrast(groups.accent.toArgb(), groups.page.toArgb()) >= 4.5)
+        assertEquals(groups.accent, drawerGroupDialogColors(scheme, groups, alreadyReadable).primary)
+    }
+
+    @Test
+    fun groupMenuUsesVisibleThemeRolesAndDisabledState() {
+        data class Case(
+            val dark: Boolean,
+            val style: SurfaceStyle,
+            val rtl: Boolean = false,
+            val contrastLimit: Boolean = false,
+            val palette: LauncherPalette = LauncherPalette.VESNA,
+            val expectedFill: Int? = null,
+            val expectedInk: Int? = null,
+        )
+        val cases = listOf(
+            Case(false, SurfaceStyle(), expectedFill = 0xFFEDEFE4.toInt(), expectedInk = 0xFF1A1D16.toInt()),
+            Case(true, SurfaceStyle(), expectedFill = 0xFF1E211A.toInt(), expectedInk = 0xFFE2E3D9.toInt()),
+            Case(false, SurfaceStyle(minimumTextContrast = 70), expectedFill = 0xFFEDEFE4.toInt(), expectedInk = 0xFF1A1D16.toInt()),
+            Case(false, SurfaceStyle(), palette = LauncherPalette.OCEAN),
+            Case(true, SurfaceStyle(), palette = LauncherPalette.OCEAN),
+            Case(false, SurfaceStyle(), palette = LauncherPalette.CUSTOM),
+            Case(false, SurfaceStyle(text = 0xFF3B125C.toInt())),
+            Case(false, SurfaceStyle(accent = 0xFF8A4422.toInt())),
+            Case(false, SurfaceStyle(
+                surface = 0xFFF6E9D5.toInt(), text = 0xFF4A2410.toInt(),
+                accent = 0xFF9E4B20.toInt(), minimumTextContrast = 60,
+            )),
+            Case(true, SurfaceStyle(
+                surface = 0xFF132821.toInt(), text = 0xFFCEF4D5.toInt(),
+                accent = 0xFF53B68B.toInt(), minimumTextContrast = 60,
+            ), rtl = true),
+            Case(false, SurfaceStyle(
+                surface = 0xFF777777.toInt(), text = AndroidColor.BLACK,
+                accent = AndroidColor.BLACK, minimumTextContrast = 70,
+            ), contrastLimit = true),
+        )
+        store.update { groups ->
+            groups.copy(folders = groups.folders.map {
+                if (it.smartCategory == DrawerSmartCategory.GAMES) it.copy(enabled = true) else it
+            })
+        }
+        val prefs = SurfaceStylePreferences(isolated)
+        val edit = context.getString(R.string.drawer_groups_edit)
+        val convert = context.getString(R.string.drawer_groups_convert)
+        val games = context.getString(R.string.drawer_group_games)
+
+        fun distance(first: Int, second: Int) = maxOf(
+            kotlin.math.abs(AndroidColor.red(first) - AndroidColor.red(second)),
+            kotlin.math.abs(AndroidColor.green(first) - AndroidColor.green(second)),
+            kotlin.math.abs(AndroidColor.blue(first) - AndroidColor.blue(second)),
+        )
+
+        for (case in cases) {
+            val style = case.style
+            AppearancePreferences(isolated).palette = case.palette
+            prefs.set(StyleSurface.SETTINGS, StyleColorRole.SURFACE, style.surface)
+            prefs.set(StyleSurface.SETTINGS, StyleColorRole.TEXT, style.text)
+            prefs.set(StyleSurface.SETTINGS, StyleColorRole.ACCENT, style.accent)
+            prefs.setMinimumTextContrast(StyleSurface.SETTINGS, style.minimumTextContrast)
+            prefs.setMinimumTextToneDifference(StyleSurface.SETTINGS, style.minimumTextToneDifference)
+            prefs.setMinimumAccentContrast(StyleSurface.SETTINGS, style.minimumAccentContrast)
+            val resolved = if (case.palette == LauncherPalette.CUSTOM) {
+                resolvePalette(case.palette, 0xFF43608A.toInt(), wallpaperSeed = null, system = null)
+            } else null
+            val scheme = settingsBaseColors(case.dark, case.palette, resolved).withSettingsStyle(style)
+            val fill = case.expectedFill ?: scheme.surfaceContainer.toArgb()
+            val ink = case.expectedInk ?: scheme.onSurface.toArgb()
+            if (case.contrastLimit) assertEquals(scheme.surface, scheme.surfaceContainer)
+            val best = maxOf(
+                ColorUtils.calculateContrast(AndroidColor.BLACK, fill),
+                ColorUtils.calculateContrast(AndroidColor.WHITE, fill),
+            )
+            val target = minOf(style.minimumTextContrast / 10.0, best)
+            assertTrue("Theme ink does not reach the achievable contrast for $case",
+                ColorUtils.calculateContrast(ink, fill) >= target - 0.02)
+            val disabledInk = ColorUtils.compositeColors(
+                ColorUtils.setAlphaComponent(ink, (255 * 0.38f).roundToInt()), fill,
+            )
+            catalogueReady.value = false
+            launch(rtl = case.rtl, fontScale = 1.4f, dark = case.dark, colors = scheme).use { scenario ->
+                openOptions(games)
+                assertTrue("Convert must initially be disabled for $case", until {
+                    menuAction(convert)?.isEnabled == false
+                })
+                val disabled = requireNotNull(menuAction(convert))
+                assertFalse(disabled.isEnabled)
+                val before = store.state.value
+                assertFalse(disabled.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                assertEquals(before, store.state.value)
+
+                fun rendered(label: String, expected: Int, minimumContrast: Double): Boolean {
+                    val text = findText(label) ?: return false
+                    val row = menuAction(edit)?.takeIf { it.isEnabled } ?: return false
+                    val textBounds = Rect().also(text::getBoundsInScreen)
+                    val rowBounds = Rect().also(row::getBoundsInScreen)
+                    val image = automation.takeScreenshot() ?: return false
+                    return try {
+                        val x = rowBounds.right - (8 * context.resources.displayMetrics.density).roundToInt()
+                        val y = rowBounds.centerY()
+                        if (x !in 0 until image.width || y !in 0 until image.height) return false
+                        val background = image.getPixel(x, y)
+                        if (distance(background, fill) > 2) return false
+                        var nearest = background
+                        var nearestDistance = Int.MAX_VALUE
+                        for (py in textBounds.top.coerceAtLeast(0) until textBounds.bottom.coerceAtMost(image.height)) {
+                            for (px in textBounds.left.coerceAtLeast(0) until textBounds.right.coerceAtMost(image.width)) {
+                                val pixel = image.getPixel(px, py)
+                                val difference = distance(pixel, expected)
+                                if (difference < nearestDistance) {
+                                    nearestDistance = difference
+                                    nearest = pixel
+                                }
+                            }
+                        }
+                        nearestDistance <= 12 && ColorUtils.calculateContrast(nearest, background) >= minimumContrast
+                    } finally {
+                        image.recycle()
+                    }
+                }
+
+                assertTrue("Enabled text or menu surface did not render for $case", until {
+                    rendered(edit, ink, 4.5)
+                })
+                assertTrue("Disabled text did not render in the Material state for $case", until {
+                    rendered(convert, disabledInk, 1.2)
+                })
+                scenario.onActivity { catalogueReady.value = true }
+                assertTrue("Convert did not become enabled for $case", until {
+                    menuAction(convert)?.let { action ->
+                        action.isEnabled && action.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }
+                    } == true
+                })
+                assertTrue("Enabled Convert did not use the theme ink for $case", until {
+                    rendered(convert, ink, 4.5)
+                })
+            }
+        }
+    }
+
+    @Test
+    fun groupMenuAccessibilityConvertsOnlyAfterDiscoveryArrivesWhileOpen() {
+        checkGroupMenuConversion(touch = false)
+    }
+
+    @Test
+    fun groupMenuTouchConvertsOnlyAfterDiscoveryArrivesWhileOpen() {
+        checkGroupMenuConversion(touch = true)
+    }
+
+    private fun checkGroupMenuConversion(touch: Boolean) {
+        val style = SurfaceStyle(
+            surface = 0xFFF6E9D5.toInt(), text = 0xFF4A2410.toInt(),
+            accent = 0xFF9E4B20.toInt(), minimumTextContrast = 60,
+        )
+        AppearancePreferences(isolated).palette = LauncherPalette.VESNA
+        val preferences = SurfaceStylePreferences(isolated)
+        preferences.set(StyleSurface.SETTINGS, StyleColorRole.SURFACE, style.surface)
+        preferences.set(StyleSurface.SETTINGS, StyleColorRole.TEXT, style.text)
+        preferences.set(StyleSurface.SETTINGS, StyleColorRole.ACCENT, style.accent)
+        preferences.setMinimumTextContrast(StyleSurface.SETTINGS, style.minimumTextContrast)
+        store.update { groups ->
+            groups.copy(folders = groups.folders.map {
+                if (it.smartCategory == DrawerSmartCategory.GAMES) it.copy(enabled = true) else it
+            })
+        }
+        catalogueReady.value = false
+        val conversionCalls = AtomicInteger()
+        val games = context.getString(R.string.drawer_group_games)
+        val convert = context.getString(R.string.drawer_groups_convert)
+        val scheme = settingsBaseColors(false, LauncherPalette.VESNA).withSettingsStyle(style)
+        launch(fontScale = 1.4f, colors = scheme,
+            onConvertObserved = { conversionCalls.incrementAndGet() }).use { scenario ->
+            openOptions(games)
+            assertTrue("Convert must initially be disabled", until { menuAction(convert)?.isEnabled == false })
+            val disabled = requireNotNull(menuAction(convert))
+            assertFalse(disabled.isEnabled)
+            val initial = requireNotNull(findText(convert))
+            val bounds = Rect().also(initial::getBoundsInScreen)
+            val windowId = initial.windowId
+            val popup = requireNotNull(automation.windows.firstOrNull { it.id == windowId && it.isActive })
+            val popupBounds = Rect().also(popup::getBoundsInScreen)
+            assertEquals(context.packageName, popup.root?.packageName?.toString())
+            assertTrue(!bounds.isEmpty && popupBounds.contains(bounds))
+            val before = store.state.value
+            assertFalse(disabled.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            if (touch) assertEquals(true to true, injectTap(bounds))
+            automation.waitForIdle(100, 2_000)
+            assertEquals(0, conversionCalls.get())
+            assertEquals(before, store.state.value)
+
+            scenario.onActivity { catalogueReady.value = true }
+            assertTrue("Convert did not become accessible", until {
+                menuAction(convert)?.let { action ->
+                    action.isEnabled && action.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }
+                } == true
+            })
+            val action = requireNotNull(menuAction(convert))
+            assertEquals("The same menu must remain open", windowId, action.windowId)
+            assertTrue(action.isEnabled && action.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK })
+            if (touch) {
+                val label = requireNotNull(findText(convert))
+                assertEquals(windowId, label.windowId)
+                val enabledBounds = Rect().also(label::getBoundsInScreen)
+                assertTrue(!enabledBounds.isEmpty && popupBounds.contains(enabledBounds))
+                assertEquals(true to true, injectTap(enabledBounds))
+            } else {
+                assertTrue(action.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            }
+            assertTrue("Action did not convert the isolated folder after discovery", until {
+                store.state.value.let { groups ->
+                    groups.tabs.any { it.id == DrawerSmartCategory.GAMES.folderId } &&
+                        groups.folders.none { it.id == DrawerSmartCategory.GAMES.folderId }
+                }
+            })
+            assertEquals(1, conversionCalls.get())
+        }
+    }
+
+    @Test
+    fun builtInAppsMenuEditsNameAndColorWithoutCreatingATab() {
+        val appsTitle = context.getString(R.string.drawer_tab_apps)
+        val edit = context.getString(R.string.drawer_groups_edit)
+        val hide = context.getString(R.string.settings_hide_drawer_apps)
+        val automatic = context.getString(R.string.drawer_color_automatic)
+        val red = context.getString(R.string.settings_style_color_value, "#D32F2F")
+        fun chooseRed() {
+            tapDescription(context.getString(R.string.settings_style_color_picker))
+            assertTrue(until { pickerRoot() != null })
+            assertTrue(until {
+                val switch = pickerRoot()?.findVisible { it.isCheckable && it.contentDescription?.toString() == automatic }
+                    ?: return@until false
+                if (switch.isChecked) switch.performAction(AccessibilityNodeInfo.ACTION_CLICK) else true
+            })
+            assertTrue(until { pickerRoot()?.findVisible { it.isCheckable && it.contentDescription?.toString() == automatic }?.isChecked == false })
+            assertTrue(until {
+                pickerRoot()?.findVisible { it.isClickable && it.contentDescription?.toString() == red }
+                    ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+            })
+            assertTrue(until { pickerRoot()?.findVisible { it.contentDescription?.toString() == red }?.isChecked == true })
+            val save = context.getString(R.string.rename_save)
+            assertTrue(until {
+                pickerRoot()?.findVisible { it.isClickable && it.contentDescription?.toString() == save }
+                    ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+            })
+            assertTrue(until { findDescription(context.getString(R.string.settings_style_color_picker))?.isClickable == true })
+        }
+        fun editApps(title: String) {
+            openOptions(title)
+            tapText(edit)
+        }
+        launch(hasWorkProfile = false, rtl = true, fontScale = 1.4f).use {
+            openOptions(appsTitle)
+            assertTrue(findText(edit) != null)
+            assertTrue(findText(hide) != null)
+            assertTrue(findText(context.getString(R.string.drawer_groups_move_up)) == null)
+            assertTrue(findText(context.getString(R.string.drawer_groups_move_down)) == null)
+            assertTrue(findText(context.getString(R.string.drawer_groups_delete)) == null)
+            assertGroupMenuGeometry(listOf(edit, hide), LayoutDirection.Rtl)
+            tapText(edit)
+            assertTrue(findText(context.getString(R.string.drawer_groups_keep_main)) == null)
+            assertTrue(until { find { it.isEditable }?.text?.toString() == appsTitle })
+            tapText(context.getString(R.string.drawer_groups_ok))
+            awaitGroupsList()
+            assertEquals(null, store.state.value.appsTabTitle)
+            assertEquals(null, store.state.value.appsTabColor)
+
+            editApps(appsTitle)
+            enterTitle("Discarded")
+            chooseRed()
+            tapText(context.getString(R.string.drawer_groups_cancel))
+            awaitGroupsList()
+            assertEquals(null, store.state.value.appsTabTitle)
+            assertEquals(null, store.state.value.appsTabColor)
+
+            editApps(appsTitle)
+            enterTitle("Personal apps")
+            chooseRed()
+            tapText(context.getString(R.string.drawer_groups_ok))
+            assertTrue(until {
+                store.state.value.let { it.appsTabTitle == "Personal apps" && it.appsTabColor == 0xFFD32F2F.toInt() }
+            })
+            val copy = File(directory, "apps-tab-reopened.json")
+            File(directory, "groups.json").copyTo(copy)
+            val reopened = DrawerGroupsStore(copy).state.value
+            assertEquals("Personal apps", reopened.appsTabTitle)
+            assertEquals(0xFFD32F2F.toInt(), reopened.appsTabColor)
+            assertTrue(store.state.value.tabs.isEmpty())
+            assertEquals(listOf(DRAWER_APPS_TAB_ID, DRAWER_WORK_TAB_ID), store.state.value.orderedTabIds)
+
+            editApps("Personal apps")
+            enterTitle("")
+            tapText(context.getString(R.string.drawer_groups_ok))
+            assertTrue(until { store.state.value.appsTabTitle == "" && store.state.value.appsTabColor == 0xFFD32F2F.toInt() })
+            val unnamed = context.getString(R.string.drawer_tab_unnamed)
+            assertTrue(reveal(true) { findDescription(context.getString(R.string.drawer_groups_options, unnamed)) } != null)
+            editApps(unnamed)
+            tapText(context.getString(R.string.drawer_groups_ok))
+            assertTrue(until { store.state.value.appsTabTitle == "" && store.state.value.appsTabColor == 0xFFD32F2F.toInt() })
+            editApps(unnamed)
+            enterTitle(appsTitle)
+            tapText(context.getString(R.string.drawer_groups_ok))
+            assertTrue(until { store.state.value.appsTabTitle == appsTitle })
+            editApps(appsTitle)
+            enterTitle("From editor")
+            tapText(hide)
+            assertTrue(until { findDescription(context.getString(R.string.drawer_groups_back_list)) != null })
+            assertTrue(until { store.state.value.appsTabTitle == "From editor" && store.state.value.appsTabColor == 0xFFD32F2F.toInt() })
+            assertTrue("Keyboard remained visible after opening the app selector", until {
+                if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
+                automation.windows.none {
+                    it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD && it.root?.isVisibleToUser == true
+                }
+            })
+            back()
+            awaitGroupsList()
+            assertTrue(reveal(true) { findDescription(context.getString(R.string.drawer_groups_options, "From editor")) } != null)
+        }
+    }
+
+    private fun appsEditorButton(label: String): AccessibilityNodeInfo? =
+        generateSequence(findText(label.uppercase(context.resources.configuration.locales[0]))) { it.parent }
+            .firstOrNull { it.isEnabled && it.isClickable }
+
+    private fun checkAppsEditorAtNormalWidth() {
+        val metrics = context.resources.displayMetrics
+        val appsTitle = context.getString(R.string.drawer_tab_apps)
+        val edit = context.getString(R.string.drawer_groups_edit)
+        val hide = context.getString(R.string.settings_hide_drawer_apps)
+        val cancel = context.getString(R.string.drawer_groups_cancel)
+        val ok = context.getString(R.string.drawer_groups_ok)
+        val expectedTouch = (48f * metrics.density).roundToInt()
+        for (rtl in listOf(false, true)) {
+            launch(hasWorkProfile = false, rtl = rtl, fontScale = 1f).use {
+                openOptions(appsTitle)
+                tapText(edit)
+                val picker = requireNotNull(reveal(true) {
+                    findDescription(context.getString(R.string.settings_style_color_picker))
+                })
+                val pickerBounds = Rect().also(picker::getBoundsInScreen)
+                assertTrue("Color picker width: $pickerBounds", kotlin.math.abs(pickerBounds.width() - expectedTouch) <= 2)
+                assertTrue("Color picker height: $pickerBounds", kotlin.math.abs(pickerBounds.height() - expectedTouch) <= 2)
+                for (label in listOf(hide, cancel, ok)) {
+                    val button = reveal(true) {
+                        appsEditorButton(label)?.takeIf { node ->
+                            val bounds = Rect().also(node::getBoundsInScreen)
+                            bounds.width() >= expectedTouch - 1 && bounds.height() >= expectedTouch - 1 &&
+                                bounds.left >= 0 && bounds.top >= 0 &&
+                                bounds.right <= metrics.widthPixels && bounds.bottom <= metrics.heightPixels
+                        }
+                    }
+                    assertTrue("Editor action $label has insufficient touch area or is outside the screen (rtl=$rtl)", button != null)
+                }
+                val heading = requireNotNull(reveal(false) { findText(edit) })
+                val hideLabel = requireNotNull(reveal(true) { findText(hide.uppercase(context.resources.configuration.locales[0])) })
+                val hideBounds = Rect().also(hideLabel::getBoundsInScreen)
+                val headingBounds = Rect().also(heading::getBoundsInScreen)
+                val startDifference = if (rtl) hideBounds.right - headingBounds.right else hideBounds.left - headingBounds.left
+                assertTrue("Hide and heading start edges differ by $startDifference pixels (rtl=$rtl)",
+                    kotlin.math.abs(startDifference) <= (2 * metrics.density).toInt() + 1)
+                val field = requireNotNull(reveal(true) { find { it.isEditable } })
+                val fieldBounds = Rect().also(field::getBoundsInScreen)
+                val buttonBounds = Rect().also(requireNotNull(reveal(true) { appsEditorButton(hide) })::getBoundsInScreen)
+                val gap = (buttonBounds.top - fieldBounds.bottom) / metrics.density
+                assertTrue("Title field to Hide gap is $gap dp (rtl=$rtl)", gap in 22f..28f)
+                tapText(cancel)
+                awaitGroupsList()
+            }
+        }
+    }
+
+    private fun checkAppsEditorActionsAtNarrowWidth() {
+        val metrics = context.resources.displayMetrics
+        val hide = context.getString(R.string.settings_hide_drawer_apps)
+        val cancel = context.getString(R.string.drawer_groups_cancel)
+        val ok = context.getString(R.string.drawer_groups_ok)
+        val locale = context.resources.configuration.locales[0]
+        val fixture = "Drawer editor action fixture"
+        val minimum = (48f * metrics.density).roundToInt() - 1
+        for (direction in listOf(LayoutDirection.Ltr, LayoutDirection.Rtl)) {
+            var baselineHeight = 0f
+            for (fontScale in listOf(1f, 1.6f)) {
+                val action = AtomicReference<String?>(null)
+                ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+                    scenario.onActivity { activity ->
+                        activity.setContent {
+                            val physicalDensity = LocalDensity.current.density
+                            Dialog(onDismissRequest = {}, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+                                CompositionLocalProvider(
+                                    LocalDensity provides Density(physicalDensity, fontScale),
+                                    LocalLayoutDirection provides direction,
+                                ) {
+                                    VesnaTheme(dark = false) {
+                                        Surface(Modifier.width(240.dp).semantics { contentDescription = fixture }) {
+                                            Column(Modifier.fillMaxWidth().padding(horizontal = 48.dp)) {
+                                                DrawerGroupEditorActions(
+                                                    creating = false, editingApps = true, enabled = true, canSave = true,
+                                                    onSelectApps = { action.set("hide") },
+                                                    onCancel = { action.set("cancel") },
+                                                    onSave = { action.set("ok") },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    assertTrue("Fixture did not appear (direction=$direction, scale=$fontScale)", until { findDescription(fixture) != null })
+                    val fixtureNode = requireNotNull(findDescription(fixture))
+                    val fixtureBounds = Rect().also(fixtureNode::getBoundsInScreen)
+                    val expectedWidth = (240f * metrics.density).roundToInt()
+                    assertTrue("Fixture width (direction=$direction, scale=$fontScale, bounds=$fixtureBounds)",
+                        kotlin.math.abs(fixtureBounds.width() - expectedWidth) <= 2)
+                    for ((label, expected) in listOf(hide to "hide", cancel to "cancel", ok to "ok")) {
+                        requireNotNull(reveal(true) { appsEditorButton(label) }) {
+                            "Missing action (direction=$direction, scale=$fontScale, label=$label)"
+                        }
+                        var button: AccessibilityNodeInfo? = null
+                        var candidateId: Int? = null
+                        var windowId: Int? = null
+                        var bounds: Rect? = null
+                        var windowBounds: Rect? = null
+                        val valid = until {
+                            val candidate = appsEditorButton(label) ?: return@until false
+                            candidateId = candidate.windowId
+                            bounds = Rect().also(candidate::getBoundsInScreen)
+                            val window = automation.windows.firstOrNull {
+                                it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.id == candidate.windowId
+                            }
+                            windowId = window?.id
+                            windowBounds = window?.let { Rect().also(it::getBoundsInScreen) }
+                            val candidateBounds = requireNotNull(bounds)
+                            val containingWindow = windowBounds?.contains(candidateBounds) == true
+                            if (!containingWindow) {
+                                if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
+                                else automation.serviceInfo = automation.serviceInfo
+                            }
+                            if (candidate.isEnabled && candidate.isClickable && candidate.isVisibleToUser &&
+                                candidate.windowId == fixtureNode.windowId &&
+                                candidateBounds.width() >= minimum && candidateBounds.height() >= minimum &&
+                                candidateBounds.left >= 0 && candidateBounds.top >= 0 &&
+                                candidateBounds.right <= metrics.widthPixels && candidateBounds.bottom <= metrics.heightPixels &&
+                                containingWindow) {
+                                button = candidate
+                                true
+                            } else false
+                        }
+                        val details = "direction=$direction, scale=$fontScale, label=$label, fixtureWindow=${fixtureNode.windowId}, candidateWindow=$candidateId, windowId=$windowId, bounds=$bounds, window=$windowBounds"
+                        assertTrue("Invalid action bounds: $details", valid)
+                        action.set(null)
+                        assertTrue("Action click failed: $details", requireNotNull(button).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                        assertTrue("Action callback failed: $details", until { action.get() == expected })
+                    }
+                    val hideLabel = requireNotNull(reveal(true) { findText(hide.uppercase(locale)) })
+                    val hideBounds = Rect().also(hideLabel::getBoundsInScreen)
+                    val height = hideBounds.height() / metrics.density
+                    if (fontScale == 1f) baselineHeight = height
+                    else assertTrue("Hide label did not scale (direction=$direction, scale=$fontScale, bounds=$hideBounds, baseline=$baselineHeight dp)",
+                        height > 1.25f * baselineHeight)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun appsEditorActionsMirrorAndRemainAccessibleInNarrowContentFixture() {
+        checkAppsEditorAtNormalWidth()
+        checkAppsEditorActionsAtNarrowWidth()
+    }
+
+    @Test
+    fun builtInAppsHiddenSelectorKeepsOtherProfilesAndShowsPreviouslyHiddenApps() {
+        val unavailable = AppKey("missing.profile", "Main", 12)
+        val anotherUnavailable = AppKey("another.profile", "Main", 13)
+        val shortcut = personal.copy(shortcutId = "action")
+        val preferences = DrawerPreferences(isolated)
+        preferences.hiddenApps = setOf(work, unavailable)
+        apps.value = listOf(
+            LauncherApp(personal, "Personal entry"),
+            LauncherApp(work, "Work entry"),
+            LauncherApp(unavailable, "Unavailable entry"),
+            LauncherApp(shortcut, "Shortcut entry"),
+        )
+        catalogueReady.value = false
+        val tab = DrawerTab(title = "Custom", apps = listOf(personal, work))
+        store.addTab(tab)
+        fun row(label: String): AccessibilityNodeInfo? =
+            generateSequence(findText(label)) { it.parent }.firstOrNull { it.isClickable && it.isCheckable }
+        launch().use { scenario ->
+            openOptions(context.getString(R.string.drawer_tab_apps))
+            assertTrue(findText(context.getString(R.string.drawer_groups_edit)) != null)
+            assertTrue(findText(context.getString(R.string.settings_hide_drawer_apps)) != null)
+            assertTrue(findText(context.getString(R.string.drawer_groups_move_down)) != null)
+            assertTrue(findText(context.getString(R.string.drawer_groups_delete)) == null)
+            tapText(context.getString(R.string.drawer_groups_move_down))
+            assertTrue(until { store.state.value.orderedTabIds == listOf(DRAWER_WORK_TAB_ID, DRAWER_APPS_TAB_ID, tab.id) })
+            tapDescription(context.getString(R.string.drawer_groups_options, context.getString(R.string.drawer_tab_work)))
+            assertTrue(until { findText(context.getString(R.string.drawer_groups_move_down)) != null })
+            assertTrue(findText(context.getString(R.string.drawer_groups_edit)) == null)
+            assertTrue(findText(context.getString(R.string.settings_hide_drawer_apps)) == null)
+            back()
+            openOptions(context.getString(R.string.drawer_tab_apps))
+            tapText(context.getString(R.string.settings_hide_drawer_apps))
+            assertTrue(until { findDescription(context.getString(R.string.drawer_groups_back_list)) != null })
+            assertTrue(until { row("Personal entry")?.isChecked == false && row("Work entry")?.isChecked == true })
+            assertTrue(findText("Unavailable entry") == null)
+            assertTrue(findText("Shortcut entry") == null)
+            val bounds = Rect().also(requireNotNull(row("Personal entry"))::getBoundsInScreen)
+            val minimum = (48 * context.resources.displayMetrics.density).toInt() - 1
+            assertTrue(bounds.width() >= minimum && bounds.height() >= minimum)
+            tapText("Personal entry")
+            assertTrue(until { preferences.hiddenApps == setOf(personal, work, unavailable) })
+            tapText("Work entry")
+            assertTrue(until { preferences.hiddenApps == setOf(personal, unavailable) })
+            assertEquals(listOf(personal, work), store.state.value.tabs.single { it.id == tab.id }.apps)
+            preferences.hiddenApps = setOf(personal, unavailable, anotherUnavailable)
+            tapText("Personal entry")
+            assertTrue(until { preferences.hiddenApps == setOf(unavailable, anotherUnavailable) })
+            scenario.onActivity {
+                profilesAvailable.value = false
+                preferences.hiddenApps = preferences.hiddenApps + work
+            }
+            assertTrue(until { findText("Work entry") == null })
+            tapText("Personal entry")
+            assertTrue(until { preferences.hiddenApps == setOf(personal, work, unavailable, anotherUnavailable) })
+            scenario.onActivity { profilesAvailable.value = true }
+            assertTrue(until { row("Work entry")?.isChecked == true })
+            back()
+            awaitGroupsList()
+        }
+    }
+
+    @Test
+    fun hiddenAppsStayInSyncWhenReturningFromGroupsToDrawerSettings() {
+        val raw = context.getSharedPreferences("vesna_launcher", Context.MODE_PRIVATE)
+        val existed = raw.contains(DrawerPreferences.HIDDEN_APPS)
+        val original = raw.getStringSet(DrawerPreferences.HIDDEN_APPS, null)?.toSet()
+        val preferences = DrawerPreferences(context)
+        val graph = VesnaApplication.graph(context)
+        try {
+            var candidates = emptyList<LauncherApp>()
+            assertTrue("Two distinct personal apps are required", until {
+                val state = graph.controller.state.value
+                val serial = drawerProfileAccess(context).personalSerial
+                val counts = state.apps.groupingBy { it.label }.eachCount()
+                val reservedLabels = setOf(
+                    context.getString(R.string.settings_hide_drawer_apps),
+                    context.getString(R.string.drawer_groups_title),
+                )
+                candidates = state.apps.filter {
+                    serial != null && it.key.userSerial == serial && it.key.shortcutId == null &&
+                        it.label.isNotBlank() && '\n' !in it.label && it.label !in reservedLabels &&
+                        counts[it.label] == 1 && it.accessibilityLabel == it.label
+                }.take(2)
+                state.catalogueReady && candidates.size == 2
+            })
+            val (first, second) = candidates
+            val baseline = preferences.hiddenApps - first.key - second.key
+            preferences.hiddenApps = baseline
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("vesna://settings/app-drawer"))
+                .addCategory(Intent.CATEGORY_BROWSABLE).setPackage(context.packageName)
+            ActivityScenario.launch<SettingsActivity>(intent).use {
+                tapText(context.getString(R.string.drawer_groups_title))
+                awaitGroupsList()
+                val title = graph.drawerGroups.state.value.appsTabTitle
+                    ?: context.getString(R.string.drawer_tab_apps)
+                val accessibleTitle = title.ifBlank { context.getString(R.string.drawer_tab_unnamed) }
+                openOptions(accessibleTitle)
+                tapText(context.getString(R.string.settings_hide_drawer_apps))
+                assertTrue(until { findDescription(context.getString(R.string.drawer_groups_back_list)) != null })
+                tapText(first.label)
+                assertTrue(until { preferences.hiddenApps == baseline + first.key })
+                back()
+                awaitGroupsList()
+                back()
+                assertTrue(until { findText(context.getString(R.string.settings_app_drawer)) != null })
+                tapText(context.getString(R.string.settings_hide_drawer_apps))
+                fun checkable(label: String): AccessibilityNodeInfo? =
+                    generateSequence(findText(label)) { node -> node.parent }
+                        .firstOrNull { node -> node.isClickable && node.isCheckable }
+                assertTrue(reveal(true) { checkable(first.accessibilityLabel) } != null)
+                assertTrue(until { checkable(first.accessibilityLabel)?.isChecked == true })
+                assertTrue(reveal(true) { checkable(second.accessibilityLabel) } != null)
+                assertTrue(requireNotNull(checkable(second.accessibilityLabel)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                assertTrue(until { preferences.hiddenApps == baseline + first.key + second.key })
+                assertTrue(reveal(true) { checkable(first.accessibilityLabel) } != null)
+                assertTrue(until { checkable(first.accessibilityLabel)?.isChecked == true })
+            }
+        } finally {
+            val editor = raw.edit()
+            if (existed) editor.putStringSet(DrawerPreferences.HIDDEN_APPS, original)
+            else editor.remove(DrawerPreferences.HIDDEN_APPS)
+            check(editor.commit())
+        }
+    }
 
     @Test
     fun openGroupMenuAndUnnamedActionsFollowLocaleChanges() {
@@ -302,15 +989,7 @@ class DrawerGroupsScreenTest {
         val hexNode: (AccessibilityNodeInfo) -> Boolean = { node ->
             node.isClickable && !node.isEditable && node.contentDescription?.toString() == hexLabel
         }
-        fun appRoots(): List<AccessibilityNodeInfo> {
-            if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
-            return automation.windows.asSequence()
-                .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
-                .sortedByDescending { it.layer }
-                .mapNotNull { it.root }
-                .filter { it.packageName?.toString() == context.packageName && it.refresh() }
-                .toList()
-        }
+
         fun editorNodes(): Pair<AccessibilityNodeInfo, AccessibilityNodeInfo>? {
             val pickerLabel = context.getString(R.string.settings_style_color_picker)
             for (root in appRoots()) {
@@ -320,14 +999,27 @@ class DrawerGroupsScreenTest {
             }
             return null
         }
-        fun pickerRoot(): AccessibilityNodeInfo? =
-            appRoots().firstOrNull { it.findVisible(automaticNode) != null }
         fun hexRoot(): AccessibilityNodeInfo? =
             appRoots().firstOrNull { it.findVisible(hexNode) != null }
         fun dialogRoot(): AccessibilityNodeInfo? =
             appRoots().firstOrNull { root ->
                 root.findVisible { it.isEditable && it.contentDescription?.toString() == hexLabel } != null
             }
+        fun awaitHexDialog() {
+            assertTrue("Hex editor did not gain focus", until {
+                if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
+                val windows = automation.windows
+                windows.any { window ->
+                    window.type == AccessibilityWindowInfo.TYPE_APPLICATION && window.isFocused &&
+                        window.root?.let { root ->
+                            root.packageName?.toString() == context.packageName &&
+                                root.findVisible {
+                                    it.isEditable && it.isFocused && it.contentDescription?.toString() == hexLabel
+                                } != null
+                        } == true
+                }
+            })
+        }
         fun awaitAdvancedWindow() {
             assertTrue("Advanced sheet, Hex dialog or keyboard did not settle", until {
                 if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
@@ -369,16 +1061,6 @@ class DrawerGroupsScreenTest {
                     ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
             })
         }
-        fun automatic(checked: Boolean) {
-            assertTrue("Automatic switch did not reach $checked", until {
-                val node = pickerRoot()?.findVisible { it.isCheckable && it.contentDescription?.toString() == automaticLabel }
-                    ?: return@until false
-                if (node.isChecked != checked) node.performAction(AccessibilityNodeInfo.ACTION_CLICK) else true
-            })
-            assertTrue(until {
-                pickerRoot()?.findVisible { it.isCheckable && it.contentDescription?.toString() == automaticLabel }?.isChecked == checked
-            })
-        }
         fun openColorPicker() {
             tapDescription(context.getString(R.string.settings_style_color_picker))
             assertTrue("Color picker did not open", until { pickerRoot() != null })
@@ -390,19 +1072,39 @@ class DrawerGroupsScreenTest {
                     ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
             })
             val opened = until {
-                val roots = appRoots()
+                val roots = appRoots().toList()
                 roots.any { it.findVisible(hexNode) != null } && roots.none { it.findVisible(automaticNode) != null }
             }
             assertTrue(if (opened) "" else "Advanced window or hidden-picker semantics did not settle:\n${windowDiagnostics()}", opened)
         }
+        fun openHex() {
+            assertTrue("Advanced sheet did not gain window focus", until {
+                if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
+                automation.windows.any { window ->
+                    window.type == AccessibilityWindowInfo.TYPE_APPLICATION && window.isFocused &&
+                        window.root?.let { root ->
+                            root.packageName?.toString() == context.packageName && root.findVisible(hexNode) != null
+                        } == true
+                }
+            })
+            assertTrue("Hex rejected keyboard focus", until {
+                val target = hexRoot()?.findVisible(hexNode) ?: return@until false
+                target.isFocused || target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            })
+            assertTrue("Hex did not gain keyboard focus", until { hexRoot()?.findVisible(hexNode)?.isFocused == true })
+            action(::hexRoot, R.string.drawer_color_hex)
+            awaitHexDialog()
+        }
         fun setHex(hex: String) {
-            if (dialogRoot() == null) action(::hexRoot, R.string.drawer_color_hex)
+            if (dialogRoot() == null) openHex()
+            awaitHexDialog()
             assertTrue("Hex editor did not accept input", until {
                 dialogRoot()?.findVisible { it.isEditable && it.contentDescription?.toString() == hexLabel }?.setNodeText(hex) == true
             })
             assertTrue(until { dialogRoot()?.findVisible { it.isEditable && it.contentDescription?.toString() == hexLabel && it.text?.toString() == hex } != null })
         }
         fun finishAdvanced(cancel: Boolean) {
+            awaitHexDialog()
             action(::dialogRoot, R.string.drawer_color_set)
             awaitAdvancedWindow()
             action(::hexRoot, if (cancel) android.R.string.cancel else R.string.rename_save)
@@ -415,13 +1117,6 @@ class DrawerGroupsScreenTest {
         fun finishPicker(cancel: Boolean = false) {
             action(::pickerRoot, if (cancel) android.R.string.cancel else R.string.rename_save)
             assertTrue(until { findDescription(context.getString(R.string.settings_style_color_picker))?.isClickable == true })
-        }
-        fun recreate(scenario: ActivityScenario<SettingsActivity>) {
-            var saved: Map<String, List<Any?>> = emptyMap()
-            scenario.onActivity { saved = registry.performSave() }
-            scenario.recreate()
-            registry = SaveableStateRegistry(saved) { true }
-            install(scenario)
         }
         fun editTab() {
             openOptions("Colored")
@@ -467,7 +1162,7 @@ class DrawerGroupsScreenTest {
             assertTrue(if (pickerFocused) "" else "Color picker did not receive focus:\n${windowDiagnostics()}", pickerFocused)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER)
             assertTrue(until { pickerRoot() != null })
-            automatic(false)
+            setAutomatic(false)
             finishPicker(cancel = true)
             assertTrue(store.state.value.tabs.isEmpty())
             assertEquals(
@@ -476,21 +1171,23 @@ class DrawerGroupsScreenTest {
             )
 
             openColorPicker()
-            automatic(false)
+            setAutomatic(false)
             openAdvanced()
             setHex("112233")
             finishAdvanced(cancel = true)
             assertTrue(store.state.value.tabs.isEmpty())
-            automatic(false)
+            setAutomatic(false)
             openAdvanced()
-            action(::hexRoot, R.string.drawer_color_hex)
+            openHex()
             assertTrue(until { dialogRoot()?.findVisible { it.isEditable && it.text?.toString() == "ffffff" } != null })
             setHex("FF0000")
-            recreate(scenario)
+            registry = recreate(scenario, registry)
+            install(scenario)
             assertTrue(until { dialogRoot()?.findVisible { it.isEditable && it.text?.toString() == "FF0000" } != null })
             finishAdvanced(cancel = false)
 
-            recreate(scenario)
+            registry = recreate(scenario, registry)
+            install(scenario)
             assertTrue(until {
                 findDescription(context.getString(R.string.settings_style_color_picker))?.let {
                     AccessibilityNodeInfoCompat.wrap(it).stateDescription?.toString()
@@ -510,7 +1207,7 @@ class DrawerGroupsScreenTest {
 
             editTab()
             openColorPicker()
-            automatic(true)
+            setAutomatic(true)
             finishPicker(cancel = true)
             tapText(context.getString(R.string.drawer_groups_ok))
             assertTrue(until { findDescription(context.getString(R.string.drawer_groups_options, "Colored")) != null })
@@ -528,14 +1225,14 @@ class DrawerGroupsScreenTest {
 
             editTab()
             openColorPicker()
-            automatic(true)
+            setAutomatic(true)
             finishPicker()
             tapText(context.getString(R.string.drawer_groups_cancel))
             assertEquals(0xFFFF0000.toInt(), store.state.value.tabs.single().color)
 
             editTab()
             openColorPicker()
-            automatic(true)
+            setAutomatic(true)
             finishPicker()
             tapText(context.getString(R.string.drawer_groups_ok))
             assertTrue(until { store.state.value.tabs.single().color == null })
@@ -546,8 +1243,9 @@ class DrawerGroupsScreenTest {
 
             editTab()
             openColorPicker()
-            automatic(false)
-            recreate(scenario)
+            setAutomatic(false)
+            registry = recreate(scenario, registry)
+            install(scenario)
             assertTrue(until { pickerRoot() != null })
             assertTrue(until {
                 pickerRoot()?.findVisible { it.isCheckable && it.contentDescription?.toString() == automaticLabel }?.isChecked == false
@@ -568,7 +1266,7 @@ class DrawerGroupsScreenTest {
             if (it == category) listOf(personal) else emptyList()
         }
         store.update { groups -> groups.copy(folders = groups.folders.map {
-            if (it.id == category.folderId) it.copy(includedApps = listOf(unavailable), excludedApps = listOf(work)) else it
+            if (it.id == category.folderId) it.copy(enabled = true, includedApps = listOf(unavailable), excludedApps = listOf(work)) else it
         }) }
         fun install(scenario: ActivityScenario<SettingsActivity>) {
             scenario.onActivity { activity ->
@@ -590,36 +1288,10 @@ class DrawerGroupsScreenTest {
                 }
             }
         }
-        fun recreate(scenario: ActivityScenario<SettingsActivity>) {
-            var saved: Map<String, List<Any?>> = emptyMap()
-            scenario.onActivity { saved = registry.performSave() }
-            scenario.recreate()
-            registry = SaveableStateRegistry(saved) { true }
-            install(scenario)
-        }
         val automatic = context.getString(R.string.drawer_color_automatic)
-        fun pickerRoot(): AccessibilityNodeInfo? {
-            if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
-            return automation.windows.asSequence()
-                .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
-                .sortedByDescending { it.layer }
-                .mapNotNull { it.root }
-                .filter { it.packageName?.toString() == context.packageName && it.refresh() }
-                .firstOrNull { root -> root.findVisible { it.isCheckable && it.contentDescription?.toString() == automatic } != null }
-        }
         fun openPicker() {
             tapDescription(context.getString(R.string.settings_style_color_picker))
             assertTrue("Color picker did not open", until { pickerRoot() != null })
-        }
-        fun setAutomatic(value: Boolean) {
-            assertTrue("Automatic did not reach $value", until {
-                val node = pickerRoot()?.findVisible { it.isCheckable && it.contentDescription?.toString() == automatic }
-                    ?: return@until false
-                if (node.isChecked != value) node.performAction(AccessibilityNodeInfo.ACTION_CLICK) else true
-            })
-            assertTrue(until {
-                pickerRoot()?.findVisible { it.isCheckable && it.contentDescription?.toString() == automatic }?.isChecked == value
-            })
         }
         fun selectColor(hex: String) {
             val description = context.getString(R.string.settings_style_color_value, hex)
@@ -665,12 +1337,14 @@ class DrawerGroupsScreenTest {
             openPicker()
             setAutomatic(false)
             selectColor("#D32F2F")
-            recreate(scenario)
+            registry = recreate(scenario, registry)
+            install(scenario)
             assertTrue(until { pickerRoot() != null })
             val red = context.getString(R.string.settings_style_color_value, "#D32F2F")
             assertTrue(until { pickerRoot()?.findVisible { it.contentDescription?.toString() == red }?.isChecked == true })
             finishPicker(save = true)
-            recreate(scenario)
+            registry = recreate(scenario, registry)
+            install(scenario)
             assertDraft(red)
             tapText(context.getString(R.string.drawer_groups_cancel))
             assertTrue(store.state.value.folders.none { it.title == "Colored folder" })
@@ -747,6 +1421,37 @@ class DrawerGroupsScreenTest {
             tapText(context.getString(R.string.drawer_groups_ok))
             assertTrue(until { store.state.value.folders.first { it.id == category.folderId }.color == null })
             assertEquals(listOf(unavailable, work), reopened().state.value.folders.first { it.id == category.folderId }.includedApps)
+        }
+    }
+
+    @Test
+    fun smartFolderSummaryRefreshesWhenCatalogueArrivesAndChangesWithoutReopening() {
+        val access = drawerProfileAccess(context)
+        org.junit.Assume.assumeTrue(access.complete)
+        val key = AppKey(context.packageName, SettingsActivity::class.java.name, requireNotNull(access.personalSerial))
+        store.update { groups ->
+            groups.copy(folders = groups.folders.map {
+                if (it.smartCategory == DrawerSmartCategory.ENTERTAINMENT) it.copy(includedApps = listOf(key)) else it
+            })
+        }
+        apps.value = emptyList()
+        catalogueReady.value = false
+        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.setContent {
+                    VesnaTheme(dark = false) {
+                        DrawerGroupsScreen(store, apps.value, false, catalogueReady.value, true, onBack = {})
+                    }
+                }
+            }
+            assertTrue(until { findText(context.getString(R.string.drawer_groups_metadata_unavailable)) != null })
+            for (name in listOf("Movie player", "Renamed player")) {
+                scenario.onActivity {
+                    apps.value = listOf(LauncherApp(key, name))
+                    catalogueReady.value = true
+                }
+                assertTrue("Missing smart folder summary: $name", until { findText(name) != null })
+            }
         }
     }
 
@@ -883,6 +1588,94 @@ class DrawerGroupsScreenTest {
     }
 
     @Test
+    fun disabledSmartFolderOnlyEnablesAndPreservesMembershipAcrossToggles() {
+        val category = DrawerSmartCategory.GAMES
+        val unavailable = AppKey("missing.smart", "Main", 11)
+        store.update { groups ->
+            groups.copy(folders = groups.folders.map {
+                if (it.smartCategory == category) it.copy(
+                    includedApps = listOf(unavailable, work),
+                    excludedApps = listOf(personal),
+                    memberOrder = listOf(unavailable, work),
+                    keepAppsInMain = true,
+                ) else it
+            })
+        }
+        val before = store.state.value
+        val original = before.folders.single { it.smartCategory == category }
+        val title = context.getString(R.string.drawer_group_games)
+        val edit = context.getString(R.string.drawer_groups_edit)
+        val select = context.getString(R.string.drawer_groups_select_apps)
+        val convert = context.getString(R.string.drawer_groups_convert)
+        val enable = context.getString(R.string.drawer_groups_enable)
+        val disable = context.getString(R.string.drawer_groups_disable)
+
+        launch().use {
+            val row = requireNotNull(reveal(true) {
+                generateSequence(findText(title)) { it.parent }.firstOrNull { node ->
+                    AccessibilityNodeInfoCompat.wrap(node).stateDescription?.toString() ==
+                        context.getString(R.string.settings_wallpaper_scroll_off)
+                }
+            })
+            assertFalse(row.isClickable)
+            assertFalse(row.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            assertEquals(before, store.state.value)
+            assertTrue(findDescription(context.getString(R.string.drawer_groups_back_list)) == null)
+
+            tapDescription(context.getString(R.string.drawer_groups_options, title))
+            assertTrue(until { findText(enable) != null })
+            assertGroupMenuGeometry(listOf(enable), LayoutDirection.Ltr)
+            assertTrue(findText(edit) == null)
+            assertTrue(findText(select) == null)
+            assertTrue(findText(convert) == null)
+            assertTrue(findText(disable) == null)
+            back()
+            assertTrue(until { findText(enable) == null })
+            assertEquals(before, store.state.value)
+
+            tapDescription(context.getString(R.string.drawer_groups_options, title))
+            tapText(enable)
+            assertTrue(until { store.state.value.folders.single { it.id == original.id }.enabled })
+            assertEquals(before.copy(folders = before.folders.map {
+                if (it.id == original.id) original.copy(enabled = true) else it
+            }), store.state.value)
+            assertTrue(until { findText(enable) == null })
+            assertTrue(until { findDescription(context.getString(R.string.drawer_groups_options, title)) != null })
+            tapDescription(context.getString(R.string.drawer_groups_options, title))
+            assertTrue(until { findText(edit) != null })
+            assertGroupMenuGeometry(listOf(edit, select, disable, convert), LayoutDirection.Ltr)
+            assertTrue(findText(select) != null)
+            assertTrue(findText(convert) != null)
+            assertTrue(findText(disable) != null)
+            assertTrue(findText(enable) == null)
+            tapText(disable)
+            assertTrue(until { !store.state.value.folders.single { it.id == original.id }.enabled })
+            assertEquals(before, store.state.value)
+            assertTrue(until { findText(disable) == null })
+            tapDescription(context.getString(R.string.drawer_groups_options, title))
+            assertTrue(until { findText(enable) != null })
+            assertTrue(findText(edit) == null)
+            assertTrue(findText(select) == null)
+            assertTrue(findText(convert) == null)
+        }
+    }
+
+    @Test
+    fun disabledManualFolderRetainsItsExistingActions() {
+        val folder = DrawerFolder(title = "Manual", enabled = false, includedApps = listOf(work))
+        store.addFolder(folder)
+        launch().use {
+            openOptions(folder.title!!)
+            assertTrue(findText(context.getString(R.string.drawer_groups_select_apps)) != null)
+            assertTrue(findText(context.getString(R.string.drawer_groups_enable)) != null)
+            assertTrue(findText(context.getString(R.string.drawer_groups_convert)) != null)
+            assertTrue(findText(context.getString(R.string.drawer_groups_delete)) != null)
+            back()
+            assertEquals(folder, store.state.value.folders.single { it.id == folder.id })
+        }
+    }
+
+    @Test
     fun disabledFolderKeepsAnAccessibleStateAndUsableOptions() {
         ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
@@ -890,7 +1683,7 @@ class DrawerGroupsScreenTest {
                     val density = LocalDensity.current
                     CompositionLocalProvider(
                         LocalLayoutDirection provides LayoutDirection.Rtl,
-                        LocalDensity provides Density(density.density, 1.4f),
+                        LocalDensity provides Density(density.density * 1.6f, 2f),
                     ) {
                         VesnaTheme(dark = true) {
                             DrawerGroupsContent(
@@ -905,7 +1698,8 @@ class DrawerGroupsScreenTest {
                 }
             }
             val title = context.getString(R.string.drawer_group_games)
-            val minimum = (48 * context.resources.displayMetrics.density).toInt() - 1
+            val menuDensity = context.resources.displayMetrics.density * 1.6f
+            val minimum = (48 * menuDensity).toInt() - 1
             val options = requireNotNull(reveal(true) {
                 val label = findDescription(context.getString(R.string.drawer_groups_options, title))
                 generateSequence(label) { it.parent }.firstOrNull { it.isClickable && it.isVisibleToUser }?.takeIf {
@@ -927,15 +1721,24 @@ class DrawerGroupsScreenTest {
                 generateSequence(label) { it.parent }.firstOrNull { it.isClickable && it.isEnabled && it.isVisibleToUser }
                     ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
             })
+            assertTrue(until { findText(context.getString(R.string.drawer_groups_enable)) != null })
+            assertGroupMenuGeometry(listOf(context.getString(R.string.drawer_groups_enable)), LayoutDirection.Rtl)
             tapText(context.getString(R.string.drawer_groups_enable))
             assertTrue(until { store.state.value.folders.single { it.smartCategory == DrawerSmartCategory.GAMES }.enabled })
-            awaitGroupsList()
+            assertTrue(until { findDescription(context.getString(R.string.drawer_groups_back_drawer)) != null })
             assertTrue(reveal(true) { findText(title) } != null)
             assertTrue(until {
                 generateSequence(findText(title)) { it.parent }.any {
                     AccessibilityNodeInfoCompat.wrap(it).stateDescription?.toString() == context.getString(R.string.settings_wallpaper_scroll_on)
                 }
             })
+            tapDescription(context.getString(R.string.drawer_groups_options, title))
+            val edit = context.getString(R.string.drawer_groups_edit)
+            assertTrue(until { findText(edit) != null })
+            assertGroupMenuGeometry(listOf(edit, context.getString(R.string.drawer_groups_select_apps), context.getString(R.string.drawer_groups_disable), context.getString(R.string.drawer_groups_convert)), LayoutDirection.Rtl)
+            assertTrue(findText(context.getString(R.string.drawer_groups_select_apps)) != null)
+            assertTrue(findText(context.getString(R.string.drawer_groups_disable)) != null)
+            back()
         }
     }
 
@@ -1240,14 +2043,14 @@ class DrawerGroupsScreenTest {
 
     @Test
     fun smartFolderEnableOverridesAndConversionUseTheDiscoveredBaseline() {
+        store.update { groups -> groups.copy(folders = groups.folders.map { if (it.smartCategory == DrawerSmartCategory.GAMES) it.copy(enabled = true) else it }) }
         launch().use { scenario ->
             val category = DrawerSmartCategory.GAMES
             val games = context.getString(R.string.drawer_group_games)
             scenario.onActivity { catalogueReady.value = false }
             openOptions(games)
             assertTrue(until {
-                generateSequence(findText(context.getString(R.string.drawer_groups_convert))) { it.parent }
-                    .any { !it.isEnabled }
+                menuAction(context.getString(R.string.drawer_groups_convert))?.isEnabled == false
             })
             back()
             scenario.onActivity {
@@ -1256,8 +2059,7 @@ class DrawerGroupsScreenTest {
             }
             openOptions(games)
             assertTrue(until {
-                generateSequence(findText(context.getString(R.string.drawer_groups_convert))) { it.parent }
-                    .any { !it.isEnabled }
+                menuAction(context.getString(R.string.drawer_groups_convert))?.isEnabled == false
             })
             back()
             awaitGroupsList()
@@ -1273,14 +2075,10 @@ class DrawerGroupsScreenTest {
             }
             openOptions(games)
             assertTrue(until {
-                generateSequence(findText(context.getString(R.string.drawer_groups_convert))) { it.parent }
-                    .any { !it.isEnabled }
+                menuAction(context.getString(R.string.drawer_groups_convert))?.isEnabled == false
             })
             back()
             scenario.onActivity { profilesAvailable.value = true }
-            openOptions(games)
-            tapText(context.getString(R.string.drawer_groups_enable))
-            assertTrue(until { store.state.value.folders.first { it.id == category.folderId }.enabled })
             openOptions(games)
             tapText(context.getString(R.string.drawer_groups_disable))
             assertTrue(until { !store.state.value.folders.first { it.id == category.folderId }.enabled })
@@ -1535,17 +2333,161 @@ class DrawerGroupsScreenTest {
         }
     }
 
-    private fun awaitGroupsList() {
-        assertTrue("Groups list did not return", until {
-            findDescription(context.getString(R.string.drawer_groups_back_drawer)) != null &&
-                find { it.isScrollable } != null
+    private fun recreate(
+        scenario: ActivityScenario<SettingsActivity>,
+        registry: SaveableStateRegistry,
+    ): SaveableStateRegistry {
+        var saved: Map<String, List<Any?>> = emptyMap()
+        scenario.onActivity { saved = registry.performSave() }
+        scenario.recreate()
+        return SaveableStateRegistry(saved) { true }
+    }
+
+    private fun setAutomatic(value: Boolean) {
+        val automatic = context.getString(R.string.drawer_color_automatic)
+        assertTrue("Automatic did not reach $value", until {
+            val node = pickerRoot()?.findVisible { it.isCheckable && it.contentDescription?.toString() == automatic }
+                ?: return@until false
+            if (node.isChecked != value) node.performAction(AccessibilityNodeInfo.ACTION_CLICK) else true
         })
+        assertTrue(until {
+            pickerRoot()?.findVisible { it.isCheckable && it.contentDescription?.toString() == automatic }?.isChecked == value
+        })
+    }
+
+    private fun appRoots(): Sequence<AccessibilityNodeInfo> {
+        if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
+        return automation.windows.asSequence()
+            .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            .sortedByDescending { it.layer }
+            .mapNotNull { it.root }
+            .filter { it.packageName?.toString() == context.packageName && it.refresh() }
+    }
+
+    private fun pickerRoot(): AccessibilityNodeInfo? {
+        val automatic = context.getString(R.string.drawer_color_automatic)
+        return appRoots()
+            .firstOrNull { root -> root.findVisible { it.isCheckable && it.contentDescription?.toString() == automatic } != null }
+    }
+
+    private fun injectTap(bounds: Rect): Pair<Boolean, Boolean> {
+        val time = SystemClock.uptimeMillis()
+        val down = MotionEvent.obtain(time, time, MotionEvent.ACTION_DOWN, bounds.exactCenterX(), bounds.exactCenterY(), 0)
+        val up = MotionEvent.obtain(time, time + 40, MotionEvent.ACTION_UP, bounds.exactCenterX(), bounds.exactCenterY(), 0)
+        down.source = InputDevice.SOURCE_TOUCHSCREEN
+        up.source = InputDevice.SOURCE_TOUCHSCREEN
+        return try {
+            val downInjected = automation.injectInputEvent(down, true)
+            val upInjected = automation.injectInputEvent(up, true)
+            downInjected to upInjected
+        } finally {
+            down.recycle()
+            up.recycle()
+        }
+    }
+
+    private fun assertGroupMenuGeometry(labels: List<String>, direction: LayoutDirection) {
+        val metrics = context.resources.displayMetrics
+        val density = metrics.density
+        val screenWidth = metrics.widthPixels
+        val tolerance = (4 * density).toInt() + 1
+        val expectedWidth = minOf((196 * density).toInt(), screenWidth)
+        val first = requireNotNull(findText(labels.first()))
+        val window = requireNotNull(automation.windows.firstOrNull { it.id == first.windowId })
+        val menuBounds = Rect().also(window::getBoundsInScreen)
+
+        fun checkGeometry(condition: Boolean, failure: String, node: AccessibilityNodeInfo) {
+            if (condition) return
+            val details = buildString {
+                appendLine("$failure: menu=$menuBounds, direction=$direction, density=$density, " +
+                    "densityDpi=${metrics.densityDpi}, scaledDensity=${metrics.scaledDensity}, " +
+                    "screen=${metrics.widthPixels}x${metrics.heightPixels}")
+                generateSequence(node) { it.parent }.forEachIndexed { index, ancestor ->
+                    val before = Rect().also(ancestor::getBoundsInScreen)
+                    val refreshed = ancestor.refresh()
+                    val after = Rect().also(ancestor::getBoundsInScreen)
+                    appendLine("ancestor[$index] window=${ancestor.windowId} class=${ancestor.className} before=$before refreshed=$refreshed after=$after " +
+                        "visible=${ancestor.isVisibleToUser} clickable=${ancestor.isClickable} enabled=${ancestor.isEnabled}")
+                }
+                automation.windows.forEach { candidate ->
+                    val rect = Rect().also(candidate::getBoundsInScreen)
+                    appendLine("window id=${candidate.id} type=${candidate.type} layer=${candidate.layer} " +
+                        "active=${candidate.isActive} focused=${candidate.isFocused} bounds=$rect " +
+                        "package=${candidate.root?.packageName}")
+                }
+            }
+            org.junit.Assert.fail(details)
+        }
+
+        checkGeometry(menuBounds.width() >= expectedWidth - tolerance, "Menu container too narrow", first)
+        checkGeometry(menuBounds.left >= 0 && menuBounds.right <= screenWidth, "Menu extends outside screen", first)
+        if (direction == LayoutDirection.Ltr) {
+            checkGeometry(screenWidth - menuBounds.right <= tolerance, "Menu is not trailing aligned", first)
+        } else {
+            checkGeometry(menuBounds.left <= tolerance, "Menu is not trailing aligned", first)
+        }
+        labels.forEach { label ->
+            var item: AccessibilityNodeInfo? = null
+            var bounds = Rect()
+            val minimum = (48 * density).toInt() - 1
+            val settled = until {
+                item = findText(label)
+                val clickable = generateSequence(item) { it.parent }.firstOrNull {
+                    it.refresh() && it.isVisibleToUser && it.isClickable && it.isEnabled &&
+                        it.actionList.any { action -> action.id == AccessibilityNodeInfo.ACTION_CLICK }
+                } ?: return@until false
+                bounds = Rect().also(clickable::getBoundsInScreen)
+                bounds.width() >= minimum && bounds.height() >= minimum
+            }
+            val observed = requireNotNull(item) { "Menu action not visible: $label" }
+            checkGeometry(settled, "Menu action has insufficient visible touch area or is inaccessible: $label ($bounds)", observed)
+        }
+    }
+
+    private fun awaitGroupsList() {
+        val ready = until {
+            findDescription(context.getString(R.string.drawer_groups_back_drawer)) != null &&
+                (find { it.isScrollable } != null ||
+                    findDescription(context.getString(R.string.drawer_groups_add_tab)) != null ||
+                    findDescription(context.getString(R.string.drawer_groups_add_folder)) != null)
+        }
+        if (!ready) {
+            val diagnostics = buildString {
+                appendLine("Groups list did not return")
+                appendLine("back_drawer=${findDescription(context.getString(R.string.drawer_groups_back_drawer)) != null}, " +
+                    "back_list=${findDescription(context.getString(R.string.drawer_groups_back_list)) != null}, " +
+                    "scrollable=${this@DrawerGroupsScreenTest.find { it.isScrollable } != null}, " +
+                    "enable=${findText(context.getString(R.string.drawer_groups_enable)) != null}, " +
+                    "add_tab=${findDescription(context.getString(R.string.drawer_groups_add_tab)) != null}, " +
+                    "add_folder=${findDescription(context.getString(R.string.drawer_groups_add_folder)) != null}")
+                val windows = automation.windows.sortedByDescending { it.layer }
+                appendLine("windows=${windows.size}")
+                windows.forEach { window ->
+                    val root = window.root
+                    appendLine("window id=${window.id} type=${window.type} layer=${window.layer} " +
+                        "active=${window.isActive} focused=${window.isFocused} " +
+                        "rootPackage=${root?.packageName}")
+                    var remaining = 200
+                    fun dump(node: AccessibilityNodeInfo, depth: Int) {
+                        if (remaining-- <= 0 || depth > 8) return
+                        appendLine("${"  ".repeat(depth)}class=${node.className} text=${node.text} " +
+                            "description=${node.contentDescription} visible=${node.isVisibleToUser} " +
+                            "enabled=${node.isEnabled} clickable=${node.isClickable} scrollable=${node.isScrollable}")
+                        for (index in 0 until node.childCount) {
+                            node.getChild(index)?.let { dump(it, depth + 1) }
+                        }
+                    }
+                    if (root?.packageName?.toString() == context.packageName) dump(root, 0)
+                }
+            }
+            org.junit.Assert.fail(diagnostics)
+        }
     }
 
     private fun openOptions(title: String, forward: Boolean = true) {
         awaitGroupsList()
         tapDescription(context.getString(R.string.drawer_groups_options, title), forward)
-        assertTrue("Options menu did not open", until { findText(context.getString(R.string.drawer_groups_edit)) != null })
+        assertTrue("Options menu did not open", until { findText(context.getString(R.string.drawer_groups_edit)) != null || findText(context.getString(R.string.drawer_groups_enable)) != null })
     }
 
     private fun selectApps() {
@@ -1590,6 +2532,11 @@ class DrawerGroupsScreenTest {
     private fun findText(text: String): AccessibilityNodeInfo? = find {
         it.text?.toString()?.split('\n')?.contains(text) == true
     }
+
+    private fun menuAction(label: String): AccessibilityNodeInfo? =
+        generateSequence(findText(label)) { it.parent }.firstOrNull {
+            it.refresh() && it.isVisibleToUser && it.isClickable
+        }
 
     private fun findDescription(text: String): AccessibilityNodeInfo? = find { it.contentDescription?.toString() == text }
 

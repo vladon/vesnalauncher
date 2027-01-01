@@ -31,7 +31,9 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.TextView
+import android.widget.ImageView
 import android.widget.FrameLayout
+import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,15 +43,19 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ColorScheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.saveable.SaveableStateRegistry
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -98,6 +104,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Assume.assumeTrue
 import org.junit.After
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -112,6 +119,14 @@ import kotlin.math.roundToInt
 class SettingsSearchLayoutTest {
     private var hadDockMatchPreference = false
     private var savedDockMatchPreference = false
+    private val startupGestureKeys = listOf(
+        "gesture_defaults_initialized",
+        GestureId.TWO_FINGER_SWIPE_UP.preferenceKey,
+        GestureId.TWO_FINGER_SWIPE_DOWN.preferenceKey,
+        GestureId.PINCH_IN.preferenceKey,
+        GestureId.PINCH_OUT.preferenceKey,
+    )
+    private var savedStartupGestures: Map<String, *> = emptyMap<String, Any>()
 
     @Before
     fun saveDockMatchPreference() {
@@ -119,6 +134,7 @@ class SettingsSearchLayoutTest {
             .getSharedPreferences("vesna_launcher", Context.MODE_PRIVATE)
         hadDockMatchPreference = raw.contains(DockPreferences.FOLLOWS_HOME_ICON_SCALE)
         savedDockMatchPreference = raw.getBoolean(DockPreferences.FOLLOWS_HOME_ICON_SCALE, false)
+        savedStartupGestures = raw.all.filterKeys { it in startupGestureKeys }
     }
 
     @After
@@ -129,6 +145,7 @@ class SettingsSearchLayoutTest {
         if (hadDockMatchPreference) edit.putBoolean(DockPreferences.FOLLOWS_HOME_ICON_SCALE, savedDockMatchPreference)
         else edit.remove(DockPreferences.FOLLOWS_HOME_ICON_SCALE)
         assertTrue(edit.commit())
+        restoreSettingsValues(raw, startupGestureKeys, savedStartupGestures)
     }
 
     @Test
@@ -1017,6 +1034,729 @@ class SettingsSearchLayoutTest {
         } finally {
             instrumentation.removeMonitor(monitor)
             restoreSettingsValues(raw, keys, saved)
+        }
+    }
+
+    @Test
+    fun homeSearchAppearanceSavesAndReturnsToTheSameHomePosition() = InstrumentationRegistry.getInstrumentation().uiAutomation.withFocusedSettingsWindow {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val automation = instrumentation.uiAutomation
+        val raw = context.getSharedPreferences("vesna_launcher", Context.MODE_PRIVATE)
+        fun affected(key: String) = key == WorkspacePreferences.SEARCH_BAR_PLACEMENT ||
+            key == WorkspacePreferences.SEARCH_BAR_ASSISTANT_ENABLED ||
+            key == WorkspacePreferences.HOME_SEARCH_BAR_ACTIONS ||
+            key == WorkspacePreferences.HOME_SEARCH_GOOGLE_INTERFACE ||
+            key.startsWith("style_home_search_") ||
+            (key.startsWith("style_swatch_") && key.contains("_HOME_SEARCH_"))
+        val saved = raw.all.filterKeys(::affected)
+        val styles = SurfaceStylePreferences(context)
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("vesna://settings/home-screen"))
+            .setClass(context, SettingsActivity::class.java)
+        try {
+            styles.homeSearchAppearance = HomeSearchAppearance.Default
+            styles.homeSearchOptions = HomeSearchOptions.Default
+            WorkspacePreferences(context).homeSearchBarActions = listOf(HomeBarAction.ASSISTANT)
+            WorkspacePreferences(context).homeSearchGoogleInterface = false
+            val drawerAppearance = DrawerPreferences(context).searchAppearance
+            WorkspacePreferences(context).searchBarPlacement = HomeSearchBarPlacement.BELOW_DOCK
+            styles.set(StyleSurface.HOME_SEARCH, StyleColorRole.SURFACE, Color.WHITE)
+            styles.set(StyleSurface.HOME_SEARCH, StyleColorRole.TEXT, null)
+            ActivityScenario.launch<SettingsActivity>(intent).use { scenario ->
+                fun root() = automation.freshGridRoot()
+                fun described(id: Int) = root()?.findVisible {
+                    it.isClickable && it.contentDescription?.toString() == context.getString(id)
+                }
+                fun gear() = described(R.string.settings_home_search_appearance)
+                fun placement() = described(R.string.settings_search_bar)
+                fun options() = root()?.findVisible {
+                    it.contentDescription?.toString() == context.getString(R.string.settings_label_options)
+                }?.let { node -> generateSequence(node) { it.parent }.firstOrNull { it.isClickable } }
+                assertTrue(until { options() != null || root()?.findVisible { it.isScrollable } != null })
+                val expand = requireNotNull(reveal(automation, maxAttempts = 32) { options() })
+                assertTrue(expand.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                assertTrue(until {
+                    options()?.let { AccessibilityNodeInfoCompat.wrap(it).stateDescription?.toString() } ==
+                        context.getString(R.string.settings_group_expanded)
+                })
+                val select = requireNotNull(reveal(automation, maxAttempts = 32) { placement() })
+                val settingsWindowId = select.windowId
+                assertTrue(select.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                val above = context.getString(R.string.settings_search_bar_above)
+                fun option(label: String) = root()?.findVisible {
+                    it.windowId != settingsWindowId &&
+                        (it.contentDescription?.toString() == label || it.text?.toString() == label)
+                }?.let { node -> generateSequence(node) { it.parent }.firstOrNull { it.isVisibleToUser && it.isClickable } }
+                val optionVisible = until { option(above) != null }
+                if (!optionVisible) requireNotNull(reveal(automation, maxAttempts = 16) { option(above) }) {
+                    "Above-dock option missing: ${automation.visibleFixtureTree()}"
+                }
+                assertTrue("Above-dock option must be actionable", until {
+                    option(above)?.let { it.refresh() && it.isEnabled && it.performAction(AccessibilityNodeInfo.ACTION_CLICK) } == true
+                })
+                assertTrue(until {
+                    WorkspacePreferences(context).searchBarPlacement == HomeSearchBarPlacement.ABOVE_DOCK
+                })
+                awaitSettingsWindow(scenario, automation, settingsWindowId)
+                val restoredPlacement = requireNotNull(
+                    reveal(automation, maxAttempts = 32) { placement() }
+                        ?: reveal(automation, forward = false, maxAttempts = 32) { placement() },
+                ) { "Could not reveal updated placement: ${automation.visibleFixtureTree()}" }
+                assertEquals(above, AccessibilityNodeInfoCompat.wrap(restoredPlacement).stateDescription?.toString())
+                val control = requireNotNull(reveal(automation, maxAttempts = 32) { gear() })
+                val before = Rect().also(control::getBoundsInScreen)
+                assertTrue(control.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                fun back() = described(R.string.settings_dock_back_to_home)
+                assertTrue(until { back() != null })
+                scenario.recreate()
+                assertTrue("Recreation must retain the editor and its Home origin", until {
+                    var hasWindowFocus = false
+                    scenario.onActivity { hasWindowFocus = it.hasWindowFocus() }
+                    hasWindowFocus && back() != null
+                })
+                val colorsTab = context.getString(R.string.settings_style_colors)
+                assertTrue("Colors tab must be actionable", until { root()?.findVisibleClickableLabel(colorsTab)?.let { it.refresh() && it.isEnabled && it.performAction(AccessibilityNodeInfo.ACTION_CLICK) } == true })
+                val textTab = context.getString(R.string.settings_style_text)
+                assertTrue("Text tab must become visible", until { root()?.findVisible { it.text?.toString() == textTab || it.contentDescription?.toString() == textTab } != null })
+                assertTrue("Text tab must be actionable", until { root()?.findVisibleClickableLabel(textTab)?.let { it.refresh() && it.isEnabled && it.performAction(AccessibilityNodeInfo.ACTION_CLICK) } == true })
+                val selectedTextTab = if (until { root()?.findVisibleSelectedLabel(textTab) != null }) {
+                    root()?.findVisibleSelectedLabel(textTab)
+                } else {
+                    reveal(automation, forward = false, maxAttempts = 32) { root()?.findVisibleSelectedLabel(textTab) }
+                        ?: reveal(automation, maxAttempts = 32) { root()?.findVisibleSelectedLabel(textTab) }
+                }
+                requireNotNull(selectedTextTab) { "Selected text tab missing: ${automation.visibleFixtureTree()}" }
+                val black = context.getString(R.string.settings_style_color_value, "#000000")
+                val swatchVisible = until { root()?.findVisibleClickableLabel(black) != null }
+                val swatch = requireNotNull(if (swatchVisible) root()?.findVisibleClickableLabel(black) else reveal(automation, maxAttempts = 32) {
+                    root()?.findVisibleClickableLabel(black)
+                }) { "The Home search editor must expose its text colors: ${automation.visibleFixtureTree()}" }
+                assertTrue(swatch.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                assertTrue(until { styles.get(StyleSurface.HOME_SEARCH).text == Color.BLACK })
+                val appearanceTab = context.getString(R.string.feed_search_style_appearance)
+                assertTrue("Appearance tab must be actionable", until {
+                    root()?.findVisibleClickableLabel(appearanceTab)?.let {
+                        it.refresh() && it.isEnabled && it.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    } == true
+                })
+                fun slider(label: Int) = root()?.findVisible {
+                    it.rangeInfo != null && it.contentDescription?.toString() == context.getString(label)
+                }
+                fun setProgress(label: Int, value: Float) {
+                    val seek = requireNotNull(reveal(automation, maxAttempts = 32) { slider(label) })
+                    assertTrue(Rect().also(seek::getBoundsInScreen).height() >=
+                        (48 * context.resources.displayMetrics.density).toInt() - 1)
+                    val args = Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, value) }
+                    assertTrue(seek.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id, args))
+                }
+                val transparencyLabel = R.string.settings_drawer_search_transparency
+                val radiusLabel = R.string.settings_popup_corner_radius
+                fun awaitTransparency(value: Int) {
+                    assertTrue("Transparency must be saved and rendered as $value", until {
+                        styles.homeSearchAppearance.transparency == value &&
+                            slider(transparencyLabel)?.rangeInfo?.current == value.toFloat()
+                    })
+                }
+                setProgress(transparencyLabel, 50f)
+                awaitTransparency(50)
+                val minimumButtonSize = (48 * context.resources.displayMetrics.density).roundToInt() - 1
+                fun transparencyStep(id: Int) = root()?.findVisible {
+                    it.contentDescription?.toString() == context.getString(id)
+                }
+                val increaseTransparency = requireNotNull(reveal(automation, maxAttempts = 32) {
+                    transparencyStep(R.string.settings_drawer_search_transparency_increase)
+                })
+                val increaseBounds = Rect().also(increaseTransparency::getBoundsInScreen)
+                assertTrue(increaseBounds.width() >= minimumButtonSize && increaseBounds.height() >= minimumButtonSize)
+                assertTrue(increaseTransparency.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                awaitTransparency(51)
+                val decreaseTransparency = requireNotNull(reveal(automation, maxAttempts = 32) {
+                    transparencyStep(R.string.settings_drawer_search_transparency_decrease)
+                })
+                val decreaseBounds = Rect().also(decreaseTransparency::getBoundsInScreen)
+                assertTrue(decreaseBounds.width() >= minimumButtonSize && decreaseBounds.height() >= minimumButtonSize)
+                assertTrue(decreaseTransparency.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                awaitTransparency(50)
+                val previewTag = "home-search-style-preview"
+                fun previewAlpha(): Int {
+                    var alpha = -1
+                    scenario.onActivity { activity ->
+                        val view = requireNotNull(activity.window.decorView.findViewWithTag<View>(previewTag))
+                        val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+                        try {
+                            view.draw(Canvas(bitmap))
+                            alpha = Color.alpha(bitmap.getPixel(view.width / 2, view.height / 2))
+                        } finally {
+                            bitmap.recycle()
+                        }
+                    }
+                    return alpha
+                }
+                assertTrue(until { previewAlpha() == 128 })
+                fun switchRow(label: Int) = root()?.findVisible {
+                    it.text?.toString() == context.getString(label) ||
+                        it.contentDescription?.toString() == context.getString(label)
+                }?.let { node -> generateSequence(node) { it.parent }.firstOrNull { it.isCheckable } }
+                val wireframeLabel = R.string.settings_drawer_search_wireframe
+                val shadowLabel = R.string.settings_label_shadow
+                for (label in listOf(wireframeLabel, shadowLabel)) {
+                    val row = requireNotNull(reveal(automation, maxAttempts = 32) { switchRow(label) })
+                    val bounds = Rect().also(row::getBoundsInScreen)
+                    assertTrue("Switch row must be at least 48dp high", bounds.height() >= (48 * context.resources.displayMetrics.density).toInt())
+                    if (!row.isChecked) assertTrue(row.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                    assertTrue(until { switchRow(label)?.isChecked == true })
+                    if (label == wireframeLabel) assertTrue(until { previewAlpha() == 0 })
+                }
+                setProgress(radiusLabel, 8f)
+                assertTrue("Preview must render the new corner radius", until {
+                    var rendered = false
+                    scenario.onActivity { activity ->
+                        val preview = activity.window.decorView.findViewWithTag<View>(previewTag) ?: return@onActivity
+                        val outer = preview.background as? android.graphics.drawable.LayerDrawable ?: return@onActivity
+                        val inset = outer.getDrawable(0) as? InsetDrawable ?: return@onActivity
+                        val inner = inset.drawable as? android.graphics.drawable.LayerDrawable ?: return@onActivity
+                        val gradient = inner.getDrawable(0) as? android.graphics.drawable.GradientDrawable ?: return@onActivity
+                        val assistant = preview.findViewById<View>(R.id.home_assistant) ?: return@onActivity
+                        val expected = 8 * preview.resources.displayMetrics.density
+                        rendered = kotlin.math.abs(gradient.cornerRadius - expected) < .01f &&
+                            preview.isLaidOut && !preview.isLayoutRequested &&
+                            assistant.isLaidOut && !assistant.isLayoutRequested
+                    }
+                    rendered
+                })
+                scenario.onActivity { styles.homeSearchOptions = HomeSearchOptions(HomeSearchIcon.VESNA, true) }
+                assertTrue(until {
+                    var tinted = false
+                    scenario.onActivity { activity ->
+                        val preview = activity.window.decorView.findViewWithTag<View>(previewTag)
+                        tinted = preview?.findViewById<ImageView>(R.id.home_assistant)?.imageTintList != null
+                    }
+                    tinted
+                })
+                scenario.onActivity { activity ->
+                    val preview = requireNotNull(activity.window.decorView.findViewWithTag<View>(previewTag))
+                    val reference = android.view.LayoutInflater.from(preview.context)
+                        .cloneInContext(preview.context)
+                        .inflate(R.layout.view_home_search_bar, null, false) as android.widget.LinearLayout
+                    reference.layoutDirection = preview.layoutDirection
+                    if ((preview as android.widget.LinearLayout).orientation == android.widget.LinearLayout.VERTICAL) {
+                        reference.orientation = android.widget.LinearLayout.VERTICAL
+                        dev.vladon.vesna.launcher.ui.configureLandscapeHomeSearchBar(reference)
+                        dev.vladon.vesna.launcher.ui.applyHomeSearchSurfaceInset(reference, true)
+                    }
+                    dev.vladon.vesna.launcher.ui.applyHomeSearchBarStyle(
+                        reference,
+                        styles.getSearchBar(StyleSurface.HOME_SEARCH),
+                        styles.homeSearchAppearance,
+                        options = styles.homeSearchOptions,
+                    )
+                    val width = preview.width
+                    val height = preview.height
+                    val widthSpec = View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY)
+                    val heightSpec = View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY)
+                    reference.measure(widthSpec, heightSpec)
+                    reference.layout(0, 0, width, height)
+                    val previewBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                    val referenceBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                    try {
+                        preview.draw(Canvas(previewBitmap))
+                        reference.draw(Canvas(referenceBitmap))
+                        val matches = previewBitmap.sameAs(referenceBitmap)
+                        var detail = ""
+                        if (!matches) {
+                            var differingPixels = 0
+                            var firstDifference: String? = null
+                            for (y in 0 until height) for (x in 0 until width) {
+                                val previewPixel = previewBitmap.getPixel(x, y)
+                                val referencePixel = referenceBitmap.getPixel(x, y)
+                                if (previewPixel != referencePixel) {
+                                    differingPixels++
+                                    if (firstDifference == null) {
+                                        firstDifference = "($x, $y): preview=0x${previewPixel.toUInt().toString(16)} reference=0x${referencePixel.toUInt().toString(16)}"
+                                    }
+                                }
+                            }
+                            fun imageViewDetails(view: View): String {
+                                val image = view.findViewById<android.widget.ImageView>(R.id.home_assistant)
+                                return if (image == null) "missing" else {
+                                    val bounds = android.graphics.Rect().also(image.drawable::copyBounds)
+                                    val values = FloatArray(9).also(image.imageMatrix::getValues)
+                                    "bounds=${image.left},${image.top},${image.right},${image.bottom}, " +
+                                        "padding=${image.paddingLeft},${image.paddingTop},${image.paddingRight},${image.paddingBottom}, " +
+                                        "drawableBounds=$bounds, imageMatrix=${values.contentToString()}"
+                                }
+                            }
+                            detail = "; differingPixels=$differingPixels, firstDifference=$firstDifference; " +
+                                "previewAssistant={${imageViewDetails(preview)}}, " +
+                                "referenceAssistant={${imageViewDetails(reference)}}"
+                        }
+                        assertTrue("The editor preview must match the real Home renderer$detail", matches)
+                    } finally {
+                        previewBitmap.recycle()
+                        referenceBitmap.recycle()
+                    }
+                }
+                assertEquals(HomeSearchAppearance(50, true, true, 8), styles.homeSearchAppearance)
+                assertEquals(drawerAppearance, DrawerPreferences(context).searchAppearance)
+                scenario.recreate()
+                val restoredWireframe = requireNotNull(
+                    reveal(automation, forward = false, maxAttempts = 32) { switchRow(wireframeLabel) },
+                )
+                assertTrue(restoredWireframe.isChecked)
+                assertEquals(HomeSearchAppearance(50, true, true, 8), styles.homeSearchAppearance)
+                assertTrue(requireNotNull(back()).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                assertTrue("Back must restore the Home reading position", until {
+                    gear()?.let { Rect().also(it::getBoundsInScreen) == before } == true
+                })
+                assertEquals(HomeSearchBarPlacement.ABOVE_DOCK, WorkspacePreferences(context).searchBarPlacement)
+                assertEquals(Color.BLACK, styles.get(StyleSurface.HOME_SEARCH).text)
+                assertTrue(until {
+                    placement()?.let { AccessibilityNodeInfoCompat.wrap(it).stateDescription?.toString() } == above
+                })
+                assertTrue(requireNotNull(gear()).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                assertTrue(until { back() != null })
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                assertTrue("System Back must also return to Home", until {
+                    gear()?.let { Rect().also(it::getBoundsInScreen) == before } == true
+                })
+                val restoredOptions = requireNotNull(reveal(automation, forward = false, maxAttempts = 32) { options() })
+                assertEquals(context.getString(R.string.settings_group_expanded),
+                    AccessibilityNodeInfoCompat.wrap(restoredOptions).stateDescription?.toString())
+            }
+        } finally {
+            restoreSettingsValues(raw, (raw.all.keys.filter(::affected) + saved.keys).distinct(), saved)
+        }
+    }
+
+    @Test
+    fun homeSearchAppearanceRestoresTheSearchHighlight() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val automation = instrumentation.uiAutomation
+        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+            fun root() = automation.freshGridRoot()
+            val title = context.getString(R.string.settings_search_bar)
+            val match = context.getString(R.string.settings_search_match)
+            assertTrue(until { root()?.findVisible { it.isEditable }?.setQuery(title) == true })
+            val resultVisible = until { root()?.findVisibleClickableLabel(title) != null }
+            val result = requireNotNull(if (resultVisible) root()?.findVisibleClickableLabel(title) else reveal(automation, maxAttempts = 32) { root()?.findVisibleClickableLabel(title) })
+            assertTrue(result.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            hideFixtureIme(scenario)
+            automation.waitForIdle(250, 4_000)
+            requireNotNull(reveal(automation, maxAttempts = 32) {
+                root()?.findVisible { it.text?.toString() == match }
+            }) { "Could not reveal initial search-match text: ${automation.visibleFixtureTree()}" }
+            val gear = requireNotNull(reveal(automation, maxAttempts = 32) {
+                root()?.findVisible { it.isClickable && it.contentDescription?.toString() == context.getString(R.string.settings_home_search_appearance) }
+            })
+            val before = Rect().also(gear::getBoundsInScreen)
+            assertTrue(gear.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            assertTrue(until {
+                root()?.findVisible { it.contentDescription?.toString() == context.getString(R.string.settings_dock_back_to_home) } != null
+            })
+            scenario.recreate()
+            assertTrue(until {
+                root()?.findVisible { it.contentDescription?.toString() == context.getString(R.string.settings_dock_back_to_home) } != null
+            })
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            val restored = until {
+                root()?.findVisible {
+                    it.isClickable && it.contentDescription?.toString() == context.getString(R.string.settings_home_search_appearance)
+                }?.let { Rect().also(it::getBoundsInScreen) == before } == true
+            }
+            assertTrue(
+                if (restored) "" else "Returning from the editor must retain the original search target and reading position: " +
+                    "expected gear=$before\n${automation.visibleFixtureTree()}",
+                restored,
+            )
+            requireNotNull(reveal(automation, forward = false, maxAttempts = 32) {
+                root()?.findVisible { it.text?.toString() == match }
+            })
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            val labelDetail = context.getString(R.string.settings_label_shadow_detail)
+            assertTrue(until { root()?.findVisible { it.isEditable }?.setQuery(labelDetail) == true })
+            val shadowLabel = context.getString(R.string.settings_label_shadow)
+            val labelResultVisible = until { root()?.findVisibleClickableLabel(shadowLabel) != null }
+            val labelResult = requireNotNull(if (labelResultVisible) root()?.findVisibleClickableLabel(shadowLabel) else reveal(automation, maxAttempts = 32) {
+                root()?.findVisibleClickableLabel(shadowLabel)
+            })
+            assertTrue(labelResult.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            assertTrue(until { root()?.findVisible { it.text?.toString() == match } != null })
+            val options = requireNotNull(reveal(automation, forward = false, maxAttempts = 32) {
+                root()?.findVisible {
+                    it.contentDescription?.toString() == context.getString(R.string.settings_label_options)
+                }?.let { node -> generateSequence(node) { it.parent }.firstOrNull { it.isClickable } }
+            })
+            assertEquals(context.getString(R.string.settings_group_expanded),
+                AccessibilityNodeInfoCompat.wrap(options).stateDescription?.toString())
+        }
+    }
+
+    @Test
+    fun homeSearchAppearanceStillReturnsToStyleWhenOpenedFromStyle() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val automation = instrumentation.uiAutomation
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("vesna://settings/home-screen"))
+            .setClass(context, SettingsActivity::class.java)
+        ActivityScenario.launch<SettingsActivity>(intent).use {
+            fun root() = automation.freshGridRoot()
+            val gear = requireNotNull(reveal(automation, maxAttempts = 32) {
+                root()?.findVisible {
+                    it.isClickable && it.contentDescription?.toString() == context.getString(R.string.settings_home_search_appearance)
+                }
+            })
+            assertTrue(gear.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            val homeBack = context.getString(R.string.settings_dock_back_to_home)
+            assertTrue(until { root()?.findVisible { it.isClickable && it.contentDescription?.toString() == homeBack } != null })
+            assertTrue(requireNotNull(root()?.findVisible { it.isClickable && it.contentDescription?.toString() == homeBack })
+                .performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            assertTrue(until {
+                root()?.findVisible { it.isClickable && it.contentDescription?.toString() == context.getString(R.string.settings_home_search_appearance) } != null
+            })
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            val styleTab = context.getString(R.string.settings_tab_style)
+            assertTrue(until { root()?.findVisibleClickableLabel(styleTab) != null })
+            assertTrue(requireNotNull(root()?.findVisibleClickableLabel(styleTab)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            val editor = requireNotNull(reveal(automation, maxAttempts = 32) {
+                root()?.findVisibleClickableLabel(context.getString(R.string.settings_style_home_search))
+            })
+            assertTrue(editor.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            val backLabel = context.getString(R.string.settings_style_back)
+            assertTrue(until { root()?.findVisible { it.isClickable && it.contentDescription?.toString() == backLabel } != null })
+            assertTrue(requireNotNull(root()?.findVisible { it.isClickable && it.contentDescription?.toString() == backLabel })
+                .performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            assertTrue(until { root()?.findVisibleSelectedLabel(styleTab) != null })
+        }
+    }
+
+    @Test
+    fun homeSearchAppearanceEditorFitsLandscapeWithLargeTextAndRtl() =
+        InstrumentationRegistry.getInstrumentation().uiAutomation.withFocusedSettingsWindow {
+          val instrumentation = InstrumentationRegistry.getInstrumentation()
+          val target = instrumentation.targetContext
+          val automation = instrumentation.uiAutomation
+          val file = "home-search-landscape-${java.util.UUID.randomUUID()}"
+          try {
+              for (direction in listOf(LayoutDirection.Ltr, LayoutDirection.Rtl)) {
+                  lateinit var isolated: Context
+                  ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+                      scenario.onActivity { activity ->
+                          isolated = object : android.content.ContextWrapper(activity) {
+                              override fun getSharedPreferences(name: String?, mode: Int) = activity.getSharedPreferences(file, mode)
+                          }
+                          val configuration = Configuration(activity.resources.configuration).apply {
+                              orientation = Configuration.ORIENTATION_LANDSCAPE
+                              fontScale = 2f
+                          }
+                          activity.setContent {
+                              CompositionLocalProvider(
+                                  LocalContext provides isolated,
+                                  LocalConfiguration provides configuration,
+                                  LocalDensity provides Density(activity.resources.displayMetrics.density, 2f),
+                                  LocalLayoutDirection provides direction,
+                              ) {
+                                  VesnaTheme(dark = direction == LayoutDirection.Rtl) {
+                                      Box(Modifier.width(260.dp).height(300.dp)) {
+                                          SurfaceStyleEditor(
+                                              surface = StyleSurface.HOME_SEARCH,
+                                              title = R.string.settings_style_home_search,
+                                              style = SurfaceStyle(), legacyStyle = null,
+                                              role = StyleColorRole.SURFACE, onRoleChange = {},
+                                              palette = LauncherPalette.VESNA,
+                                              themeMode = if (direction == LayoutDirection.Rtl) ThemeMode.DARK else ThemeMode.LIGHT,
+                                              drawerBackground = DrawerBackgroundMode.THEME,
+                                              apps = emptyList(), onColorChange = { _, _ -> },
+                                              onMinimumTextToneDifferenceChange = {},
+                                              openHomeAppearance = true, modifier = Modifier.fillMaxSize(),
+                                          )
+                                      }
+                                  }
+                              }
+                          }
+                      }
+                      assertTrue(until {
+                          var ready = false
+                          scenario.onActivity { activity ->
+                              val preview = activity.window.decorView.findViewWithTag<android.widget.LinearLayout>("home-search-style-preview")
+                              ready = preview != null && preview.width > 0 && preview.height > 0
+                          }
+                          ready
+                      })
+                      scenario.onActivity { activity ->
+                          val preview = requireNotNull(activity.window.decorView.findViewWithTag<android.widget.LinearLayout>("home-search-style-preview"))
+                          val minimum = (48 * activity.resources.displayMetrics.density + .5f).toInt()
+                          assertEquals(android.widget.LinearLayout.VERTICAL, preview.orientation)
+                          assertEquals(minimum, preview.width)
+                          val inset = (dev.vladon.vesna.launcher.ui.LANDSCAPE_SEARCH_SURFACE_INSET_DP * activity.resources.displayMetrics.density + .5f).toInt()
+                          val background = preview.background as android.graphics.drawable.LayerDrawable
+                          assertEquals(inset, background.getLayerInsetLeft(0))
+                          assertEquals(inset, background.getLayerInsetRight(0))
+                      }
+                      fun root() = automation.freshGridRoot()
+                      fun slider() = root()?.findVisible {
+                          it.rangeInfo != null && it.contentDescription?.toString() == target.getString(R.string.settings_drawer_search_transparency)
+                      }
+                      fun step(id: Int) = root()?.findVisible { it.contentDescription?.toString() == target.getString(id) }
+                      val minimum = (48 * target.resources.displayMetrics.density).toInt() - 1
+                      fun bounds(node: AccessibilityNodeInfo) = Rect().also(node::getBoundsInScreen)
+                      val track = requireNotNull(reveal(automation, maxAttempts = 32) {
+                          val viewport = root()?.findVisible { it.isScrollable } ?: return@reveal null
+                          val viewportBounds = bounds(viewport)
+                          val track = slider() ?: return@reveal null
+                          val minus = step(R.string.settings_drawer_search_transparency_decrease) ?: return@reveal null
+                          val plus = step(R.string.settings_drawer_search_transparency_increase) ?: return@reveal null
+                          listOf(track, minus, plus).takeIf { nodes -> nodes.all { node ->
+                              val area = bounds(node)
+                              area.width() >= minimum && area.height() >= minimum &&
+                                  area.top >= viewportBounds.top && area.bottom <= viewportBounds.bottom
+                          } }?.let { track }
+                      }) { "Could not reveal full transparency targets: ${automation.visibleFixtureTree()}" }
+                      val minus = requireNotNull(step(R.string.settings_drawer_search_transparency_decrease))
+                      val plus = requireNotNull(step(R.string.settings_drawer_search_transparency_increase))
+                      for (node in listOf(track, minus, plus)) {
+                          val area = bounds(node)
+                          assertTrue(area.width() >= minimum && area.height() >= minimum)
+                      }
+                      if (direction == LayoutDirection.Ltr) assertTrue(bounds(minus).right <= bounds(plus).left)
+                      else assertTrue(bounds(plus).right <= bounds(minus).left)
+                      assertTrue(track.performAction(
+                          AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id,
+                          Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, 60f) },
+                      ))
+                      assertTrue(until { SurfaceStylePreferences(isolated).homeSearchAppearance.transparency == 60 })
+                      assertTrue(until {
+                          var applied = false
+                          scenario.onActivity { activity ->
+                              val preview = activity.window.decorView.findViewWithTag<android.widget.LinearLayout>("home-search-style-preview")
+                              val icon = preview?.findViewById<ImageView>(R.id.home_search_icon)
+                              applied = icon?.background != null
+                          }
+                          applied
+                      })
+                      val preferences = SurfaceStylePreferences(isolated)
+                      val drawerOptions = DrawerPreferences(isolated).barOptions
+                      fun option(icon: HomeSearchIcon): AccessibilityNodeInfo? =
+                          root()?.findVisible { it.contentDescription?.toString() == isolated.getString(icon.title) }
+                              ?.let { node -> generateSequence(node) { it.parent }.firstOrNull { it.isVisibleToUser && it.isCheckable } }
+                      fun fullOption(icon: HomeSearchIcon): AccessibilityNodeInfo? = option(icon)?.takeIf {
+                          val area = bounds(it)
+                          area.width() >= minimum && area.height() >= minimum
+                      }
+                      fun iconPixels(): Bitmap {
+                          var bitmap: Bitmap? = null
+                          scenario.onActivity { activity ->
+                              val image = requireNotNull(activity.window.decorView.findViewWithTag<View>("home-search-style-preview")
+                                  .findViewById<android.widget.ImageView>(R.id.home_search_icon))
+                              bitmap = Bitmap.createBitmap(image.width, image.height, Bitmap.Config.ARGB_8888).also { image.draw(Canvas(it)) }
+                          }
+                          return requireNotNull(bitmap)
+                      }
+                      val beforeIcon = iconPixels()
+                      val defaultOption = requireNotNull(reveal(automation, maxAttempts = 32) { fullOption(HomeSearchIcon.DEFAULT) }) {
+                          "Default icon is missing: ${automation.visibleFixtureTree()}"
+                      }
+                      assertTrue("The default icon must initially be selected", defaultOption.isChecked)
+                      for ((index, choice) in (HomeSearchIcon.entries.drop(1) + HomeSearchIcon.DEFAULT).withIndex()) {
+                          val node = requireNotNull(reveal(automation, maxAttempts = 32) { fullOption(choice) }) {
+                              "Icon $choice is missing: ${automation.visibleFixtureTree()}"
+                          }
+                          val area = bounds(node)
+                          assertTrue(area.width() >= minimum && area.height() >= minimum)
+                          assertTrue("An unselected icon must be actionable", !node.isChecked && node.isClickable)
+                          assertTrue(node.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                          assertTrue(until { preferences.homeSearchOptions.icon == choice && option(choice)?.isChecked == true })
+                          if (index == 0) {
+                              val selectedIcon = iconPixels()
+                              try { assertFalse("Selecting an icon must update the preview", beforeIcon.sameAs(selectedIcon)) }
+                              finally { selectedIcon.recycle() }
+                          }
+                      }
+                      fun monochrome() = root()?.findVisible {
+                          it.text?.toString() == isolated.getString(R.string.drawer_bar_monochrome) ||
+                              it.contentDescription?.toString() == isolated.getString(R.string.drawer_bar_monochrome)
+                      }?.let { node -> generateSequence(node) { it.parent }.firstOrNull { it.isCheckable && it.isClickable } }
+                      val mono = requireNotNull(reveal(automation, maxAttempts = 32) { monochrome() })
+                      assertTrue(mono.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                      assertTrue(until { preferences.homeSearchOptions.monochrome && monochrome()?.isChecked == true })
+                      assertTrue(until {
+                          var tinted = false
+                          scenario.onActivity { activity ->
+                              val preview = activity.window.decorView.findViewWithTag<View>("home-search-style-preview")
+                              val image = preview?.findViewById<android.widget.ImageView>(R.id.home_assistant)
+                              tinted = image?.imageTintList != null
+                          }
+                          tinted
+                      })
+                      assertEquals(drawerOptions, DrawerPreferences(isolated).barOptions)
+                      scenario.onActivity { preferences.homeSearchOptions = HomeSearchOptions.Default }
+                      requireNotNull(reveal(automation, forward = false, maxAttempts = 32) {
+                          fullOption(HomeSearchIcon.DEFAULT)
+                      })
+                      assertTrue(until {
+                          var restored = false
+                          scenario.onActivity { activity ->
+                              val preview = activity.window.decorView.findViewWithTag<View>("home-search-style-preview")
+                              val assistant = preview?.findViewById<ImageView>(R.id.home_assistant)
+                              restored = assistant != null && assistant.imageTintList == null &&
+                                  preferences.homeSearchOptions == HomeSearchOptions.Default
+                          }
+                          restored && option(HomeSearchIcon.DEFAULT)?.isChecked == true
+                      })
+                      val restoredIcon = iconPixels()
+                      try {
+                          assertTrue("Restoring the default icon must restore the preview", beforeIcon.sameAs(restoredIcon))
+                      } finally {
+                          beforeIcon.recycle()
+                          restoredIcon.recycle()
+                      }
+                  }
+                  target.getSharedPreferences(file, Context.MODE_PRIVATE).edit().clear().commit()
+              }
+          } finally {
+              target.deleteSharedPreferences(file)
+          }
+      }
+
+    @Test
+    fun homeSearchPlacementAndAppearanceFitNarrowLargeTextInBothDirections() = InstrumentationRegistry.getInstrumentation().uiAutomation.withFocusedSettingsWindow {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val automation = instrumentation.uiAutomation
+        for (language in listOf("en", "ru")) {
+            for (direction in listOf(LayoutDirection.Ltr, LayoutDirection.Rtl)) {
+                val placement = mutableStateOf(HomeSearchBarPlacement.BELOW_DOCK)
+                val destination = AtomicReference<SettingsPage?>(null)
+                ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+                    lateinit var localized: Context
+                    scenario.onActivity { activity ->
+                        localized = activity.createConfigurationContext(Configuration(activity.resources.configuration).apply {
+                            setLocale(Locale.forLanguageTag(language))
+                            fontScale = 2f
+                            setLayoutDirection(if (direction == LayoutDirection.Rtl) Locale.forLanguageTag("ar") else Locale.ENGLISH)
+                        })
+                    }
+                    composeGridFixture(
+                        scenario, grid = mutableStateOf(null), height = mutableStateOf(600.dp),
+                        width = 260.dp, fontScale = 2f, direction = direction,
+                        dark = direction == LayoutDirection.Rtl,
+                        searchTarget = R.string.settings_search_bar,
+                        screenContext = localized, homeSearchPlacement = placement,
+                        onNavigate = { page, _ -> destination.set(page) },
+                    ) { GridResizeResult.APPLIED }
+                    hideFixtureIme(scenario)
+                    fun root() = automation.freshGridRoot()
+                    fun bounds(node: AccessibilityNodeInfo) = Rect().also(node::getBoundsInScreen)
+                    fun choice() = root()?.findVisible {
+                        it.isClickable && it.contentDescription?.toString() == localized.getString(R.string.settings_search_bar)
+                    }
+                    fun gear() = root()?.findVisible {
+                        it.isClickable && it.contentDescription?.toString() == localized.getString(R.string.settings_home_search_appearance)
+                    }
+                    val minimum = (48 * context.resources.displayMetrics.density).roundToInt() - 1
+                    requireNotNull(reveal(automation, maxAttempts = 32) {
+                        val viewport = root()?.findVisible { it.isScrollable } ?: return@reveal null
+                        val selected = choice() ?: return@reveal null
+                        val settings = gear() ?: return@reveal null
+                        val area = bounds(viewport)
+                        settings.takeIf { area.contains(bounds(selected)) && area.contains(bounds(settings)) }
+                    }) { "Placement and appearance must fit together ($language, $direction): ${automation.visibleFixtureTree()}" }
+                    val selected = requireNotNull(choice())
+                    val settingsWindowId = selected.windowId
+                    val settings = requireNotNull(gear())
+                    val selectionBounds = bounds(selected)
+                    val gearBounds = bounds(settings)
+                    assertTrue(selectionBounds.width() >= minimum && selectionBounds.height() >= minimum)
+                    assertTrue(gearBounds.width() >= minimum && gearBounds.height() >= minimum)
+                    if (direction == LayoutDirection.Ltr) assertTrue(selectionBounds.right <= gearBounds.left)
+                    else assertTrue(gearBounds.right <= selectionBounds.left)
+                    assertEquals(localized.getString(R.string.settings_search_bar_below),
+                        AccessibilityNodeInfoCompat.wrap(selected).stateDescription?.toString())
+                    if (language == "ru") assertTrue("Long Russian choice must wrap without clipping", selectionBounds.height() > minimum)
+                    assertTrue(requireNotNull(choice()).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                    fun option(label: String) = root()?.findVisible {
+                        it.windowId != settingsWindowId &&
+                            (it.contentDescription?.toString() == label || it.text?.toString() == label)
+                    }?.let { node -> generateSequence(node) { it.parent }.firstOrNull { it.isVisibleToUser && it.isClickable } }
+                    fun choose(label: String) {
+                        fun readyOption() = option(label)?.takeIf {
+                            val optionBounds = bounds(it)
+                            optionBounds.width() >= minimum && optionBounds.height() >= minimum
+                        }
+                        val visible = until { readyOption() != null }
+                        if (!visible) requireNotNull(reveal(automation, maxAttempts = 16) { readyOption() }) {
+                            "Option $label is missing or clipped ($language, $direction): ${automation.visibleFixtureTree()}"
+                        }
+                        if (language == "ru" && label == localized.getString(R.string.settings_search_bar_above)) {
+                            assertTrue("Localized large-font option must not be clipped ($language, $direction)", until {
+                                readyOption()?.let { bounds(it).height() > minimum } == true
+                            })
+                        }
+                        assertTrue("Option $label must be actionable ($language, $direction)", until {
+                            option(label)?.let { it.refresh() && it.isEnabled && it.performAction(AccessibilityNodeInfo.ACTION_CLICK) } == true
+                        })
+                    }
+                    val above = localized.getString(R.string.settings_search_bar_above)
+                    choose(above)
+                    assertTrue("Placement value did not update to ABOVE_DOCK ($language, $direction): ${automation.visibleFixtureTree()}",
+                        until { placement.value == HomeSearchBarPlacement.ABOVE_DOCK })
+                    awaitSettingsWindow(scenario, automation, settingsWindowId)
+                    val aboveChoice = reveal(automation, maxAttempts = 32) { choice() }
+                        ?: reveal(automation, forward = false, maxAttempts = 32) { choice() }
+                    assertTrue("Placement state did not update to above ($language, $direction): value=${placement.value}, choice=${aboveChoice?.let { AccessibilityNodeInfoCompat.wrap(it).stateDescription }}\n${automation.visibleFixtureTree()}",
+                        aboveChoice?.let { AccessibilityNodeInfoCompat.wrap(it).stateDescription?.toString() } == above)
+                    assertTrue(requireNotNull(choice()).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                    val off = localized.getString(R.string.settings_search_bar_off)
+                    choose(off)
+                    assertTrue("Placement value did not update to OFF ($language, $direction): ${automation.visibleFixtureTree()}",
+                        until { placement.value == HomeSearchBarPlacement.OFF })
+                    awaitSettingsWindow(scenario, automation, settingsWindowId)
+                    val offChoice = reveal(automation, maxAttempts = 32) { choice() }
+                        ?: reveal(automation, forward = false, maxAttempts = 32) { choice() }
+                    assertTrue("Placement state did not update to off ($language, $direction): value=${placement.value}, choice=${offChoice?.let { AccessibilityNodeInfoCompat.wrap(it).stateDescription }}\n${automation.visibleFixtureTree()}",
+                        offChoice?.let { AccessibilityNodeInfoCompat.wrap(it).stateDescription?.toString() } == off)
+                    requireNotNull(
+                        reveal(automation, maxAttempts = 32) { gear() }
+                            ?: reveal(automation, forward = false, maxAttempts = 32) { gear() },
+                    )
+                    var wasInTouchMode = false
+                    scenario.onActivity { wasInTouchMode = it.window.decorView.isInTouchMode }
+                    try {
+                        instrumentation.setInTouchMode(false)
+                        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_TAB)
+                        assertTrue("Settings window must have focus outside touch mode", until {
+                            var focusedOutsideTouchMode = false
+                            scenario.onActivity { activity ->
+                                val decor = activity.window.decorView
+                                focusedOutsideTouchMode = decor.hasWindowFocus() && !decor.isInTouchMode
+                            }
+                            focusedOutsideTouchMode
+                        })
+                        assertTrue("Appearance must accept keyboard focus", until {
+                            val node = gear() ?: return@until false
+                            node.isFocusable && (node.isFocused || node.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+                        })
+                        val retainedFocus = until { gear()?.isFocused == true }
+                        assertTrue(
+                            if (retainedFocus) "" else "Appearance must retain keyboard focus ($language, $direction): ${automation.visibleFixtureTree()}",
+                            retainedFocus,
+                        )
+                        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER)
+                        assertTrue("Enter must open the appearance editor", until {
+                            destination.get() == SettingsPage.STYLE_HOME_SEARCH
+                        })
+                        destination.set(null)
+                    } finally {
+                        instrumentation.setInTouchMode(wasInTouchMode)
+                    }
+                    val appearance = requireNotNull(
+                        reveal(automation, maxAttempts = 32) { gear() }
+                            ?: reveal(automation, forward = false, maxAttempts = 32) { gear() },
+                    )
+                    assertTrue(appearance.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                    assertEquals(SettingsPage.STYLE_HOME_SEARCH, destination.get())
+                }
+            }
         }
     }
 
@@ -1914,10 +2654,11 @@ class SettingsSearchLayoutTest {
             assertTrue(bounds(up).bottom <= preview.top)
             assertTrue(preview.bottom <= bounds(requireNotNull(viewport())).top)
             assertTrue(root()?.findVisible { it.text?.toString() == app.label } == null)
-            requireNotNull(reveal(automation, maxAttempts = 24) {
-                root()?.findVisible {
-                    it.text?.lineSequence()?.any { line -> line == context.getString(R.string.settings_drawer_close_on_launch) } == true
-                }
+            val advanced = context.getString(R.string.settings_drawer_advanced)
+            val group = requireNotNull(reveal(automation, maxAttempts = 48) { root()?.findVisibleClickableLabel(advanced) })
+            assertTrue(group.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            requireNotNull(reveal(automation, maxAttempts = 48) {
+                root()?.findVisibleClickableLabel(context.getString(R.string.settings_drawer_close_on_launch))?.takeIf { it.isCheckable }
             })
             assertEquals(preview, previewTileBounds(scenario))
         }
@@ -1932,10 +2673,15 @@ class SettingsSearchLayoutTest {
             .setClass(context, SettingsActivity::class.java)
         val title = context.getString(R.string.settings_drawer_background)
         ActivityScenario.launch<SettingsActivity>(intent).use { scenario ->
+            val advanced = context.getString(R.string.settings_drawer_advanced)
+            val group = requireNotNull(reveal(automation, maxAttempts = 48) {
+                automation.freshGridRoot()?.findVisibleClickableLabel(advanced)
+            })
+            assertTrue(group.performAction(AccessibilityNodeInfo.ACTION_CLICK))
             fun heading() = automation.freshGridRoot()?.findVisible { node ->
                 node.text?.lineSequence()?.any { it == title } == true
             }
-            val before = Rect().also(requireNotNull(reveal(automation, maxAttempts = 24) { heading() })::getBoundsInScreen)
+            val before = Rect().also(requireNotNull(reveal(automation, maxAttempts = 48) { heading() })::getBoundsInScreen)
             scenario.recreate()
             assertTrue("The recreated drawer settings should preserve the reading position", until {
                 heading()?.let { Rect().also(it::getBoundsInScreen) == before } == true
@@ -1950,7 +2696,7 @@ class SettingsSearchLayoutTest {
         val automation = instrumentation.uiAutomation
         val height = mutableStateOf(520.dp)
         val label = context.getString(R.string.settings_widget_corner_radius)
-        val lastTitle = context.getString(R.string.settings_layout_nova)
+        val lastTitle = context.getString(R.string.settings_reset)
         ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
             composeGridFixture(scenario, mutableStateOf<GridCanvas?>(GridCanvas.DEFAULT), height, 260.dp, 2f, labelScale = 150, iconScale = 150) {
                 GridResizeResult.APPLIED
@@ -2042,7 +2788,7 @@ class SettingsSearchLayoutTest {
             }
             var attempts = 0
             var lastFrame = frame()
-            while (last() == null && attempts < 120) {
+            while (last() == null && attempts < 160) {
                 attempts++
                 val scroll = requireNotNull(viewport())
                 val before = frame()
@@ -2582,6 +3328,154 @@ class SettingsSearchLayoutTest {
     }
 
     @Test
+    fun systemSearchAndResultsUseDistinctReadableWallpaperLayers() {
+        assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val automation = instrumentation.uiAutomation
+        val context = instrumentation.targetContext
+        val query = context.getString(R.string.settings_home_orientation)
+        for (dark in listOf(false, true)) {
+            val resolved = loadPalette(context, LauncherPalette.SYSTEM)
+            val colors = settingsBaseColors(dark, LauncherPalette.SYSTEM, resolved, context).withSettingsStyle(SurfaceStyle())
+            val scheme = mutableStateOf(colors)
+            ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+                composeGridFixture(
+                    scenario, grid = mutableStateOf(null), height = mutableStateOf(700.dp),
+                    width = 360.dp, page = SettingsPage.ROOT, dark = dark,
+                    palette = LauncherPalette.SYSTEM, settingsColorsState = scheme,
+                    queryState = mutableStateOf(query), defaultHome = mutableStateOf(DefaultHomeState.ACTIVE),
+                ) { GridResizeResult.APPLIED }
+                hideFixtureIme(scenario)
+                fun fills(): Pair<Int, Int>? {
+                    val root = automation.freshGridRoot() ?: return null
+                    val editor = root.findVisible { it.isEditable } ?: return null
+                    val card = root.findVisibleClickableLabel(query) ?: return null
+                    val editorBounds = Rect().also(editor::getBoundsInScreen)
+                    val cardBounds = Rect().also(card::getBoundsInScreen)
+                    if (editorBounds.isEmpty || cardBounds.isEmpty) return null
+                    val expected = settingsSystemChrome(scheme.value, SurfaceStyle(), LauncherPalette.SYSTEM) ?: return null
+                    val image = automation.takeScreenshot() ?: return null
+                    try {
+                        val density = context.resources.displayMetrics.density
+                        val horizontal = (16 * density).roundToInt()
+                        val vertical = (8 * density).roundToInt()
+                        fun sample(bounds: Rect, color: Int): Int? {
+                            val left = (bounds.left + horizontal).coerceIn(0, image.width)
+                            val right = (bounds.right - horizontal).coerceIn(0, image.width)
+                            val top = (bounds.top + vertical).coerceIn(0, image.height)
+                            val bottom = (bounds.bottom - vertical).coerceIn(0, image.height)
+                            if (right <= left || bottom <= top) return null
+                            var matches = 0
+                            var red = 0L
+                            var green = 0L
+                            var blue = 0L
+                            for (row in 0 until 10) for (column in 0 until 10) {
+                                val x = left + (right - left - 1) * column / 9
+                                val y = top + (bottom - top - 1) * row / 9
+                                val pixel = image.getPixel(x, y)
+                                if (Color.alpha(pixel) == 255 &&
+                                    kotlin.math.abs(Color.red(pixel) - Color.red(color)) <= 3 &&
+                                    kotlin.math.abs(Color.green(pixel) - Color.green(color)) <= 3 &&
+                                    kotlin.math.abs(Color.blue(pixel) - Color.blue(color)) <= 3) {
+                                    matches++
+                                    red += Color.red(pixel)
+                                    green += Color.green(pixel)
+                                    blue += Color.blue(pixel)
+                                }
+                            }
+                            if (matches < 75) return null
+                            return Color.rgb((red / matches).toInt(), (green / matches).toInt(), (blue / matches).toInt())
+                        }
+                        return (sample(editorBounds, expected.search.toArgb()) ?: return null) to
+                            (sample(cardBounds, expected.result.toArgb()) ?: return null)
+                    } finally {
+                        image.recycle()
+                    }
+                }
+                var initial: Pair<Int, Int>? = null
+                var previous: Pair<Int, Int>? = null
+                assertTrue("System search and result fills must be visible and distinct (dark=$dark)", until {
+                    val sampled = fills()?.takeIf { it.first != it.second }
+                    val stable = sampled != null && sampled == previous
+                    previous = sampled
+                    if (stable) initial = sampled
+                    stable
+                })
+                for (fill in listOf(requireNotNull(initial).first, requireNotNull(initial).second)) {
+                    for (ink in listOf(colors.onSurface, colors.onSurfaceVariant, colors.primary, colors.secondary)) {
+                        assertTrue("System layer must have readable contrast (dark=$dark, fill=$fill, ink=$ink)",
+                            ColorUtils.calculateContrast(ink.toArgb(), fill) >= 4.5)
+                    }
+                }
+                scenario.onActivity {
+                    scheme.value = colors.copy(primary = seedPalette(0xFFAE3728.toInt(), dark).primary)
+                }
+                val before = requireNotNull(initial)
+                previous = null
+                var changed: Pair<Int, Int>? = null
+                assertTrue("Both System layers must update and remain distinct (dark=$dark)", until {
+                    val sampled = fills()?.takeIf {
+                        it.first != before.first && it.second != before.second && it.first != it.second
+                    }
+                    val stable = sampled != null && sampled == previous
+                    previous = sampled
+                    if (stable) changed = sampled
+                    stable
+                })
+                for (fill in listOf(requireNotNull(changed).first, requireNotNull(changed).second)) {
+                    for (ink in listOf(scheme.value.onSurface, scheme.value.onSurfaceVariant, scheme.value.primary, scheme.value.secondary)) {
+                        assertTrue("Changed System layer must have readable contrast (dark=$dark, fill=$fill, ink=$ink)",
+                            ColorUtils.calculateContrast(ink.toArgb(), fill) >= 4.5)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun rootSystemDirectoryRendersSystemTitleAndIconInBothThemes() {
+        assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val automation = instrumentation.uiAutomation
+        val context = instrumentation.targetContext
+        for (dark in listOf(false, true)) {
+            val resolved = loadPalette(context, LauncherPalette.SYSTEM)
+            val colors = settingsBaseColors(dark, LauncherPalette.SYSTEM, resolved, context).withSettingsStyle(SurfaceStyle())
+            ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+                lateinit var appName: String
+                scenario.onActivity { appName = it.getString(R.string.app_name) }
+                composeGridFixture(
+                    scenario, grid = mutableStateOf(null), height = mutableStateOf(700.dp),
+                    width = 360.dp, page = SettingsPage.ROOT, dark = dark,
+                    palette = LauncherPalette.SYSTEM, settingsColors = colors,
+                    defaultHome = mutableStateOf(DefaultHomeState.ACTIVE),
+                ) { GridResizeResult.APPLIED }
+                hideFixtureIme(scenario)
+                fun rendersInk(expectedInk: Int, search: Boolean): Boolean {
+                    val node = automation.freshGridRoot()?.findVisible {
+                        if (search) it.isEditable else it.text?.lineSequence()?.any { line -> line == appName } == true
+                    } ?: return false
+                    val bounds = Rect().also(node::getBoundsInScreen)
+                    if (search) bounds.right = bounds.left + bounds.width() / 3
+                    val bitmap = automation.takeScreenshot() ?: return false
+                    try {
+                        if (!bounds.intersect(0, 0, bitmap.width, bitmap.height)) return false
+                        var matches = 0
+                        for (y in bounds.top until bounds.bottom) for (x in bounds.left until bounds.right) {
+                            if (bitmap.getPixel(x, y) == expectedInk && ++matches >= 3) return true
+                        }
+                        return false
+                    } finally {
+                        bitmap.recycle()
+                    }
+                }
+                assertTrue("System title ink must render (dark=$dark)", until { rendersInk(colors.onSurface.toArgb(), false) })
+                assertTrue("System search icon ink must render (dark=$dark)", until { rendersInk(colors.primary.toArgb(), true) })
+            }
+        }
+    }
+
+    @Test
     fun rootDirectoryTextHonorsSettingsOverridesInBothThemes() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val automation = instrumentation.uiAutomation
@@ -2658,6 +3552,46 @@ class SettingsSearchLayoutTest {
                     instrumentation.setInTouchMode(wasInTouchMode)
                 }
             }
+        }
+    }
+
+    @Test
+    fun rootDefaultHomeWarningRemainsAccessibleOnNarrowDarkRtlWithLargeText() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val automation = instrumentation.uiAutomation
+        val context = instrumentation.targetContext
+        val title = context.getString(R.string.settings_default_home_warning)
+        val summary = context.getString(R.string.settings_default_home_setup)
+        val calls = AtomicInteger()
+        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+            composeGridFixture(
+                scenario, grid = mutableStateOf(null), height = mutableStateOf(700.dp),
+                width = 260.dp, fontScale = 2f, page = SettingsPage.ROOT,
+                direction = LayoutDirection.Rtl, dark = true,
+                defaultHome = mutableStateOf(DefaultHomeState.AVAILABLE),
+                onSetDefaultHome = { calls.incrementAndGet() },
+            ) { GridResizeResult.APPLIED }
+            hideFixtureIme(scenario)
+            fun label(text: String) = automation.freshGridRoot()?.findVisible {
+                it.text?.toString()?.contains(text) == true
+            }
+            assertTrue("Warning title and summary must be visible", until {
+                label(title) != null && label(summary) != null
+            })
+            val titleNode = requireNotNull(label(title))
+            val summaryNode = requireNotNull(label(summary))
+            val card = requireNotNull(generateSequence(titleNode) { it.parent }
+                .firstOrNull { it.isClickable && it.isEnabled && it.isVisibleToUser })
+            val cardBounds = Rect().also(card::getBoundsInScreen)
+            val minimum = (48 * context.resources.displayMetrics.density).roundToInt() - 1
+            assertTrue("Warning must provide a usable touch target", cardBounds.width() >= minimum && cardBounds.height() >= minimum)
+            for (node in listOf(titleNode, summaryNode)) {
+                val bounds = Rect().also(node::getBoundsInScreen)
+                assertTrue("Warning text must remain within the card: $bounds vs $cardBounds",
+                    bounds.width() > 0 && bounds.left >= cardBounds.left && bounds.right <= cardBounds.right)
+            }
+            assertTrue(card.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            assertTrue("Warning action must invoke setup", until { calls.get() == 1 })
         }
     }
 
@@ -2762,8 +3696,8 @@ homeButtonBinding = dev.vladon.vesna.launcher.settings.GestureAction.NONE,
                                         onHomeButtonBindingChanged = {},
                                         homeButtonMainPageOnly = true,
                                         onHomeButtonMainPageOnlyChanged = {},
-                                        drawerOpensBySwipe = true,
-                                        onDrawerOpensBySwipeChanged = {},
+                                        drawerOpening = DrawerOpening.SWIPE,
+                                        onDrawerOpeningChanged = {},
                                 themeMode = ThemeMode.SYSTEM,
                                 onThemeSelected = {},
                                 iconShape = IconShapeMode.SYSTEM,
@@ -3164,56 +4098,184 @@ homeButtonBinding = dev.vladon.vesna.launcher.settings.GestureAction.NONE,
     }
 
     @Test
-    fun drawerSwipeChoiceSurvivesResumeRecreationAndReentry() {
+    fun drawerSwipeChoiceSurvivesResumeRecreationAndReentry() = InstrumentationRegistry.getInstrumentation().uiAutomation.withFocusedSettingsWindow {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val automation = instrumentation.uiAutomation
         val stored = context.getSharedPreferences("vesna_launcher", Context.MODE_PRIVATE)
-        val key = "drawer_opens_by_swipe"
-        val keys = listOf(key, GestureId.SWIPE_UP.preferenceKey)
+        val keys = listOf(
+            WorkspacePreferences.DRAWER_OPENS_BY_SWIPE, WorkspacePreferences.DRAWER_OPENS_BY_ICON,
+            WorkspacePreferences.DRAWER_SWIPE_HAPTIC, WorkspacePreferences.DRAWER_SWIPE_INDICATOR,
+            GestureId.SWIPE_UP.preferenceKey,
+        )
         val saved = stored.all.filterKeys { it in keys }
         val preferences = WorkspacePreferences(context)
-        val title = context.getString(R.string.drawer_opens_by_swipe)
+        val title = context.getString(R.string.drawer_open)
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse("vesna://settings/app-drawer"))
             .setClass(context, SettingsActivity::class.java)
+        fun root() = automation.freshGridRoot()
+        fun row() = root()?.findVisibleClickableLabel(title)
+        fun gear() = root()?.findVisibleClickableLabel(context.getString(R.string.settings_drawer_swipe_options))
+        fun show(label: Int) {
+            assertTrue(until { root()?.findVisible { it.isScrollable } != null })
+            requireNotNull(reveal(automation, maxAttempts = 32) { row() })
+            assertTrue(context.getString(label), until {
+                row()?.let { AccessibilityNodeInfoCompat.wrap(it).stateDescription?.toString() } == context.getString(label)
+            })
+        }
+        fun select(id: Int) {
+            val button = requireNotNull(row())
+            assertTrue(button.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            assertTrue(until {
+                root()?.takeIf { it.windowId != button.windowId }?.findVisibleClickableLabel(context.getString(id))
+                    ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+            })
+        }
         try {
-            assertTrue(stored.edit().remove(key)
-                .putString(GestureId.SWIPE_UP.preferenceKey, GestureAction.OPEN_SEARCH.preferenceValue)
-                .commit())
+            val edit = stored.edit()
+            keys.forEach { edit.remove(it) }
+            assertTrue(edit.putString(GestureId.SWIPE_UP.preferenceKey, GestureAction.OPEN_SEARCH.preferenceValue).commit())
             ActivityScenario.launch<SettingsActivity>(intent).use { scenario ->
-                fun ready() = assertTrue(until {
-                    automation.freshGridRoot()?.findVisible { it.isScrollable } != null
-                })
-                fun show() = requireNotNull(reveal(automation) { automation.settingsChoice(title) })
-                ready()
-                val initial = show()
-                assertTrue(initial.isCheckable)
-                assertTrue(initial.isChecked)
-                assertTrue(initial.performAction(AccessibilityNodeInfo.ACTION_CLICK))
-                assertTrue(until { !preferences.drawerOpensBySwipe })
-                assertFalse(stored.getBoolean(key, true))
+                show(R.string.settings_gesture_swipe_up)
+                assertTrue(requireNotNull(reveal(automation) { gear() }).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                val haptic = context.getString(R.string.settings_gesture_haptic_feedback)
+                val indicator = context.getString(R.string.settings_drawer_swipe_indicator)
+                assertTrue(until { automation.settingsChoice(haptic)?.isChecked == true && automation.settingsChoice(indicator)?.isChecked == false })
+                assertTrue(requireNotNull(automation.settingsChoice(haptic)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                assertTrue(requireNotNull(automation.settingsChoice(indicator)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                assertTrue(until { !preferences.drawerSwipeHaptic && preferences.drawerSwipeIndicator })
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                assertTrue(until { gear() != null })
+                assertTrue(requireNotNull(gear()).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                assertTrue(until { automation.settingsChoice(haptic)?.isChecked == false && automation.settingsChoice(indicator)?.isChecked == true })
+                assertTrue(requireNotNull(root()?.findVisibleClickableLabel(context.getString(R.string.drawer_groups_ok))).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                assertTrue(until { row() != null })
+                select(R.string.settings_drawer_open_icon)
+                assertTrue(until { root()?.findVisible { it.text?.toString() == context.getString(R.string.drawer_shortcut_instruction) } != null })
+                assertEquals(DrawerOpening.SWIPE, preferences.drawerOpening)
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                assertTrue(until { gear() != null })
+                assertEquals(DrawerOpening.SWIPE, preferences.drawerOpening)
+                select(R.string.settings_drawer_open_other)
+                assertTrue(until { preferences.drawerOpening == DrawerOpening.OTHER && row() != null && gear() == null })
+                assertFalse(stored.getBoolean(WorkspacePreferences.DRAWER_OPENS_BY_SWIPE, true))
+                assertFalse(stored.contains(WorkspacePreferences.DRAWER_OPENS_BY_ICON))
                 assertEquals(GestureAction.OPEN_SEARCH, preferences.gestureBinding(GestureId.SWIPE_UP))
 
                 scenario.moveToState(Lifecycle.State.CREATED)
                 scenario.moveToState(Lifecycle.State.RESUMED)
-                ready()
-                show()
-                assertTrue("Drawer swipe should remain off after resume", until {
-                    automation.settingsChoice(title)?.isChecked == false
-                })
+                show(R.string.settings_drawer_open_other)
                 scenario.recreate()
-                ready()
-                show()
-                assertTrue("Drawer swipe should remain off after recreation", until {
-                    automation.settingsChoice(title)?.isChecked == false
-                })
+                show(R.string.settings_drawer_open_other)
             }
             ActivityScenario.launch<SettingsActivity>(intent).use {
-                assertTrue(until { automation.freshGridRoot()?.findVisible { it.isScrollable } != null })
-                val restored = requireNotNull(reveal(automation) { automation.settingsChoice(title) })
-                assertFalse(restored.isChecked)
+                show(R.string.settings_drawer_open_other)
                 assertFalse(WorkspacePreferences(context).drawerOpensBySwipe)
+                select(R.string.settings_gesture_swipe_up)
+                assertTrue(until { preferences.drawerOpensBySwipe && gear() != null })
                 assertEquals(GestureAction.OPEN_SEARCH, WorkspacePreferences(context).gestureBinding(GestureId.SWIPE_UP))
+            }
+        } finally {
+            restoreSettingsValues(stored, keys, saved)
+        }
+    }
+
+    @Test
+    fun legacyDrawerSwipeWritesReplaceTheIconChoice() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "test_drawer_opening"
+        val raw = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+        val workspace = WorkspacePreferences(raw)
+        try {
+            assertTrue(raw.edit().clear().putBoolean(WorkspacePreferences.DRAWER_OPENS_BY_SWIPE, false).commit())
+            assertEquals(DrawerOpening.OTHER, workspace.drawerOpening)
+            workspace.drawerOpening = DrawerOpening.ICON
+            assertEquals(DrawerOpening.ICON, WorkspacePreferences(raw).drawerOpening)
+            assertFalse(workspace.drawerOpensBySwipe)
+            workspace.drawerOpensBySwipe = false
+            assertEquals(DrawerOpening.OTHER, WorkspacePreferences(raw).drawerOpening)
+            workspace.drawerOpening = DrawerOpening.ICON
+            workspace.drawerOpensBySwipe = true
+            assertEquals(DrawerOpening.SWIPE, WorkspacePreferences(raw).drawerOpening)
+            assertFalse(raw.contains(WorkspacePreferences.DRAWER_OPENS_BY_ICON))
+        } finally {
+            context.deleteSharedPreferences(name)
+        }
+    }
+
+    @Test
+    fun drawerPullSearchAndKeyboardRespectModeAndPlacement() = InstrumentationRegistry.getInstrumentation().uiAutomation.withFocusedSettingsWindow {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val automation = instrumentation.uiAutomation
+        val stored = context.getSharedPreferences("vesna_launcher", Context.MODE_PRIVATE)
+        val keys = listOf(LauncherSearchPreferences.MODE, DrawerPreferences.SEARCH_BAR_PLACEMENT, DrawerPreferences.PULL_TO_SEARCH, "drawer_keyboard_on_open")
+        val saved = stored.all.filterKeys { it in keys }
+        val drawer = DrawerPreferences(context)
+        val search = LauncherSearchPreferences(context)
+        val pull = context.getString(R.string.settings_drawer_pull_to_search)
+        val keyboard = context.getString(R.string.settings_drawer_show_keyboard)
+        fun root() = automation.freshGridRoot()
+        fun click(id: Int) {
+            val label = context.getString(id)
+            assertTrue(label, until { root()?.findVisibleClickableLabel(label)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true })
+        }
+        fun warning(id: Int) {
+            assertTrue(until { root()?.findVisible { it.text?.toString() == context.getString(id) } != null })
+            assertFalse(drawer.keyboardOnOpen)
+        }
+        try {
+            search.mode = LauncherSearchMode.IMMERSIVE
+            drawer.searchBarPlacement = DrawerTabBarPlacement.BOTTOM
+            drawer.keyboardOnOpen = false
+            assertTrue(stored.edit().remove(DrawerPreferences.PULL_TO_SEARCH).commit())
+            ActivityScenario.launch(SettingsActivity::class.java).use {
+                assertTrue(until { root()?.findVisible { it.isEditable }?.setQuery(pull) == true })
+                val result = requireNotNull(reveal(automation, maxAttempts = 32) { root()?.findVisibleClickableLabel(pull) })
+                assertTrue(result.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                assertTrue(until {
+                    root()?.findVisible { it.text?.toString() == context.getString(R.string.settings_search_match) } != null &&
+                        automation.settingsChoice(pull)?.isEnabled == false
+                })
+                search.mode = LauncherSearchMode.WINDOW
+                assertTrue(until { automation.settingsChoice(pull)?.let { it.isEnabled && !it.isChecked } == true })
+                click(R.string.settings_drawer_pull_to_search)
+                assertTrue(until { drawer.pullToSearch && automation.settingsChoice(pull)?.isChecked == true })
+                requireNotNull(reveal(automation) { automation.settingsChoice(keyboard) })
+                click(R.string.settings_drawer_show_keyboard)
+                warning(R.string.settings_drawer_keyboard_mode)
+                click(R.string.drawer_groups_cancel)
+                assertTrue(until { automation.settingsChoice(keyboard)?.isChecked == false })
+                assertEquals(LauncherSearchMode.WINDOW, search.mode)
+                assertEquals(DrawerTabBarPlacement.BOTTOM, drawer.searchBarPlacement)
+                click(R.string.settings_drawer_show_keyboard)
+                warning(R.string.settings_drawer_keyboard_mode)
+                click(R.string.settings_drawer_keyboard_confirm)
+                assertTrue(until { drawer.keyboardOnOpen && automation.settingsChoice(keyboard)?.isChecked == true })
+                assertEquals(LauncherSearchMode.IMMERSIVE, search.mode)
+                assertEquals(DrawerTabBarPlacement.BOTTOM, drawer.searchBarPlacement)
+                assertTrue(until { automation.settingsChoice(pull)?.isEnabled == false })
+                assertTrue(drawer.pullToSearch)
+
+                drawer.searchBarPlacement = DrawerTabBarPlacement.NONE
+                assertTrue(until { automation.settingsChoice(pull)?.isEnabled == true })
+                click(R.string.settings_drawer_show_keyboard)
+                assertTrue(until { !drawer.keyboardOnOpen && automation.settingsChoice(keyboard)?.isChecked == false })
+                click(R.string.settings_drawer_show_keyboard)
+                warning(R.string.settings_drawer_keyboard_bar)
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                assertTrue(until { automation.settingsChoice(keyboard)?.isChecked == false })
+                assertEquals(DrawerTabBarPlacement.NONE, drawer.searchBarPlacement)
+                click(R.string.settings_drawer_show_keyboard)
+                warning(R.string.settings_drawer_keyboard_bar)
+                click(R.string.settings_drawer_keyboard_confirm)
+                assertTrue(until { drawer.keyboardOnOpen && automation.settingsChoice(keyboard)?.isChecked == true })
+                assertEquals(DrawerTabBarPlacement.TOP, drawer.searchBarPlacement)
+                assertEquals(LauncherSearchMode.IMMERSIVE, search.mode)
+                click(R.string.settings_drawer_show_keyboard)
+                assertTrue(until { !drawer.keyboardOnOpen && automation.settingsChoice(keyboard)?.isChecked == false })
+                click(R.string.settings_drawer_show_keyboard)
+                assertTrue(until { drawer.keyboardOnOpen && automation.settingsChoice(keyboard)?.isChecked == true })
             }
         } finally {
             restoreSettingsValues(stored, keys, saved)
@@ -3368,7 +4430,7 @@ homeButtonBinding = dev.vladon.vesna.launcher.settings.GestureAction.NONE,
             ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
                 fun find(predicate: (AccessibilityNodeInfo) -> Boolean) = automation.freshGridRoot()?.findVisible(predicate)
                 fun action(label: String) = find {
-                    it.text?.lineSequence()?.any { line -> line == label } == true || it.contentDescription?.toString() == label
+                    it.refresh() && !it.isEditable && (it.text?.lineSequence()?.any { line -> line == label } == true || it.contentDescription?.toString() == label)
                 }?.let { node -> generateSequence(node) { it.parent }.firstOrNull { it.isClickable } }
                 fun tap(label: String) {
                     assertTrue("Could not open $label", until {
@@ -3378,13 +4440,27 @@ homeButtonBinding = dev.vladon.vesna.launcher.settings.GestureAction.NONE,
                 for ((index, entry) in surfaces.withIndex()) {
                     val (surface, labelId) = entry
                     val label = context.getString(labelId)
-                    assertTrue(until { find { it.isEditable }?.setQuery(label) == true })
                     val resultTitle = context.getString(R.string.settings_style_search_title, label)
-                    requireNotNull(reveal(automation, maxAttempts = 32) { action(resultTitle) })
+                    assertTrue(until { find { it.isEditable }?.setQuery(resultTitle) == true })
+                    val shown = until { action(resultTitle) != null } ||
+                        reveal(automation, maxAttempts = 32) { action(resultTitle) } != null
+                    assertTrue(if (shown) "" else "Missing $resultTitle: ${automation.visibleFixtureTree()}", shown)
                     tap(resultTitle)
                     if (surface == StyleSurface.FEED_SEARCH) tap(context.getString(R.string.settings_style_colors))
-                    tap(context.getString(R.string.settings_style_text))
-                    tap(context.getString(R.string.settings_style_color_value, "#000000"))
+                    val textTab = context.getString(R.string.settings_style_text)
+                    tap(textTab)
+                    // Selected tabs need not expose a click action.
+                    val selected = until {
+                        find { it.refresh() && it.text?.toString() == textTab }?.let { node ->
+                            generateSequence(node) { it.parent }.any { it.refresh() && (it.isSelected || it.isChecked) }
+                        } == true
+                    }
+                    assertTrue(if (selected) "" else "Text not selected for $surface: ${automation.visibleFixtureTree()}", selected)
+                    val black = context.getString(R.string.settings_style_color_value, "#000000")
+                    val swatch = requireNotNull(reveal(automation) { action(black) }) {
+                        "No black text swatch on $surface: ${automation.visibleFixtureTree()}"
+                    }
+                    assertTrue(swatch.performAction(AccessibilityNodeInfo.ACTION_CLICK))
                     assertTrue(until { styles.get(surface).text == android.graphics.Color.BLACK })
                     for ((otherIndex, other) in surfaces.withIndex()) {
                         assertEquals(if (otherIndex <= index) android.graphics.Color.BLACK else null, styles.get(other.first).text)
@@ -4045,32 +5121,34 @@ homeButtonBinding = dev.vladon.vesna.launcher.settings.GestureAction.NONE,
                                         LocalLayoutDirection provides direction,
                                         LocalDensity provides Density(activity.resources.displayMetrics.density, 2f),
                                     ) {
-                                        Box(Modifier.width(260.dp).height(520.dp)) {
-                                            SurfaceStyleEditor(
-                                                surface = surface,
-                                                title = title,
-                                                style = SurfaceStyle(minimumTextToneDifference = contrast.value),
-                                                legacyStyle = null,
-                                                role = role.value,
-                                                onRoleChange = { role.value = it },
-                                                palette = LauncherPalette.VESNA,
-                                                themeMode = if (dark) ThemeMode.DARK else ThemeMode.LIGHT,
-                                                drawerBackground = DrawerBackgroundMode.THEME,
-                                                apps = emptyList(),
-                                                onColorChange = { _, _ -> },
-                                                onMinimumTextToneDifferenceChange = { contrast.value = it },
-                                            )
+                                        key(surface, dark, direction) {
+                                            Box(Modifier.width(260.dp).height(520.dp)) {
+                                                SurfaceStyleEditor(
+                                                    surface = surface,
+                                                    title = title,
+                                                    style = SurfaceStyle(minimumTextToneDifference = contrast.value),
+                                                    legacyStyle = null,
+                                                    role = role.value,
+                                                    onRoleChange = { role.value = it },
+                                                    palette = LauncherPalette.VESNA,
+                                                    themeMode = if (dark) ThemeMode.DARK else ThemeMode.LIGHT,
+                                                    drawerBackground = DrawerBackgroundMode.THEME,
+                                                    apps = emptyList(),
+                                                    onColorChange = { _, _ -> },
+                                                    onMinimumTextToneDifferenceChange = { contrast.value = it },
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
                         fun node(label: String) = automation.freshGridRoot()?.findVisible {
-                            it.text?.toString() == label || it.contentDescription?.toString() == label
+                            it.refresh() && (it.text?.toString() == label || it.contentDescription?.toString() == label)
                         }
                         fun tab(label: String) = node(label)?.let { item ->
                             generateSequence(item) { it.parent }
-                                .firstOrNull { it.isSelected || it.isCheckable || it.isClickable }
+                                .firstOrNull { it.refresh() && (it.isSelected || it.isCheckable || it.isClickable) }
                         }
                         if (surface == StyleSurface.FEED_SEARCH) {
                             val previewLabel = context.getString(R.string.settings_style_preview, context.getString(title))
@@ -4248,17 +5326,32 @@ homeButtonBinding = dev.vladon.vesna.launcher.settings.GestureAction.NONE,
                 fun find(predicate: (AccessibilityNodeInfo) -> Boolean) =
                     automation.freshGridRoot()?.findVisible(predicate)
                 assertTrue(until { find { it.isEditable }?.setQuery(query) == true })
-                val card = requireNotNull(reveal(automation, maxAttempts = 32) {
-                    automation.freshGridRoot()?.findVisibleClickableLabel(query)
+                assertTrue("The filtered Cards result must be ready before navigation", until {
+                    val root = automation.freshGridRoot() ?: return@until false
+                    root.findVisible { it.isEditable }?.text?.toString() == query &&
+                        root.findVisibleClickableLabel(query)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
                 })
-                assertTrue(card.performAction(AccessibilityNodeInfo.ACTION_CLICK))
                 val activity = requireNotNull(monitor.waitForActivityWithTimeout(3000)) {
                     "Managing cards should launch HomeActivity"
                 }
                 assertEquals(homeActivity.name, activity.javaClass.name)
                 assertEquals(instrumentation.targetContext.packageName, activity.packageName)
-                assertTrue(until {
-                    find { it.text?.toString() == instrumentation.targetContext.getString(R.string.feed_cards_manager) } != null
+                val manager = instrumentation.targetContext.getString(R.string.feed_cards_manager)
+                val addCard = instrumentation.targetContext.getString(R.string.feed_add_card)
+                assertTrue(
+                    "Back must target the focused manager, not the identically titled search result",
+                    until {
+                        var focused = false
+                        instrumentation.runOnMainSync { focused = activity.hasWindowFocus() }
+                        val root = automation.freshGridRoot() ?: return@until false
+                        focused && root.findVisible { it.text?.toString() == manager } != null &&
+                            root.findVisibleClickableLabel(addCard) != null
+                    },
+                )
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                assertTrue("Back from Cards must return directly to the original Settings query", until {
+                    find { it.isEditable }?.text?.toString() == query &&
+                        automation.freshGridRoot()?.findVisibleClickableLabel(query) != null
                 })
             }
         } finally {
@@ -5567,8 +6660,8 @@ homeButtonBinding = dev.vladon.vesna.launcher.settings.GestureAction.NONE,
                                         onHomeButtonBindingChanged = {},
                                         homeButtonMainPageOnly = true,
                                         onHomeButtonMainPageOnlyChanged = {},
-                                        drawerOpensBySwipe = true,
-                                        onDrawerOpensBySwipeChanged = {},
+                                        drawerOpening = DrawerOpening.SWIPE,
+                                        onDrawerOpeningChanged = {},
                                         themeMode = ThemeMode.SYSTEM,
                                         onThemeSelected = {},
                                         iconShape = IconShapeMode.SYSTEM,
@@ -5742,6 +6835,7 @@ homeButtonBinding = dev.vladon.vesna.launcher.settings.GestureAction.NONE,
         })
 
     private fun AccessibilityNodeInfo.findVisible(predicate: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
+        if (Build.VERSION.SDK_INT == 26 && !refresh()) return null
         if (isVisibleToUser && predicate(this)) return this
         for (index in 0 until childCount) getChild(index)?.findVisible(predicate)?.let { return it }
         return null
@@ -5760,11 +6854,13 @@ homeButtonBinding = dev.vladon.vesna.launcher.settings.GestureAction.NONE,
             listOf(node.text, node.contentDescription).any { value ->
                 value?.lineSequence()?.any { it == label } == true
             } && generateSequence(node) { it.parent }.any {
-                it.isVisibleToUser && (it.isSelected || (it.isCheckable && it.isChecked))
+                if (Build.VERSION.SDK_INT == 26 && !it.refresh()) false
+                else it.isVisibleToUser && (it.isSelected || (it.isCheckable && it.isChecked))
             }
         }?.let { node ->
             generateSequence(node) { it.parent }.firstOrNull {
-                it.isVisibleToUser && (it.isSelected || (it.isCheckable && it.isChecked))
+                if (Build.VERSION.SDK_INT == 26 && !it.refresh()) false
+                else it.isVisibleToUser && (it.isSelected || (it.isCheckable && it.isChecked))
             }
         }
 
@@ -5781,6 +6877,18 @@ homeButtonBinding = dev.vladon.vesna.launcher.settings.GestureAction.NONE,
             SystemClock.sleep(50)
         } while (SystemClock.uptimeMillis() < deadline)
         return false
+    }
+
+    private fun awaitSettingsWindow(
+        scenario: ActivityScenario<SettingsActivity>,
+        automation: UiAutomation,
+        windowId: Int,
+    ) {
+        assertTrue("Settings window must regain focus after the menu closes", until {
+            var focused = false
+            scenario.onActivity { focused = it.hasWindowFocus() }
+            focused && automation.freshGridRoot()?.windowId == windowId
+        })
     }
 
     private fun hideFixtureIme(scenario: ActivityScenario<SettingsActivity>) {
@@ -5836,6 +6944,11 @@ homeButtonBinding = dev.vladon.vesna.launcher.settings.GestureAction.NONE,
         onBadgeTest: () -> Unit = {},
         defaultHome: MutableState<DefaultHomeState> = mutableStateOf(DefaultHomeState.AVAILABLE),
         onSetDefaultHome: () -> Unit = {},
+        palette: LauncherPalette = LauncherPalette.VESNA,
+        settingsColors: ColorScheme? = null,
+        settingsColorsState: MutableState<ColorScheme>? = null,
+        screenContext: Context? = null,
+        homeSearchPlacement: MutableState<HomeSearchBarPlacement> = mutableStateOf(HomeSearchBarPlacement.BELOW_DOCK),
         onResetSettings: suspend () -> Boolean = { true },
         resize: suspend (GridCanvas) -> GridResizeResult,
     ) {
@@ -5843,12 +6956,15 @@ homeButtonBinding = dev.vladon.vesna.launcher.settings.GestureAction.NONE,
             activity.setContent {
                 val density = LocalDensity.current
                 CompositionLocalProvider(
+                    LocalActivityResultRegistryOwner provides activity,
+                    LocalConfiguration provides (screenContext?.resources?.configuration ?: LocalConfiguration.current),
+                    LocalContext provides (screenContext ?: LocalContext.current),
                     LocalDensity provides (if (fontScale == null) density else Density(density.density, fontScale)),
                     LocalLayoutDirection provides direction,
                 ) {
                     VesnaTheme(
                         dark = dark,
-                        colorScheme = settingsStyle?.let { settingsBaseColors(dark, LauncherPalette.VESNA).withSettingsStyle(it) },
+                        colorScheme = settingsColorsState?.value ?: settingsColors ?: settingsStyle?.let { settingsBaseColors(dark, LauncherPalette.VESNA).withSettingsStyle(it) },
                     ) {
                     Box((if (width == null) Modifier.fillMaxWidth() else Modifier.width(width)).height(height.value)) {
                         SettingsScreen(
@@ -5866,8 +6982,8 @@ homeButtonBinding = dev.vladon.vesna.launcher.settings.GestureAction.NONE,
                                         onHomeButtonBindingChanged = {},
                                         homeButtonMainPageOnly = true,
                                         onHomeButtonMainPageOnlyChanged = {},
-                                        drawerOpensBySwipe = true,
-                                        onDrawerOpensBySwipeChanged = {},
+                                        drawerOpening = DrawerOpening.SWIPE,
+                                        onDrawerOpeningChanged = {},
                             themeMode = ThemeMode.SYSTEM,
                             onThemeSelected = {},
                             iconShape = IconShapeMode.SYSTEM,
@@ -5875,7 +6991,7 @@ homeButtonBinding = dev.vladon.vesna.launcher.settings.GestureAction.NONE,
                             iconPack = AppearancePreferences.SYSTEM_ICON_PACK,
                             iconPackOptions = emptyList(),
                             onIconPackSelected = {},
-                            palette = LauncherPalette.VESNA,
+                            palette = palette,
                             onPaletteSelected = {},
                             surfaceStyles = settingsStyle?.let { mapOf(StyleSurface.SETTINGS to it) } ?: emptyMap(),
                             styleRole = StyleColorRole.SURFACE,
@@ -5888,8 +7004,8 @@ homeButtonBinding = dev.vladon.vesna.launcher.settings.GestureAction.NONE,
                             onLayoutLockedChanged = {},
                             autoRelock = false,
                             onAutoRelockChanged = {},
-    searchBarPlacement = HomeSearchBarPlacement.BELOW_DOCK,
-    onSearchBarPlacementChanged = {},
+    searchBarPlacement = homeSearchPlacement.value,
+    onSearchBarPlacementChanged = { homeSearchPlacement.value = it },
     pageTransition = PageTransition.SIMPLE,
     onPageTransitionChanged = {},
     pageLoop = false,
@@ -6062,7 +7178,7 @@ homeButtonBinding = dev.vladon.vesna.launcher.settings.GestureAction.NONE,
         // After scrolling or moving focus, Compose nodes in the accessibility
         // cache can still describe the previous viewport.
         if (Build.VERSION.SDK_INT >= 34) clearCache()
-        return rootInActiveWindow
+        return settingsRoot(InstrumentationRegistry.getInstrumentation().targetContext.packageName)
     }
 
     private fun UiAutomation.visibleFixtureTree(): String {

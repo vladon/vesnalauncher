@@ -1,0 +1,4 @@
+<resources>
+    <string name="drawer_shortcut_instruction">Нажмите и удерживайте значок, затем перетащите его на главный экран.</string>
+    <string name="drawer_shortcut_drag_hint">Удерживайте значок, чтобы перетащить его.</string>
+</resources>

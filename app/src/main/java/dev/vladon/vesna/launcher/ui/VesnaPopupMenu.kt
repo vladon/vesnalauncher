@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.LauncherApps
+import android.content.res.Configuration
 import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
@@ -19,6 +20,7 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runInterruptible
 import android.os.UserManager
 import android.widget.ImageView
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -26,6 +28,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.findViewTreeLifecycleOwner
 import dev.vladon.vesna.launcher.apps.AppKey
 import dev.vladon.vesna.launcher.apps.LauncherApp
+import dev.vladon.vesna.launcher.settings.LauncherPalette
+import dev.vladon.vesna.launcher.settings.paletteColors
+import dev.vladon.vesna.launcher.settings.popupSurfaceColor
 import dev.vladon.vesna.launcher.settings.popupSurface
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -540,7 +545,20 @@ internal class VesnaPopupMenu(
         popup.isFocusable = true
         popup.isOutsideTouchable = true
         popup.inputMethodMode = PopupWindow.INPUT_METHOD_NOT_NEEDED
-        popup.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        if (appMenu && appearance.cardBackground) {
+            // Keep the pointer's transparent gutter out of the card shadow.
+            val radius = dp(appearance.cornerRadiusDp).toFloat()
+            popup.elevation = dp(3).toFloat()
+            popup.setBackgroundDrawable(object : ColorDrawable(Color.TRANSPARENT) {
+                override fun getOutline(outline: android.graphics.Outline) {
+                    val topInset = if (above) 0 else arrowHeight
+                    outline.setRoundRect(0, topInset, width, topInset + height - arrowHeight, radius)
+                    outline.alpha = 1f
+                }
+            })
+        } else {
+            popup.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        }
         var finished = false
         fun finish() {
             if (finished) return
@@ -570,7 +588,7 @@ internal class VesnaPopupMenu(
         if (popup.isShowing) popup.dismiss() else finishPopup?.invoke()
     }
 
-    private fun applyColors(style: SurfaceStyle) {
+    private fun applyColors(style: SurfaceStyle, paletteOverride: LauncherPalette? = null, darkOverride: Boolean? = null) {
         if (feedColors != null) {
             surfaceColor = style.surface ?: ColorUtils.blendARGB(feedColors.canvas, feedColors.card, 0.5f)
             foregroundColor = style.readableText(style.text ?: feedColors.text(Color.WHITE, surfaceColor), surfaceColor)
@@ -580,13 +598,23 @@ internal class VesnaPopupMenu(
             tintCheckMark = true
             return
         }
-        surfaceColor = style.surface ?: context.palettePopupSurface()
-        val requested = style.text ?: context.palettePopupForeground()
+        val preferences = AppearancePreferences(context)
+        val palette = paletteOverride ?: preferences.palette
+        val dark = darkOverride ?: preferences.resolveTheme().isDark(
+            (context.applicationContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        )
+        val scheme = if (!palette.isLegacy && (style.surface == null || style.text == null))
+            context.paletteColors(palette).scheme(dark) else null
+        surfaceColor = popupSurfaceColor(context, style, dark, palette) {
+            scheme?.surfaceContainerHigh?.toArgb() ?: context.getColor(R.color.vesna_popup_surface)
+        }
+        val requested = style.text ?: scheme?.onSurface?.toArgb() ?: context.getColor(R.color.vesna_popup_foreground)
         foregroundColor = style.readableText(requested, surfaceColor)
-        stripColor = if (style.surface == null) context.palettePopupStrip()
+        stripColor = if (style.surface == null) scheme?.surfaceContainerHighest?.toArgb()
+            ?: context.getColor(R.color.vesna_popup_action_strip)
             else ColorUtils.blendARGB(surfaceColor, foregroundColor, 0.09f)
         stripForegroundColor = style.readableText(requested, stripColor)
-        val customColors = style.surface != null || style.text != null || !AppearancePreferences(context).palette.isLegacy
+        val customColors = style.surface != null || style.text != null || !palette.isLegacy
         tintCheckMark = customColors || style.minimumTextContrast > MIN_STYLE_TEXT_CONTRAST ||
             style.minimumTextToneDifference > MIN_STYLE_TEXT_TONE_DIFFERENCE
         dividerColor = if (customColors) ColorUtils.blendARGB(surfaceColor, foregroundColor, 0.30f)
@@ -670,11 +698,17 @@ internal class VesnaPopupMenu(
         }
     }
 
-    internal fun preview(value: PopupMenuAppearance, iconColor: Int? = null): View {
+    internal fun preview(
+        value: PopupMenuAppearance,
+        iconColor: Int? = null,
+        previewStyle: SurfaceStyle? = null,
+        palette: LauncherPalette? = null,
+        dark: Boolean? = null
+    ): View {
         previewMode = true
         appearance = value
-        val style = SurfaceStylePreferences(context).get(StyleSurface.POPUP)
-        applyColors(style.copy(surface = style.popupSurface(iconColor)))
+        val style = previewStyle ?: SurfaceStylePreferences(context).get(StyleSurface.POPUP)
+        applyColors(style.copy(surface = style.popupSurface(iconColor)), palette, dark)
         addIconAction(R.string.icon_swipe_edit, R.drawable.ic_folder_edit) {}
         addIconAction(R.string.menu_app_info, R.drawable.ic_popup_info) {}
         addIconAction(R.string.home_edit_widgets, R.drawable.ic_home_edit_widgets) {}

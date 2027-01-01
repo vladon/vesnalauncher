@@ -3,6 +3,7 @@ package dev.vladon.vesna.launcher.ui
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
@@ -12,6 +13,7 @@ import android.graphics.drawable.StateListDrawable
 import android.os.Build
 import android.view.Gravity
 import android.view.View
+import android.view.ViewOutlineProvider
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageButton
@@ -21,6 +23,7 @@ import androidx.compose.material3.ColorScheme
 import androidx.core.graphics.ColorUtils
 import dev.vladon.vesna.launcher.R
 import dev.vladon.vesna.launcher.settings.DrawerPreferences
+import dev.vladon.vesna.launcher.settings.DrawerSearchAppearance
 import dev.vladon.vesna.launcher.settings.StyleSurface
 import dev.vladon.vesna.launcher.settings.SurfaceStyle
 import dev.vladon.vesna.launcher.settings.SurfaceStylePreferences
@@ -41,6 +44,8 @@ internal class DrawerSurfaceStyling(
     private val drawerPreferences = DrawerPreferences(context)
     private val stylePreferences = SurfaceStylePreferences(context)
     private val density = context.resources.displayMetrics.density
+    private val search = drawer.findViewById<EditText>(R.id.drawer_search)
+    private var appliedSearchAppearance: DrawerSearchAppearance? = null
     private var appliedStyle: SurfaceStyle? = null
     private var appliedSearchStyle: SurfaceStyle? = null
     private var appliedBackground = 0
@@ -48,7 +53,16 @@ internal class DrawerSurfaceStyling(
     private var appliedThemeSurface = 0
     private var appliedPaletteScheme: ColorScheme? = null
     private var appliedWindow: Boolean? = null
+    private var appliedCloseInBar = false
+    var searchAccent = 0
+        private set
     var supportingTextColor = 0
+        private set
+    var calendarBackground = 0
+        private set
+    var calendarTextColor = 0
+        private set
+    var calendarActionColor = 0
         private set
 
     fun refresh() {
@@ -61,7 +75,13 @@ internal class DrawerSurfaceStyling(
         val named = if (dark) mode.darkArgb else mode.lightArgb
         val background = style.surface ?: if (named != 0) named else themeSurface
         val window = drawer.isWindowSearchOpen
-        if (style == appliedStyle && searchStyle == appliedSearchStyle && background == appliedBackground && themeSurface == appliedThemeSurface && paletteScheme == appliedPaletteScheme && window == appliedWindow) return
+        val closeInBar = drawer.findViewById<View>(R.id.drawer_close).parent === search.parent
+        val appearance = if (search.visibility == View.VISIBLE) drawerPreferences.searchAppearance else null
+        if (style == appliedStyle && searchStyle == appliedSearchStyle && appearance == appliedSearchAppearance &&
+            background == appliedBackground && themeSurface == appliedThemeSurface && paletteScheme == appliedPaletteScheme &&
+            window == appliedWindow && closeInBar == appliedCloseInBar
+        ) return
+        appliedSearchAppearance = appearance
         val content = drawer.findViewById<View>(R.id.drawer_content)
         if (window) {
             drawer.background = null
@@ -75,6 +95,7 @@ internal class DrawerSurfaceStyling(
             content.elevation = 0f
         }
         appliedWindow = window
+        appliedCloseInBar = closeInBar
         appliedStyle = style
         appliedSearchStyle = searchStyle
         appliedBackground = background
@@ -85,7 +106,9 @@ internal class DrawerSurfaceStyling(
 
     private fun applyControls(style: SurfaceStyle, searchStyle: SurfaceStyle, customSearchText: Boolean, background: Int) {
         val controlSurface = context.vesnaPaletteColor(R.attr.home_control_surface)
-        val searchFill = searchStyle.surface ?: if (drawer.isWindowSearchOpen) background else controlSurface
+        val appearance = appliedSearchAppearance
+        val requestedFill = searchStyle.surface ?: if (drawer.isWindowSearchOpen) background else controlSurface
+        val searchFill = appearance?.fill(requestedFill, background) ?: background
         val tabFill = context.vesnaPaletteColor(R.attr.vesna_surface_container)
         appliedTabFill = tabFill
         val text = style.text ?: context.vesnaPaletteColor(R.attr.home_control_on_surface)
@@ -94,18 +117,30 @@ internal class DrawerSurfaceStyling(
         val searchSupporting = searchStyle.text ?: context.vesnaPaletteColor(R.attr.vesna_on_surface_variant)
         val requestedAccent = style.accent ?: context.vesnaPaletteColor(R.attr.home_control_secondary)
         val accent = style.effectiveAccent(requestedAccent, background)
-        val searchAccent = if (customSearchText) searchStyle.readableText(searchText, searchFill) else readableStyleColor(searchStyle.effectiveAccent(searchStyle.accent ?: requestedAccent, searchFill), searchFill)
+        searchAccent = if (customSearchText) searchStyle.readableText(searchText, searchFill) else readableStyleColor(searchStyle.effectiveAccent(searchStyle.accent ?: requestedAccent, searchFill), searchFill)
         val backgroundAccent = readableStyleColor(accent, background)
+        calendarBackground = if (style.surface != null) background else tabFill
+        calendarTextColor = style.readableText(text, calendarBackground)
+        calendarActionColor = style.readableText(if (style.accent != null) accent else text, calendarBackground)
         val selectedText = style.readableText(style.text ?: Color.BLACK, accent)
         val stroke = density.roundToInt().coerceAtLeast(1)
-        drawer.findViewById<View>(R.id.drawer_search_bar).background = StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_activated), roundedSurface(searchFill, 100).apply {
-                setStroke(stroke, searchAccent)
-            })
-            addState(intArrayOf(), roundedSurface(searchFill, 100))
+        val bar = drawer.findViewById<View>(R.id.drawer_search_bar)
+        bar.background = appearance?.let {
+            val fill = if (it.wireframe) Color.TRANSPARENT else searchFill
+            val resting = roundedSurface(fill, it.radiusDp)
+            if (it.wireframe) resting.setStroke(stroke, searchAccent)
+            val active = roundedSurface(fill, it.radiusDp).apply { setStroke(2 * stroke, searchAccent) }
+            StateListDrawable().apply {
+                addState(intArrayOf(android.R.attr.state_activated), active)
+                addState(intArrayOf(), resting)
+            }
         }
-        val search = drawer.findViewById<EditText>(R.id.drawer_search)
-        search.setTextColor(searchStyle.readableText(searchText, searchFill))
+        val shadow = appearance?.shadow == true
+        drawer.findViewById<LinearLayout>(R.id.drawer_header).clipChildren = !shadow
+        bar.elevation = if (shadow) 4 * density else 0f
+        bar.outlineProvider = if (shadow && appearance?.wireframe == true) WireframeOutline else ViewOutlineProvider.BACKGROUND
+        // With search hidden the same row can still hold the work-profile switch.
+        search.setTextColor(if (appearance == null) style.readableText(text, background) else searchStyle.readableText(searchText, searchFill))
         search.setHintTextColor(searchStyle.readableText(searchSupporting, searchFill))
         searchIcon?.mutate()?.setTint(searchAccent)
         // Older releases use the XML caret, which already contrasts with the theme search fill.
@@ -115,8 +150,9 @@ internal class DrawerSurfaceStyling(
                 search.textCursorDrawable = cursor
             }
         }
-        styleIconButton(drawer.findViewById(R.id.drawer_close), readableStyleColor(if (style.accent != null) accent else text, background))
-        styleIconButton(drawer.findViewById(R.id.drawer_clear_search), if (customSearchText) searchAccent else readableStyleColor(if (style.accent != null) searchAccent else supporting, searchFill))
+        val onSearch = if (customSearchText) searchAccent else readableStyleColor(if (style.accent != null) searchAccent else supporting, searchFill)
+        styleIconButton(drawer.findViewById(R.id.drawer_close), if (appliedCloseInBar) onSearch else readableStyleColor(if (style.accent != null) accent else text, background))
+        styleIconButton(drawer.findViewById(R.id.drawer_clear_search), onSearch)
 
         val selected = intArrayOf(android.R.attr.state_selected)
         val focused = intArrayOf(android.R.attr.state_focused)
@@ -200,6 +236,10 @@ internal class DrawerSurfaceStyling(
             style.readableText(text, controlSurface),
             style.readableText(text, background),
         ))
+        apps.cardBackground = calendarBackground
+        apps.cardLabelColors = ColorStateList(arrayOf(focused, default), intArrayOf(
+            style.readableText(text, controlSurface), calendarTextColor,
+        ))
         apps.labelColors = labelColors
         pager.refreshLabelColors(labelColors)
     }
@@ -222,12 +262,20 @@ internal class DrawerSurfaceStyling(
         tab.setTextColor(label)
     }
 
+    // A transparent GradientDrawable otherwise gives the wireframe a zero-alpha shadow.
+    private object WireframeOutline : ViewOutlineProvider() {
+        override fun getOutline(view: View, outline: Outline) {
+            BACKGROUND.getOutline(view, outline)
+            outline.alpha = 1f
+        }
+    }
+
     private fun roundedSurface(color: Int, radius: Int) = GradientDrawable().apply {
         setColor(color)
         cornerRadius = radius * density
     }
 
-    private fun styleIconButton(button: ImageButton, color: Int) {
+    fun styleIconButton(button: ImageButton, color: Int) {
         button.imageTintList = ColorStateList.valueOf(color)
         val hover = ColorUtils.setAlphaComponent(color, 20)
         val press = ColorUtils.setAlphaComponent(color, 26)

@@ -2363,6 +2363,7 @@ class FolderDialogVisualTest {
             onLaunch = onLaunch,
             onAppInfo = {},
             onAddAppActions = { _, _ -> },
+            onPrepareItemMenu = { _, _, show -> show(null) },
             onRemoveFromFolder = {},
             onEditMember = onEdit,
             onMemberSwipe = onMemberSwipe,

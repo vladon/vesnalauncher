@@ -162,6 +162,21 @@ internal fun Context.paletteColors(source: LauncherPalette = AppearancePreferenc
     return loadPalette(this, source)
 }
 
+internal inline fun popupSurfaceColor(
+    context: Context,
+    style: SurfaceStyle,
+    dark: Boolean,
+    palette: LauncherPalette,
+    fallback: () -> Int,
+): Int = style.surface ?: if (palette == LauncherPalette.SYSTEM && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    context.resources.getColor(
+        if (dark) android.R.color.system_accent1_800 else android.R.color.system_neutral1_10,
+        context.theme,
+    )
+} else {
+    fallback()
+}
+
 internal fun defaultFeedSurface(context: Context, dark: Boolean): Int =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         context.resources.getColor(

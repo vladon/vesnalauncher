@@ -167,8 +167,18 @@ private fun encode(groups: DrawerGroups): ByteArray {
     val bytes = ByteArrayOutputStream()
     JsonWriter(OutputStreamWriter(bytes, Charsets.UTF_8)).use { writer ->
         writer.beginObject()
-        writer.name("version").value(9L)
+        writer.name("version").value(11L)
         writer.name("smartFoldersEnabled").value(groups.smartFoldersEnabled)
+        writer.name("appsTabTitle").value(groups.appsTabTitle)
+        writer.name("appsTabColor").value(groups.appsTabColor?.toLong())
+        writer.name("mainTabOverrides").beginArray()
+        for ((key, visible) in groups.mainTabOverrides) {
+            writer.beginObject()
+            writer.name("key"); writer.appKey(key)
+            writer.name("visible").value(visible)
+            writer.endObject()
+        }
+        writer.endArray()
         writer.name("tabs").beginArray()
         for (tab in groups.tabs) {
             writer.beginObject()
@@ -226,15 +236,17 @@ private fun encode(groups: DrawerGroups): ByteArray {
 
 private fun JsonWriter.appKeys(keys: List<AppKey>) {
     beginArray()
-    for (key in keys) {
-        beginObject()
-        name("packageName").value(key.packageName)
-        name("className").value(key.className)
-        name("userSerial").value(key.userSerial)
-        name("shortcutId").value(key.shortcutId)
-        endObject()
-    }
+    keys.forEach { appKey(it) }
     endArray()
+}
+
+private fun JsonWriter.appKey(key: AppKey) {
+    beginObject()
+    name("packageName").value(key.packageName)
+    name("className").value(key.className)
+    name("userSerial").value(key.userSerial)
+    name("shortcutId").value(key.shortcutId)
+    endObject()
 }
 
 private fun decode(bytes: ByteArray): DrawerGroups = try {
@@ -245,6 +257,9 @@ private fun decode(bytes: ByteArray): DrawerGroups = try {
         reader.isLenient = false
         var version: Long? = null
         var smartFoldersEnabled: Boolean? = null
+        var appsTabTitle: String? = null
+        var appsTabColor: Int? = null
+        var mainTabOverrides: Map<AppKey, Boolean>? = null
         var tabs: List<Pair<DrawerTab, Set<String>>>? = null
         var orderedTabIds: List<String>? = null
         var folders: List<Pair<DrawerFolder, Set<String>>>? = null
@@ -255,6 +270,18 @@ private fun decode(bytes: ByteArray): DrawerGroups = try {
             when (name) {
                 "version" -> version = reader.longValue()
                 "smartFoldersEnabled" -> smartFoldersEnabled = reader.booleanValue()
+                "appsTabTitle" -> appsTabTitle = reader.nullableString()
+                "appsTabColor" -> appsTabColor = reader.nullableColor()
+                "mainTabOverrides" -> {
+                    val overrides = LinkedHashMap<AppKey, Boolean>()
+                    reader.beginArray()
+                    while (reader.hasNext()) {
+                        val (key, visible) = reader.mainTabOverride()
+                        if (overrides.put(key, visible) != null) throw IOException("Duplicate main tab override: $key")
+                    }
+                    reader.endArray()
+                    mainTabOverrides = overrides
+                }
                 "tabs" -> tabs = reader.array { tab() }
                 "orderedTabIds" -> orderedTabIds = reader.array { stringValue() }
                 "folders" -> folders = reader.array { folder() }
@@ -274,7 +301,13 @@ private fun decode(bytes: ByteArray): DrawerGroups = try {
         }
         fields.requireFields("version", "tabs", "folders")
         val schema = version ?: throw IOException("Missing drawer groups version")
-        if (schema !in 1L..9L) throw IOException("Unsupported drawer groups version: $schema")
+        if (schema !in 1L..11L) throw IOException("Unsupported drawer groups version: $schema")
+        if (schema >= 11L) fields.requireFields("mainTabOverrides")
+        else if ("mainTabOverrides" in fields) throw IOException("Unexpected main tab overrides in version $schema")
+        if (schema >= 10L) fields.requireFields("appsTabTitle", "appsTabColor")
+        else if ("appsTabTitle" in fields || "appsTabColor" in fields) {
+            throw IOException("Unexpected apps tab fields in version $schema")
+        }
         if (schema >= 8L) fields.requireFields("knownWorkProfileSerials")
         else if ("knownWorkProfileSerials" in fields) throw IOException("Unexpected work profile field in version $schema")
         if (schema >= 4L) fields.requireFields("smartFoldersEnabled")
@@ -325,10 +358,27 @@ private fun decode(bytes: ByteArray): DrawerGroups = try {
             knownProfileSerials = knownProfileSerials ?: emptyList(),
             knownWorkProfileSerials = knownWorkProfileSerials ?: emptyList(),
             smartFoldersEnabled = smartFoldersEnabled ?: true,
+            appsTabTitle = appsTabTitle,
+            appsTabColor = appsTabColor,
+            mainTabOverrides = mainTabOverrides ?: emptyMap(),
         ).also { it.validate() }
     }
 } catch (error: RuntimeException) {
     throw IOException("Invalid drawer groups data", error)
+}
+
+private fun JsonReader.mainTabOverride(): Pair<AppKey, Boolean> {
+    var key: AppKey? = null
+    var visible: Boolean? = null
+    val fields = fields { name ->
+        when (name) {
+            "key" -> key = appKey()
+            "visible" -> visible = booleanValue()
+            else -> throw IOException("Unknown main tab override field: $name")
+        }
+    }
+    fields.requireFields("key", "visible")
+    return key!! to visible!!
 }
 
 private fun JsonReader.autoMember(): Pair<DrawerSmartCategory, List<AppKey>> {

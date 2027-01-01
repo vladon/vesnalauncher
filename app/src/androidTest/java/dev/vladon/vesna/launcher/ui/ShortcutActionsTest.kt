@@ -490,7 +490,7 @@ class ShortcutActionsTest {
     @Test
     fun drawerHoldOpensOptionsWithinTouchSlopAndStartsDraggingOnTheFirstMovePastIt() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val menu = instrumentation.targetContext.getString(R.string.menu_add_to_workspace)
+        val menu = instrumentation.targetContext.getString(R.string.menu_app_info)
         ActivityScenario.launch(HomeActivity::class.java).use { home ->
             home.onActivity { it.findViewById<DrawerView>(R.id.drawer).open() }
             fun drawerReady(): Boolean {
@@ -801,7 +801,7 @@ class ShortcutActionsTest {
                                 "rootPackage=${activeRoot?.packageName}, home=$homeRoot, add=$activeMenu, " +
                                 "info=$activeInfo, shortcutPopupWindows=$popupWindows"
                             val now = SystemClock.uptimeMillis()
-                            if (focused && homeRoot && activeMenu == false && popupWindows.isEmpty()) {
+                            if (focused && homeRoot && activeMenu == false && activeInfo == false && popupWindows.isEmpty()) {
                                 if (stableSince == 0L) stableSince = now
                                 now - stableSince >= 300
                             } else {

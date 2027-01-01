@@ -1172,6 +1172,7 @@ class FolderDialogGeometryTest {
         onLaunch = onLaunch,
         onAppInfo = {},
         onAddAppActions = { _, _ -> },
+        onPrepareItemMenu = { _, _, show -> show(null) },
         onRemoveFromFolder = {},
         onEditMember = {},
         onMemberSwipe = { _, _ -> },

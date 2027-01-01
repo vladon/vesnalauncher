@@ -1,6 +1,6 @@
 package dev.vladon.vesna.launcher.ui
 
-import android.appwidget.AppWidgetProviderInfo
+import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -19,6 +19,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.vladon.vesna.launcher.R
+import dev.vladon.vesna.launcher.workspace.WidgetFixtureProvider
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -26,7 +27,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -40,7 +40,6 @@ class WidgetCatalogShortcutsTest {
     private val component = ComponentName(testPackage, ShortcutCatalogFixtureActivity::class.java.name)
 
     private fun fixture(): LauncherActivityInfo {
-        assumeTrue("Launcher shortcut-host permission is required", launcher.hasShortcutHostPermission())
         return requireNotNull(launcher.getShortcutConfigActivityList(testPackage, user)
             .firstOrNull { it.componentName == component && it.user == user })
     }
@@ -49,8 +48,13 @@ class WidgetCatalogShortcutsTest {
     @Test fun shortcutOnlyProviderIsDiscoveredAndInstallIdentityIsRevalidated() {
         val activity = fixture()
         val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(testPackage)
-        assertTrue(context.packageManager.queryIntentActivities(main, 0).isEmpty())
-        val provider = requireNotNull(runBlocking { loadWidgetCatalog(context) }.singleOrNull {
+        assertTrue(context.packageManager.queryIntentActivities(main, 0).none { it.activityInfo.name == component.className })
+        val catalog = runBlocking { loadWidgetCatalog(context) }
+        val own = catalog.single { it.packageName == context.packageName && it.userSerial == serial }
+        assertTrue(own.widgets.any { it.info.provider == ComponentName(context, WidgetFixtureProvider::class.java) })
+        assertEquals(LocalShortcut.entries, own.localShortcuts.map { it.kind })
+        assertTrue(catalog.none { it !== own && it.localShortcuts.isNotEmpty() })
+        val provider = requireNotNull(catalog.singleOrNull {
             it.packageName == testPackage && it.userSerial == serial
         })
         assertTrue(provider.widgets.isEmpty())
@@ -62,9 +66,15 @@ class WidgetCatalogShortcutsTest {
         fun current(time: Long = installed, appUid: Int = uid, source: String = path,
                     profile: Long = serial, target: ComponentName = component,
                     sourceActivity: ComponentName? = null) =
-            currentShortcutConfigActivity(context, target, profile, time, appUid, source, sourceActivity)
+            currentShortcutConfigActivity(context, target, profile, time, appUid, source, sourceActivity,
+                direct = !launcher.hasShortcutHostPermission())
 
         assertEquals(component, current()?.componentName)
+        assertEquals(component, current(sourceActivity = ComponentName(testPackage, DrawerEditFixtureActivity::class.java.name))?.componentName)
+        assertNull(current(sourceActivity = component))
+        if (!launcher.hasShortcutHostPermission()) {
+            assertNull(currentShortcutConfigActivity(context, component, serial, installed, uid, path))
+        }
         assertNull(current(time = installed + 1))
         assertNull(current(appUid = uid + 1))
         assertNull(current(source = "$path.replaced"))
@@ -75,12 +85,12 @@ class WidgetCatalogShortcutsTest {
 
     @Test fun mixedProviderSearchShowsOnlyMatchingShortcutAndSelectsItsActivity() {
         val activity = fixture()
-        val info = AppWidgetProviderInfo().apply {
-            provider = ComponentName(testPackage, "$testPackage.WidgetFixture")
-        }
+        val widget = ComponentName(context, WidgetFixtureProvider::class.java)
+        val info = AppWidgetManager.getInstance(context).getInstalledProvidersForProfile(user)
+            .single { it.provider == widget }
         val provider = WidgetCatalogProvider(
             testPackage, serial, "Fixture publisher", lazy { null },
-            listOf(WidgetPickerEntry(info, "Fixture clock", "1 × 1")),
+            listOf(WidgetPickerEntry(info, "Fixture clock", 1 to 1)),
             listOf(WidgetShortcutEntry(activity, "Configured fixture", lazy { null })),
         )
         val selected = AtomicReference<Pair<Long, ComponentName>?>(null)
@@ -112,10 +122,14 @@ class WidgetCatalogShortcutsTest {
 
         ActivityScenario.launch(HomeActivity::class.java).use { scenario ->
             val expanded = mutableStateOf(false)
+            val providers = mutableStateOf(listOf(
+                provider.copy(label = "Standalone", shortcuts = emptyList()),
+                provider.copy(widgets = emptyList()),
+            ))
             scenario.onActivity { home ->
                 catalog = ComposeView(home).apply {
                     setContent {
-                        WidgetCatalog(listOf(provider), expanded.value, { expanded.value = true }, {},
+                        WidgetCatalog(providers.value, expanded.value, { expanded.value = true }, {},
                             { selectedSerial, selectedActivity -> selected.set(selectedSerial to selectedActivity.componentName) })
                     }
                 }
@@ -128,6 +142,13 @@ class WidgetCatalogShortcutsTest {
                         it.actionList.any { action -> action.id == AccessibilityNodeInfo.ACTION_EXPAND }
                 }
                 assertTrue(handle.performAction(AccessibilityNodeInfo.ACTION_EXPAND))
+                val separate = clickable(await("standalone group") { it.text?.toString() == "Standalone" })
+                assertTrue(separate.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                await("standalone widget") { it.text?.toString() == "Fixture clock" }
+                val sibling = clickable(await("shortcut group") { it.text?.toString() == "Fixture publisher" })
+                assertTrue(sibling.actionList.any { it.id == AccessibilityNodeInfo.ACTION_EXPAND })
+                assertTrue(separate.refresh() && separate.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                scenario.onActivity { providers.value = listOf(provider) }
                 val widgetCount = context.resources.getQuantityString(R.plurals.widget_picker_count, 1, 1)
                 val shortcutCount = context.resources.getQuantityString(R.plurals.widget_picker_shortcut_count, 1, 1)
                 val combined = context.getString(R.string.widget_picker_counts, widgetCount, shortcutCount)

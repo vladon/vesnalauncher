@@ -18,16 +18,18 @@ internal sealed interface DrawerIdentity {
     data class Folder(val id: String) : DrawerIdentity
 }
 
+internal enum class ShortcutCardPosition { STANDALONE, MIDDLE, LAST }
+
 internal sealed interface DrawerEntry {
     val label: String
 
-    data class App(val app: LauncherApp) : DrawerEntry {
+    data class App(val app: LauncherApp, val asCard: Boolean = false, val hasGroupedShortcuts: Boolean = false) : DrawerEntry {
         override val label: String get() = app.label
     }
 
     data class Folder(val id: String, override val label: String, val members: List<LauncherApp>, val path: List<String> = listOf(id), val hasChildFolders: Boolean = false) : DrawerEntry
 
-    data class Shortcut(val entry: ShortcutSearchEntry, val query: String, val scope: String, val generation: Long, val search: Boolean, val window: Boolean) : DrawerEntry {
+    data class Shortcut(val entry: ShortcutSearchEntry, val query: String, val scope: String, val generation: Long, val search: Boolean, val window: Boolean, val cardPosition: ShortcutCardPosition = ShortcutCardPosition.STANDALONE) : DrawerEntry {
         override val label: String get() = entry.label
     }
 
@@ -44,6 +46,34 @@ internal val DrawerEntry.identity: DrawerIdentity?
         is DrawerEntry.Folder -> DrawerIdentity.Folder(id)
         is DrawerEntry.Shortcut, is DrawerEntry.Status, DrawerEntry.Actions -> null
     }
+
+internal fun projectDrawerEntry(entry: DrawerEntry, projected: Map<AppKey, LauncherApp>): DrawerEntry = when (entry) {
+    is DrawerEntry.App -> projected[entry.app.key]?.let { entry.copy(app = it) } ?: entry
+    is DrawerEntry.Folder -> if (projected.isEmpty()) entry else entry.copy(members = entry.members.map { projected[it.key] ?: it })
+    is DrawerEntry.Shortcut, is DrawerEntry.Status, DrawerEntry.Actions -> entry
+}
+
+internal fun MutableList<DrawerEntry>.addCardShortcuts(apps: List<DrawerEntry>, shortcuts: List<DrawerEntry.Shortcut>) {
+    val card = (apps.singleOrNull() as? DrawerEntry.App)?.takeIf { it.asCard }
+    if (card != null) {
+        val key = card.app.key
+        fun matches(row: DrawerEntry.Shortcut): Boolean {
+            val shortcut = row.entry as? ShortcutSearchEntry.AndroidShortcut
+            return shortcut != null && shortcut.key.packageName == key.packageName && shortcut.key.userSerial == key.userSerial
+        }
+        val last = shortcuts.indexOfLast { matches(it) }
+        if (last >= 0) {
+            add(card.copy(hasGroupedShortcuts = true))
+            shortcuts.forEachIndexed { index, row ->
+                if (matches(row)) add(row.copy(cardPosition = if (index == last) ShortcutCardPosition.LAST else ShortcutCardPosition.MIDDLE))
+            }
+            shortcuts.forEach { row -> if (!matches(row)) add(row) }
+            return
+        }
+    }
+    addAll(apps)
+    addAll(shortcuts)
+}
 
 internal fun addOwnLauncherSearchResult(
     entries: List<DrawerEntry>,
@@ -156,5 +186,5 @@ internal fun drawerEntries(
         val (substrings, fuzzy) = appEntries.partition { searchKey(it.label).contains(needle) }
         return (substrings + folderEntries).sortedBy { it.label.lowercase(Locale.ROOT) } + fuzzy
     }
-    return (appEntries + folderEntries).sortedWith(compareBy<DrawerEntry>({ if (foldersFirst && !searching && it is DrawerEntry.Folder) 0 else 1 }, { it.label.lowercase(Locale.ROOT) }))
+    return (appEntries + folderEntries).sortedWith(compareBy<DrawerEntry>({ if (foldersFirst && it is DrawerEntry.Folder) 0 else 1 }, { it.label.lowercase(Locale.ROOT) }))
 }

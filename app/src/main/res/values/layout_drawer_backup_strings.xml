@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="layout_restore_drawer_overrides">Personal-profile app drawer names and icons will also be replaced. Other profiles are not changed.</string>
+</resources>

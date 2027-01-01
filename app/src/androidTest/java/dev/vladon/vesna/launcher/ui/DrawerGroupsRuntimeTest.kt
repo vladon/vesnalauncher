@@ -1,6 +1,8 @@
 package dev.vladon.vesna.launcher.ui
 
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -12,9 +14,11 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.KeyEvent
+import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -41,11 +45,16 @@ import dev.vladon.vesna.launcher.settings.DrawerLayoutMode
 import dev.vladon.vesna.launcher.settings.LabelFont
 import dev.vladon.vesna.launcher.settings.DrawerTabBarPlacement
 import dev.vladon.vesna.launcher.settings.SettingsActivity
+import dev.vladon.vesna.launcher.settings.StyleColorRole
+import dev.vladon.vesna.launcher.settings.StyleSurface
+import dev.vladon.vesna.launcher.settings.SurfaceStylePreferences
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -1187,6 +1196,272 @@ class DrawerGroupsRuntimeTest {
                 }
             }
         } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun appsTabAppearanceUpdatesWithoutLeakingToOtherTabsAndRestores() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val directory = File(context.cacheDir, "drawer-apps-tab-${UUID.randomUUID()}")
+        check(directory.mkdirs())
+        val file = File(directory, "groups.json")
+        val store = DrawerGroupsStore(file)
+        val personal = LauncherApp(AppKey("fixture.apps", "Main", 0), "Personal fixture")
+        val custom = DrawerTab(id = "tab:other", title = "Other fixture", keepAppsInMain = true, apps = listOf(personal.key), color = Color.RED)
+        val fixturePrefix = "drawer-apps-tab-${UUID.randomUUID()}"
+        val preferenceNames = ConcurrentHashMap.newKeySet<String>()
+        fun isolated(base: Context): Context = object : ContextWrapper(base) {
+            private var inflater: LayoutInflater? = null
+            override fun getSystemService(name: String): Any? = if (name == Context.LAYOUT_INFLATER_SERVICE) {
+                inflater ?: LayoutInflater.from(base).cloneInContext(this).also { inflater = it }
+            } else base.getSystemService(name)
+            override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+                val fixture = "$fixturePrefix-$name"
+                preferenceNames.add(fixture)
+                return base.getSharedPreferences(fixture, mode)
+            }
+        }
+        var drawer: DrawerView? = null
+        try {
+            ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+                var previousTouchMode: Boolean? = null
+                try {
+                    fun onDrawer(block: (DrawerView) -> Unit) = scenario.onActivity { block(requireNotNull(drawer)) }
+                    fun apps(view: DrawerView) = view.findViewById<TextView>(R.id.drawer_tab_apps)
+                    fun work(view: DrawerView) = view.findViewById<TextView>(R.id.drawer_tab_work)
+                    fun other(view: DrawerView) = requireNotNull(view.findViewWithTag<TextView>(custom.id))
+                    fun background(tab: TextView): Int {
+                        val drawable = requireNotNull(tab.background)
+                        val bitmap = Bitmap.createBitmap(tab.width, tab.height, Bitmap.Config.ARGB_8888)
+                        val bounds = android.graphics.Rect(drawable.bounds)
+                        try {
+                            drawable.setBounds(0, 0, bitmap.width, bitmap.height)
+                            drawable.draw(Canvas(bitmap))
+                            return bitmap.getPixel(bitmap.width / 2, bitmap.height / 2)
+                        } finally {
+                            drawable.bounds = bounds
+                            bitmap.recycle()
+                        }
+                    }
+                    fun fillColor(tab: TextView): Int? {
+                        val ripple = (tab.background as? InsetDrawable)?.drawable as? RippleDrawable ?: return null
+                        if (ripple.numberOfLayers == 0) return null
+                        return (ripple.getDrawable(0).current as? GradientDrawable)?.color?.defaultColor
+                    }
+                    scenario.onActivity { activity ->
+                        val view = DrawerView(isolated(activity))
+                        view.tabBarPlacement = DrawerTabBarPlacement.TOP
+                        view.profileAccessProvider = { required -> DrawerProfileAccess(required + setOf(0L, 987654L), true, personalSerial = 0L) }
+                        view.groupsStore = store
+                        activity.findViewById<FrameLayout>(android.R.id.content).addView(
+                            view, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+                        )
+                        view.submitApps(listOf(personal))
+                        view.open(showKeyboard = false)
+                        drawer = view
+                    }
+                    assertTrue(until {
+                        var ready = false
+                        onDrawer { view ->
+                            ready = apps(view).isShown && apps(view).width > 0 && apps(view).height > 0 &&
+                                apps(view).isSelected && view.visibleApps == listOf(personal)
+                        }
+                        ready
+                    })
+                    assertTrue("Drawer window did not gain focus", until {
+                        var focused = false
+                        onDrawer { focused = it.hasWindowFocus() }
+                        focused
+                    })
+                    onDrawer { view ->
+                        assertEquals(context.getString(R.string.drawer_tab_apps), apps(view).text.toString())
+                        assertTrue(apps(view).isFocusable)
+                        previousTouchMode = view.isInTouchMode
+                    }
+                    instrumentation.setInTouchMode(false)
+                    instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_TAB)
+                    assertTrue("Apps tab did not take keyboard focus", until {
+                        var focused = false
+                        onDrawer { view ->
+                            focused = !view.isInTouchMode && view.hasWindowFocus() &&
+                                apps(view).requestFocus() && apps(view).isFocused
+                        }
+                        focused
+                    })
+                    store.update { it.copy(appsTabTitle = "Personalized fixture", appsTabColor = Color.BLUE) }
+                    assertTrue("Focused Apps tab did not show its live appearance", until {
+                        var updated = false
+                        onDrawer { view ->
+                            val item = apps(view)
+                            updated = item.text.toString() == "Personalized fixture" &&
+                                item.contentDescription.toString() == "Personalized fixture" &&
+                                item.isSelected && item.isFocused && fillColor(item) == Color.BLUE &&
+                                ColorUtils.calculateContrast(item.currentTextColor, Color.BLUE) >= 4.5
+                        }
+                        updated
+                    })
+                    store.update { it.copy(appsTabTitle = "", appsTabColor = Color.BLUE) }
+                    assertTrue(until {
+                        var updated = false
+                        onDrawer { view ->
+                            val item = apps(view)
+                            updated = item.text.isEmpty() && item.isSelected && item.isFocused &&
+                                item.contentDescription.toString() == context.getString(R.string.drawer_tab_unnamed) &&
+                                fillColor(item) == Color.BLUE &&
+                                ColorUtils.calculateContrast(item.currentTextColor, Color.BLUE) >= 4.5 &&
+                                view.visibleApps == listOf(personal)
+                        }
+                        updated
+                    })
+                    onDrawer { view ->
+                        val node = apps(view).createAccessibilityNodeInfo()
+                        assertEquals(context.getString(R.string.drawer_tab_unnamed), node.contentDescription.toString())
+                        assertTrue(node.isSelected)
+                        assertTrue(node.isClickable)
+                        node.recycle()
+                    }
+                    onDrawer { view ->
+                        assertTrue(view.findViewById<View>(R.id.drawer_close).requestFocus())
+                    }
+                    assertTrue("Unfocused Apps tab did not render its chosen color", until {
+                        var rendered = false
+                        onDrawer { view ->
+                            val item = apps(view)
+                            rendered = item.isSelected && !item.isFocused && fillColor(item) == Color.BLUE &&
+                                background(item) == Color.BLUE
+                        }
+                        rendered
+                    })
+                    store.update { it.addingTab(custom) }
+                    onDrawer { it.workProfileUserSerial = 987654L }
+                    assertTrue(until {
+                        var ready = false
+                        onDrawer { view ->
+                            val item = view.findViewWithTag<TextView>(custom.id)
+                            ready = item != null && item.isShown && item.width > 0 && work(view).isShown && work(view).width > 0
+                        }
+                        ready
+                    })
+                    onDrawer { view ->
+                        assertEquals(fillColor(work(view)), fillColor(other(view)))
+                        assertEquals(work(view).currentTextColor, other(view).currentTextColor)
+                        assertNotEquals(Color.BLUE, fillColor(other(view)))
+                        view.tabBarPlacement = DrawerTabBarPlacement.NONE
+                        view.selectWorkTab(true)
+                        val switch = requireNotNull(view.findViewWithTag<Button>("drawer:profile-switch"))
+                        assertTrue(switch.isShown)
+                        assertEquals("", switch.text.toString())
+                        assertEquals(context.getString(R.string.drawer_tab_unnamed), switch.contentDescription.toString())
+                        view.selectWorkTab(false)
+                        view.tabBarPlacement = DrawerTabBarPlacement.TOP
+                    }
+                    onDrawer { view ->
+                        SurfaceStylePreferences(view.context).set(StyleSurface.DRAWER, StyleColorRole.ACCENT, Color.rgb(25, 110, 75))
+                        view.refreshSurfaceStyle()
+                        assertEquals(Color.BLUE, fillColor(apps(view)))
+                        assertEquals(fillColor(work(view)), fillColor(other(view)))
+                        other(view).performClick()
+                    }
+                    assertTrue(until {
+                        var selected = false
+                        onDrawer { view ->
+                            selected = other(view).isSelected && !other(view).isFocused &&
+                                fillColor(other(view)) == Color.RED && background(other(view)) == Color.RED &&
+                                ColorUtils.calculateContrast(other(view).currentTextColor, Color.RED) >= 4.5 &&
+                                !apps(view).isFocused && !work(view).isFocused &&
+                                fillColor(apps(view)) == fillColor(work(view)) &&
+                                background(apps(view)) == background(work(view)) &&
+                                apps(view).currentTextColor == work(view).currentTextColor
+                        }
+                        selected
+                    })
+                    var defaultSelectedFill = 0
+                    var defaultSelectedText = 0
+                    onDrawer { view ->
+                        view.selectWorkTab(true)
+                        assertFalse(work(view).isFocused)
+                        defaultSelectedFill = requireNotNull(fillColor(work(view)))
+                        defaultSelectedText = work(view).currentTextColor
+                        view.selectWorkTab(false)
+                    }
+                    assertTrue(until {
+                        var restored = false
+                        onDrawer { view ->
+                            restored = apps(view).isSelected && !apps(view).isFocused &&
+                                fillColor(apps(view)) == Color.BLUE && background(apps(view)) == Color.BLUE &&
+                                !other(view).isFocused && !work(view).isFocused &&
+                                fillColor(other(view)) == fillColor(work(view)) &&
+                                background(other(view)) == background(work(view)) &&
+                                other(view).currentTextColor == work(view).currentTextColor
+                        }
+                        restored
+                    })
+                    val reopened = DrawerGroupsStore(file)
+                    scenario.onActivity { activity ->
+                        val previous = requireNotNull(drawer)
+                        (previous.parent as ViewGroup).removeView(previous)
+                        val replacement = DrawerView(isolated(activity))
+                        replacement.tabBarPlacement = DrawerTabBarPlacement.TOP
+                        replacement.profileAccessProvider = previous.profileAccessProvider
+                        replacement.groupsStore = reopened
+                        activity.findViewById<FrameLayout>(android.R.id.content).addView(
+                            replacement, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+                        )
+                        replacement.workProfileUserSerial = 987654L
+                        replacement.submitApps(listOf(personal))
+                        replacement.open(showKeyboard = false)
+                        drawer = replacement
+                    }
+                    assertTrue(until {
+                        var restored = false
+                        onDrawer { view ->
+                            val item = apps(view)
+                            restored = item.isShown && item.width > 0 && item.isSelected && !item.isFocused && item.text.isEmpty() &&
+                                item.contentDescription.toString() == context.getString(R.string.drawer_tab_unnamed) &&
+                                fillColor(item) == Color.BLUE && background(item) == Color.BLUE &&
+                                ColorUtils.calculateContrast(item.currentTextColor, Color.BLUE) >= 4.5 &&
+                                view.visibleApps == listOf(personal)
+                        }
+                        restored
+                    })
+                    reopened.update { it.copy(appsTabTitle = null, appsTabColor = null) }
+                    assertTrue(until {
+                        var reset = false
+                        onDrawer { view ->
+                            val item = apps(view)
+                            reset = item.isSelected && !item.isFocused && item.text.toString() == context.getString(R.string.drawer_tab_apps) &&
+                                item.contentDescription.toString() == item.text.toString() &&
+                                fillColor(item) == defaultSelectedFill && background(item) == defaultSelectedFill &&
+                                item.currentTextColor == defaultSelectedText
+                        }
+                        reset
+                    })
+                    onDrawer { view -> other(view).performClick() }
+                    assertTrue("Other tab did not keep its own color after Apps reset", until {
+                        var rendered = false
+                        onDrawer { view ->
+                            val item = other(view)
+                            rendered = item.isSelected && !item.isFocused &&
+                                fillColor(item) == Color.RED && background(item) == Color.RED &&
+                                ColorUtils.calculateContrast(item.currentTextColor, Color.RED) >= 4.5 &&
+                                !apps(view).isFocused && !work(view).isFocused &&
+                                fillColor(apps(view)) == fillColor(work(view)) &&
+                                background(apps(view)) == background(work(view))
+                        }
+                        rendered
+                    })
+                } finally {
+                    try {
+                        previousTouchMode?.let { instrumentation.setInTouchMode(it) }
+                    } finally {
+                        scenario.onActivity { drawer?.let { (it.parent as? ViewGroup)?.removeView(it) } }
+                    }
+                }
+            }
+        } finally {
+            preferenceNames.forEach { context.deleteSharedPreferences(it) }
             directory.deleteRecursively()
         }
     }

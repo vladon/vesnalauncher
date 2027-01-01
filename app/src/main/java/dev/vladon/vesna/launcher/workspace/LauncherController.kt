@@ -10,7 +10,9 @@ import dev.vladon.vesna.launcher.settings.PageTarget
 import dev.vladon.vesna.launcher.settings.GestureAction
 import dev.vladon.vesna.launcher.settings.GestureBinding
 import dev.vladon.vesna.launcher.settings.GestureId
+import dev.vladon.vesna.launcher.settings.DrawerOpening
 import dev.vladon.vesna.launcher.settings.WorkspacePreferences
+import dev.vladon.vesna.launcher.ui.DRAWER_SHORTCUT
 import dev.vladon.vesna.launcher.ui.ConfiguredShortcutResult
 import dev.vladon.vesna.launcher.ui.ConfiguredShortcutCallGate
 import dev.vladon.vesna.launcher.ui.ConfiguredCallResult
@@ -551,7 +553,17 @@ class LauncherController(
         }
         scope.launch(Dispatchers.IO) {
             var previousKeys = emptySet<AppKey>()
+            var hadDrawerIcon = false
+            val ownPackage = appLauncher.contextForLegacy().packageName
             workspaceRepository.savedLayout.collect { saved ->
+                val hasDrawerIcon = saved.items.any {
+                    it.key.className == DRAWER_SHORTCUT && it.key.packageName == ownPackage &&
+                        it.key.shortcutId == null && it.key.legacyId == null
+                }
+                if (hadDrawerIcon && !hasDrawerIcon && gesturePreferences.drawerOpening == DrawerOpening.ICON) {
+                    gesturePreferences.drawerOpening = DrawerOpening.OTHER
+                }
+                hadDrawerIcon = hasDrawerIcon
                 val currentKeys = saved.folders.flatMap { it.shortcutKeys() }.toSet()
                 shortcutMutationMutex.withLock {
                     for (publisher in (previousKeys - currentKeys).map(::ShortcutPublisher).distinct()) {
@@ -1050,6 +1062,23 @@ class LauncherController(
         launchWorkspaceGesture { workspaceRepository.insertWorkspaceAt(app, cell, pageId) }
     }
 
+    internal suspend fun placeCatalogSelection(
+        keys: List<AppKey>,
+        asFolder: Boolean,
+        anchor: Int,
+        expected: SubgridLayoutToken,
+        access: FolderRenameAccess,
+        generation: Long,
+        available: (AppKey) -> Boolean,
+        jumpTarget: PageTarget? = null,
+    ): Boolean = withContext(Dispatchers.IO) {
+        workspaceRepository.placeCatalogSelection(
+            keys, asFolder, anchor, expected, access, generation,
+            available = { pageSelection.value.dragPreview == null && available(it) },
+            jumpTarget = jumpTarget,
+        )
+    }
+
     internal suspend fun insertWorkspaceAtPosition(app: LauncherApp, pageId: Long, x: Float, y: Float, expectedToken: SubgridLayoutToken? = null, expectedSource: ShortcutDragSource? = null): Boolean {
         val shortcutId = app.key.shortcutId
         if (shortcutId == null) {
@@ -1081,13 +1110,15 @@ class LauncherController(
         }
     }
 
-    internal suspend fun dropPublishedShortcutIntoDock(
+    internal suspend fun dropShortcutIntoDock(
         app: LauncherApp,
-        source: ShortcutDragSource,
+        source: ShortcutDragSource?,
         expected: DockPlacementExpectation,
         groupTarget: DockIdentity?,
     ): Boolean {
-        if (app.key.shortcutId == null) return false
+        if (source == null) {
+            if (app.key.className != DRAWER_SHORTCUT || app.key.packageName != appLauncher.contextForLegacy().packageName || app.key.shortcutId != null || app.key.legacyId != null) return false
+        } else if (app.key.shortcutId == null) return false
         return commitSubgridFolderDrop(app, WorkspaceRepository.SubgridFolderDropSource.Drawer) { desiredIds ->
             when (groupTarget) {
                 is DockIdentity.App -> workspaceRepository.createDockFolder(
@@ -1611,18 +1642,22 @@ class LauncherController(
         }
     }
 
-    internal suspend fun placeConfiguredShortcut(source: AppKey, sourcePinId: Long?, sourceCell: Int?, pageId: Long, result: ConfiguredShortcutResult, access: FolderRenameAccess, generation: Long, validate: () -> Boolean): AppActionPinResult =
+    internal suspend fun placeConfiguredShortcut(
+        source: AppKey, anchor: ConfiguredShortcutAnchor?, pageId: Long,
+        result: ConfiguredShortcutResult, access: FolderRenameAccess, generation: Long,
+        validate: () -> Boolean,
+    ): AppActionPinResult =
         withContext(Dispatchers.IO + NonCancellable) {
             if ((result.legacy == null) == (result.request == null)) return@withContext AppActionPinResult.UNAVAILABLE
             val legacy = result.legacy
             if (legacy != null) {
                 return@withContext shortcutMutationMutex.withLock {
-                    val status = workspaceRepository.checkConfiguredShortcut(source, sourcePinId, sourceCell, pageId, result.item, access, generation, validate)
+                    val status = workspaceRepository.checkConfiguredShortcut(source, anchor, pageId, result.item, access, generation, validate)
                     if (status != AppActionPinResult.PINNED) return@withLock status
                     if (!appLauncher.legacyShortcuts.prepare(result.item.key, legacy)) return@withLock AppActionPinResult.UNAVAILABLE
                     var committed = false
                     try {
-                        val placed = workspaceRepository.placeConfiguredShortcut(source, sourcePinId, sourceCell, pageId, result.item, access, generation, validate)
+                        val placed = workspaceRepository.placeConfiguredShortcut(source, anchor, pageId, result.item, access, generation, validate)
                         committed = placed == AppActionPinResult.PINNED
                         if (committed) shortcutRevision.update { it + 1 }
                         placed
@@ -1637,7 +1672,7 @@ class LauncherController(
             var attempt: ConfiguredPinAttempt? = null
             val preflight = shortcutMutationMutex.withLock {
                 if (!recoverConfiguredPin()) return@withLock AppActionPinResult.UNAVAILABLE
-                val status = workspaceRepository.checkConfiguredShortcut(source, sourcePinId, sourceCell, pageId, result.item, access, generation, validate)
+                val status = workspaceRepository.checkConfiguredShortcut(source, anchor, pageId, result.item, access, generation, validate)
                 if (status != AppActionPinResult.PINNED) return@withLock status
                 val snapshot = appLauncher.shortcuts.pinnedIds(publisher) ?: return@withLock AppActionPinResult.UNAVAILABLE
                 if (shortcutId in snapshot) return@withLock AppActionPinResult.ALREADY_PINNED
@@ -1675,7 +1710,7 @@ class LauncherController(
                         confirmedLabel = { appLauncher.shortcuts.confirmedConfiguredLabel(publisher, shortcutId, pinAttempt.previousIds) },
                         commit = { label ->
                             workspaceRepository.placeConfiguredShortcut(
-                                source, sourcePinId, sourceCell, pageId,
+                                source, anchor, pageId,
                                 result.item.copy(configuredToken = pinAttempt.token, shortcutLabel = label),
                                 access, generation, validate,
                             )

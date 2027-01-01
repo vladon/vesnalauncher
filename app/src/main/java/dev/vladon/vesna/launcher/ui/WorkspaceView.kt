@@ -7,6 +7,7 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.util.AttributeSet
 import android.widget.TextView
@@ -141,6 +142,12 @@ class WorkspaceView @JvmOverloads constructor(
         style = Paint.Style.STROKE
         strokeWidth = 1.5f * resources.displayMetrics.density
     }
+    private val resizeBackingPaint by lazy {
+        Paint(resizeFramePaint).apply {
+            color = context.vesnaPaletteColor(R.attr.home_control_surface)
+            strokeWidth = 4f * density
+        }
+    }
     private val resizeHandlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = context.vesnaPaletteColor(R.attr.home_control_secondary)
     }
@@ -162,6 +169,7 @@ class WorkspaceView @JvmOverloads constructor(
         if (cell.getChildAt(0) !is AppWidgetHostView) return false
         endWidgetResize()
         widgetResize = WidgetResizeSession(widget, info, canConfigure, cell, cell.importantForAccessibility, layoutDirection)
+        updateResizeGestureExclusion()
         cell.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         resizeWasFocusable = isFocusable
         isFocusable = true
@@ -175,6 +183,7 @@ class WorkspaceView @JvmOverloads constructor(
     internal fun endWidgetResize() {
         val session = widgetResize ?: return
         widgetResize = null
+        if (android.os.Build.VERSION.SDK_INT >= 29) systemGestureExclusionRects = emptyList()
         session.cell.importantForAccessibility = session.previousAccessibilityImportance
         isFocusable = resizeWasFocusable
         onWidgetResizeModeChanged?.invoke(false)
@@ -233,6 +242,29 @@ class WorkspaceView @JvmOverloads constructor(
         WidgetResizeEdge.BOTTOM -> rect.centerX() to rect.bottom
     }
 
+    private fun resizeHitCenter(rect: RectF, edge: WidgetResizeEdge): Pair<Float, Float> {
+        val (x, y) = resizeHandleCenter(rect, edge)
+        val dx = min(24f * density, width / 2f)
+        val dy = min(24f * density, height / 2f)
+        return x.coerceIn(dx, width - dx) to y.coerceIn(dy, height - dy)
+    }
+
+    // Keep system Back everywhere except the active handles at the screen edges.
+    private fun updateResizeGestureExclusion() {
+        if (android.os.Build.VERSION.SDK_INT < 29) return
+        val session = widgetResize ?: return
+        val rect = resizeRect(session.widget)
+        val half = (24f * density).roundToInt()
+        systemGestureExclusionRects = WidgetResizeEdge.entries.mapNotNull { edge ->
+            if (!resizeSupports(session, edge)) return@mapNotNull null
+            val (x, y) = resizeHitCenter(rect, edge)
+            val cx = x.roundToInt()
+            val cy = y.roundToInt()
+            if (cx > half && cx < width - half) return@mapNotNull null
+            Rect(cx - half, cy - half, cx + half, cy + half)
+        }
+    }
+
     private fun resizeCandidate(session: WidgetResizeSession, edge: WidgetResizeEdge, delta: Int): WidgetEntity? {
         val host = (findChildForCell(session.widget.cellIndex) as? WidgetCellView)?.getChildAt(0) as? AppWidgetHostView
             ?: return null
@@ -289,6 +321,7 @@ class WorkspaceView @JvmOverloads constructor(
                 session.pending = null
                 if (accepted) {
                     session.widget = candidate
+                    updateResizeGestureExclusion()
                     announceForAccessibility(context.getString(R.string.widget_resize_description, candidate.spanX, candidate.spanY))
                 }
                 val bound = (boundContent[candidate.cellIndex] as? CellContent.WidgetCell)?.widget
@@ -328,15 +361,11 @@ class WorkspaceView @JvmOverloads constructor(
                     }
                 }
                 val edge = WidgetResizeEdge.entries.filter { resizeSupports(session, it) }.minByOrNull {
-                    val (x, y) = resizeHandleCenter(rect, it)
-                    val hitX = x.coerceIn(target.coerceAtMost(width / 2f), (width - target).coerceAtLeast(width / 2f))
-                    val hitY = y.coerceIn(target.coerceAtMost(height / 2f), (height - target).coerceAtLeast(height / 2f))
+                    val (hitX, hitY) = resizeHitCenter(rect, it)
                     hypot(event.x - hitX, event.y - hitY)
                 }
                 if (edge != null) {
-                    val (x, y) = resizeHandleCenter(rect, edge)
-                    val hitX = x.coerceIn(target.coerceAtMost(width / 2f), (width - target).coerceAtLeast(width / 2f))
-                    val hitY = y.coerceIn(target.coerceAtMost(height / 2f), (height - target).coerceAtLeast(height / 2f))
+                    val (hitX, hitY) = resizeHitCenter(rect, edge)
                     if (abs(event.x - hitX) <= target && abs(event.y - hitY) <= target) {
                         session.edge = edge
                         session.downX = event.x
@@ -1258,12 +1287,17 @@ class WorkspaceView @JvmOverloads constructor(
         }
     }
 
-    /** Highlights the drop target under the dragging finger. */
+    // Translate the anchor by the finger's displacement, even when held on another cell of the widget.
+    private fun widgetDropCell(x: Float, y: Float): Int? = cellAtLocal(
+        gridLeft + (orientedColumn(widgetDragFromCell) + .5f) * lastCellW + (x - downX),
+        gridTop + (grid.rowOf(widgetDragFromCell) + .5f) * lastCellH + (y - downY),
+    )
+
     private fun reportWidgetDragProgress(x: Float, y: Float) {
         val entity = widgetDragEntity ?: return
         if (max(abs(x - downX), abs(y - downY)) > dragSlop) widgetDragActive = true
         if (!widgetDragActive) return
-        val cell = cellAtLocal(x, y)
+        val cell = widgetDropCell(x, y)
         showDropHighlight(if (cell != null && cell != entity.cellIndex) cell else null)
     }
 
@@ -1280,7 +1314,7 @@ class WorkspaceView @JvmOverloads constructor(
         if (!moved) {
             findChildForCell(fromCell)?.let { onWidgetOptions?.invoke(entity, it) }
         } else {
-            val cell = cellAtLocal(x, y)
+            val cell = widgetDropCell(x, y)
             if (cell != null && cell != fromCell) {
                 onWidgetMoveCellPicked?.invoke(entity, cell)
             }
@@ -1573,11 +1607,16 @@ class WorkspaceView @JvmOverloads constructor(
         val session = widgetResize
         if (!suppressPageDrawing && session != null && lastCellW > 0 && lastCellH > 0) {
             val rect = resizeRect(session.preview ?: session.widget)
+            canvas.drawRoundRect(rect, 8f * density, 8f * density, resizeBackingPaint)
             canvas.drawRoundRect(rect, 8f * density, 8f * density, resizeFramePaint)
             for (edge in WidgetResizeEdge.entries) {
                 if (!resizeSupports(session, edge)) continue
                 val (x, y) = resizeHandleCenter(rect, edge)
-                canvas.drawCircle(x, y, 8f * density, resizeHandlePaint)
+                val inset = min(10f * density, min(width, height) / 2f)
+                val cx = x.coerceIn(inset, width - inset)
+                val cy = y.coerceIn(inset, height - inset)
+                canvas.drawCircle(cx, cy, 8f * density, resizeBackingPaint)
+                canvas.drawCircle(cx, cy, 8f * density, resizeHandlePaint)
             }
             if (session.canConfigure) {
                 val (x, y) = resizePencilCenter(rect)

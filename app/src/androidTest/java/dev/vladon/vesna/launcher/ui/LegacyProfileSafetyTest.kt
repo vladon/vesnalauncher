@@ -55,6 +55,22 @@ class LegacyProfileSafetyTest {
     private val target = instrumentation.targetContext
 
     @Test
+    fun drawerRenamePreservesOtherProfileMarkerAndPublisher() {
+        val app = LauncherApp(AppKey("fixture.other", "Main", 11L), "Calendar", badgedLabel = "Calendar (Work)")
+        val other = app.inOtherProfile(target)
+        val renamed = other.withDrawerLabel(target, "Schedule")
+        val visible = target.getString(R.string.drawer_other_profile_app_label, "Schedule")
+        assertEquals(visible, renamed.label)
+        assertEquals(visible, renamed.accessibilityLabel)
+        assertEquals("Calendar", renamed.publisherLabel)
+        assertEquals(other, other.withDrawerLabel(target, null))
+        val badged = app.withDrawerLabel(target, "Schedule")
+        assertEquals("Schedule", badged.label)
+        assertEquals("Schedule, Calendar (Work)", badged.accessibilityLabel)
+        assertEquals("Calendar", badged.publisherLabel)
+    }
+
+    @Test
     fun otherProfileDrawerRechecksEveryActionAndPreservesSavedMembership() {
         val directory = File(target.cacheDir, "legacy-profile-${UUID.randomUUID()}")
         check(directory.mkdirs())
@@ -134,13 +150,14 @@ class LegacyProfileSafetyTest {
                         val tile = requireNotNull(drawer.findViewById<RecyclerView>(R.id.drawer_list).visibleDescription(neutral))
                         val epoch = drawer.drawerActionEpoch
                         assertTrue(drawer.isDrawerActionCurrent(other, epoch))
+                        val predictions = requireNotNull(drawer.findViewById<LinearLayout>(R.id.drawer_predictions))
                         inventory.status.set(status)
                         assertFalse("Actions must recheck access before the next refresh", drawer.isDrawerActionCurrent(other, epoch))
                         tile.performClick()
                         assertNull(launched.get())
                         drawer.profileAccessProvider = provider
                         assertNull(drawer.visibleDescription(neutral))
-                        assertEquals(0, drawer.findViewById<LinearLayout>(R.id.drawer_predictions).childCount)
+                        assertEquals(0, predictions.childCount)
                     }
                     assertTrue("Unavailable state $status remained visible", until { otherIsMasked() })
                     assertEquals(savedUsage, usage.usageSnapshot())
@@ -152,10 +169,11 @@ class LegacyProfileSafetyTest {
 
                 scenario.onActivity {
                     val old = requireNotNull(drawer.findViewById<RecyclerView>(R.id.drawer_list).visibleDescription(neutral))
+                    val predictions = requireNotNull(drawer.findViewById<LinearLayout>(R.id.drawer_predictions))
                     drawer.profileReceiver.onReceive(drawer.context,
                         Intent(Intent.ACTION_PROFILE_INACCESSIBLE).putExtra(Intent.EXTRA_USER, secondary))
                     assertNull(drawer.visibleDescription(neutral))
-                    assertEquals(0, drawer.findViewById<LinearLayout>(R.id.drawer_predictions).childCount)
+                    assertEquals(0, predictions.childCount)
                     old.performClick()
                     assertNull(launched.get())
                 }

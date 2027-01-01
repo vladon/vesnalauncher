@@ -101,17 +101,19 @@ class LauncherMigrationTest {
     }
 
     private fun openThroughMigrations(name: String): androidx.room.RoomDatabase {
+        val protectedTargets = context.getSharedPreferences("gesture_work_targets", Context.MODE_PRIVATE)
         val db = Room.databaseBuilder(context, LauncherDatabase::class.java, name)
             .addMigrations(*LauncherDatabase.MIGRATIONS_1_TO_11)
             .addMigrations(LauncherDatabase.migration11to12(5))
             .addMigrations(LauncherDatabase.MIGRATION_12_13)
             .addMigrations(LauncherDatabase.MIGRATION_13_14)
-            .addMigrations(LauncherDatabase.migration14to15(context.getSharedPreferences("gesture_work_targets", Context.MODE_PRIVATE)))
+            .addMigrations(LauncherDatabase.migration14to15(protectedTargets))
             .addMigrations(LauncherDatabase.MIGRATION_15_16)
             .addMigrations(LauncherDatabase.MIGRATION_16_17)
             .addMigrations(LauncherDatabase.MIGRATION_17_18)
             .addMigrations(LauncherDatabase.MIGRATION_18_19)
-            .addMigrations(LauncherDatabase.migration19to20(context.getSharedPreferences("gesture_work_targets", Context.MODE_PRIVATE)))
+            .addMigrations(LauncherDatabase.migration19to20(protectedTargets))
+            .addMigrations(LauncherDatabase.migration20to21(protectedTargets))
             .allowMainThreadQueries()
             .build()
         // Force the open now so a broken migration or validation throws here,
@@ -265,7 +267,7 @@ class LauncherMigrationTest {
                 try {
                     migrated.openHelper.writableDatabase.query("PRAGMA user_version").use { cursor ->
                         assertTrue(cursor.moveToFirst())
-                        assertEquals(20, cursor.getInt(0))
+                        assertEquals(21, cursor.getInt(0))
                     }
                     val pages = migrated.workspacePageDao().getAll()
                     assertEquals(listOf(1L to 0, 8L to 3, 11L to 9), pages.map { it.id to it.rank })
@@ -317,6 +319,59 @@ class LauncherMigrationTest {
                 context.deleteSharedPreferences(prefName)
             }
         }
+    }
+
+    @Test
+    fun v19ToV21PreservesDataAndSeparatesDrawerProfiles() = runBlocking {
+        val name = "mig-drawer-v19-${UUID.randomUUID()}.db"
+        try {
+            seedV7(name, brokenWidgets = false, withRow = true)
+            SQLiteDatabase.openDatabase(context.getDatabasePath(name).path, null as SQLiteDatabase.CursorFactory?, SQLiteDatabase.OPEN_READWRITE).use { raw ->
+                raw.execSQL("INSERT INTO workspace_items (id, packageName, className, container, cellIndex, userSerial, pageId) VALUES (41, 'kept.pkg', 'Main', 'WORKSPACE', 2, 0, 1)")
+                raw.execSQL("INSERT INTO folders (id, title, cellIndex, pageId) VALUES (37, 'Kept folder', 4, 1)")
+            }
+            val helper = FrameworkSQLiteOpenHelperFactory().create(
+                SupportSQLiteOpenHelper.Configuration.builder(context).name(name)
+                    .callback(object : SupportSQLiteOpenHelper.Callback(19) {
+                        override fun onCreate(db: SupportSQLiteDatabase) = error("The seeded database must exist")
+                        override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
+                            LauncherDatabase.MIGRATIONS_1_TO_11.filter { it.startVersion >= oldVersion }.forEach { it.migrate(db) }
+                            LauncherDatabase.migration11to12(5).migrate(db)
+                            LauncherDatabase.MIGRATION_12_13.migrate(db)
+                            LauncherDatabase.MIGRATION_13_14.migrate(db)
+                            LauncherDatabase.migration14to15(context.getSharedPreferences("gesture_work_targets", Context.MODE_PRIVATE)).migrate(db)
+                            LauncherDatabase.MIGRATION_15_16.migrate(db)
+                            LauncherDatabase.MIGRATION_16_17.migrate(db)
+                            LauncherDatabase.MIGRATION_17_18.migrate(db)
+                            LauncherDatabase.MIGRATION_18_19.migrate(db)
+                        }
+                    }).build(),
+            )
+            try { helper.writableDatabase } finally { helper.close() }
+            SQLiteDatabase.openDatabase(context.getDatabasePath(name).path, null as SQLiteDatabase.CursorFactory?, SQLiteDatabase.OPEN_READONLY).use { assertEquals(19, it.version) }
+
+            val db = openThroughMigrations(name) as LauncherDatabase
+            try {
+                assertEquals("kept.pkg", db.workspaceItemDao().getAll().single().packageName)
+                assertEquals("Kept folder", db.folderDao().getAll().single().title)
+                assertEquals(41, db.widgetDao().all().single().appWidgetId)
+                assertTrue(db.drawerAppOverrideDao().getAll().isEmpty())
+                db.drawerAppOverrideDao().put(DrawerAppOverrideEntity("same.pkg", "Main", 42, "Old", null))
+                db.drawerAppOverrideDao().put(DrawerAppOverrideEntity("same.pkg", "Main", 7, "Other profile", null))
+                db.drawerAppOverrideDao().put(DrawerAppOverrideEntity("same.pkg", "Main", 42, "New", "{\"type\":\"builtin\",\"name\":\"clock\"}"))
+            } finally { db.close() }
+
+            val reopened = openThroughMigrations(name) as LauncherDatabase
+            try {
+                assertEquals("kept.pkg", reopened.workspaceItemDao().getAll().single().packageName)
+                assertEquals("Kept folder", reopened.folderDao().getAll().single().title)
+                assertEquals(41, reopened.widgetDao().all().single().appWidgetId)
+                assertEquals("New", reopened.drawerAppOverrideDao().get("same.pkg", "Main", 42)?.customLabel)
+                assertEquals("Other profile", reopened.drawerAppOverrideDao().get("same.pkg", "Main", 7)?.customLabel)
+                reopened.drawerAppOverrideDao().deleteForUser(42)
+                assertEquals(listOf(7L), reopened.drawerAppOverrideDao().getAll().map { it.userSerial })
+            } finally { reopened.close() }
+        } finally { context.deleteDatabase(name) }
     }
 
     @Test

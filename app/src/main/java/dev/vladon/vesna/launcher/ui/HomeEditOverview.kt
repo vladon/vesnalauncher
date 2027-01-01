@@ -5,7 +5,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
@@ -49,20 +48,13 @@ import androidx.core.view.accessibility.AccessibilityNodeInfoCompat.Accessibilit
 import androidx.lifecycle.lifecycleScope
 import dev.vladon.vesna.launcher.R
 import dev.vladon.vesna.launcher.settings.AppearancePreferences
-import dev.vladon.vesna.launcher.settings.LauncherPalette
-import dev.vladon.vesna.launcher.settings.ThemeMode
-import dev.vladon.vesna.launcher.settings.paletteColors
+import dev.vladon.vesna.launcher.settings.paletteScheme
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-internal fun overviewUsesDarkSystemPalette(context: Context): Boolean {
-    val preferences = AppearancePreferences(context)
-    return preferences.palette == LauncherPalette.SYSTEM &&
-        (preferences.themeMode == ThemeMode.LIGHT ||
-            (preferences.themeMode == ThemeMode.SYSTEM &&
-                (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_NO))
-}
+internal fun Context.widgetSheetColors() =
+    AppearancePreferences(this).palette.takeUnless { it.isLegacy }?.let { paletteScheme(it) }
 
 /** A focusable, transparent edit layer over the live workspace. */
 internal class HomeEditOverview(
@@ -78,6 +70,7 @@ internal class HomeEditOverview(
     private var catalogProfileSerials: Set<Long> = emptySet(),
     private val onPageSwipe: ((Boolean) -> Unit)? = null,
     private val onAddPage: (() -> Unit)? = null,
+    private val onPreviewLayout: ((View) -> Unit)? = null,
 ) : ComponentDialog(context) {
     private val hasWidgetCatalog = widgetCatalog != null
     private lateinit var pageButton: ImageButton
@@ -89,6 +82,7 @@ internal class HomeEditOverview(
     private var previousPageAvailable = false
     private var nextPageAvailable = false
     private var receiverRegistered = false
+    private var catalogRejected = false
     private val securityReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
@@ -103,6 +97,13 @@ internal class HomeEditOverview(
                 "android.intent.action.PROFILE_INACCESSIBLE" -> dismiss()
             }
         }
+    }
+
+    override fun show() {
+        super.show()
+        // Dialog only sets its internal showing flag after onStart. Before API 28
+        // even an invisible decor can still report isShowing until dismissed.
+        if (catalogRejected) dismiss()
     }
 
     override fun onStart() {
@@ -134,10 +135,8 @@ internal class HomeEditOverview(
     }
 
     private fun rejectCatalogOnStart() {
-        window?.decorView?.apply {
-            visibility = View.INVISIBLE
-            post { dismiss() }
-        }
+        catalogRejected = true
+        window?.decorView?.visibility = View.INVISIBLE
     }
 
     internal fun acceptCatalogProfiles(profiles: Set<UserHandle>, serials: Set<Long>): Boolean {
@@ -177,10 +176,9 @@ internal class HomeEditOverview(
         super.onStop()
     }
 
-    private val dynamicPalette = !AppearancePreferences(context).palette.isLegacy
-    private val overviewDarkColors = if (hasWidgetCatalog && overviewUsesDarkSystemPalette(context)) context.paletteColors(LauncherPalette.SYSTEM).dark else null
-    private val sheetInk = overviewDarkColors?.onSurface?.toArgb() ?: if (dynamicPalette) context.vesnaPaletteColor(R.attr.home_control_on_surface) else Color.WHITE
-    private val sheetSurface = overviewDarkColors?.surface?.toArgb() ?: if (dynamicPalette) context.vesnaPaletteColor(R.attr.home_control_surface) else 0xFF121212.toInt()
+    private val sheetColors = context.widgetSheetColors()
+    private val sheetInk = sheetColors?.onSurface?.toArgb() ?: Color.WHITE
+    private val sheetSurface = sheetColors?.surfaceContainerHigh?.toArgb() ?: 0xFF121212.toInt()
 
     init {
         requestWindowFeature(Window.FEATURE_NO_TITLE)
@@ -218,6 +216,7 @@ internal class HomeEditOverview(
                         )
                         preview.layout(0, previewTop, width, previewTop + previewHeight)
                     }
+                    if (previewHeight > 0) onPreviewLayout?.invoke(preview)
                 }
             }
         }.apply {
@@ -298,7 +297,7 @@ internal class HomeEditOverview(
         }
 
         val grip = View(context).apply {
-            background = rounded(overviewDarkColors?.outline?.toArgb() ?: if (dynamicPalette) context.vesnaPaletteColor(R.attr.vesna_outline) else 0xFF929292.toInt(), 2)
+            background = rounded(sheetColors?.outline?.toArgb() ?: 0xFF929292.toInt(), 2)
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         val handle = FrameLayout(context).apply {
@@ -349,8 +348,9 @@ internal class HomeEditOverview(
             row.addView(more, LinearLayout.LayoutParams(dp(48), dp(48)))
         }
         val header = FrameLayout(context).apply {
+            setPadding(dp(16), 0, dp(16), 0)
             addView(row, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP).apply {
-                topMargin = dp(20)
+                topMargin = if (widgetCatalog != null) dp(14) else dp(20)
             })
             addView(handle, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.TOP or Gravity.CENTER_HORIZONTAL))
         }
@@ -369,7 +369,7 @@ internal class HomeEditOverview(
         arrangeControls = { expanded, availableHeight ->
             val compact = !expanded && showSheet && sheet.visibility == View.VISIBLE && availableHeight > 0 && availableHeight < dp(440)
             val orientation = if (compact) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-            val actionsWidth = if (compact) 0 else dp(252)
+            val actionsWidth = if (compact) 0 else if (context.resources.configuration.fontScale > 1f) MATCH_PARENT else dp(252)
             val actionsWeight = if (compact) 0.4f else 0f
             val actionsGravity = if (compact) Gravity.BOTTOM else Gravity.CENTER_HORIZONTAL
             val sheetWidth = if (compact) 0 else MATCH_PARENT
@@ -409,11 +409,11 @@ internal class HomeEditOverview(
                 catalogParams.topMargin = catalogTopMargin
                 widgetCatalog.requestLayout()
             }
-            sheet.setPadding(dp(16), 0, dp(16),
-                maxOf(imeBottom, if (widgetCatalog != null && !expanded) previewBottom else safeBottom) +
+            sheet.setPadding(0, 0, 0,
+                maxOf(imeBottom, if (widgetCatalog != null && !expanded && context.resources.configuration.fontScale <= 1f) previewBottom else safeBottom) +
                     if (widgetCatalog == null) dp(32) else if (expanded) dp(4) else 0)
             val height = if (expanded) MATCH_PARENT else WRAP_CONTENT
-            val topMargin = if (expanded) safeTop + dp(8) else 0
+            val topMargin = if (expanded) safeTop else 0
             if (controlsParams.height != height || controlsParams.topMargin != topMargin) {
                 controlsParams.height = height
                 controlsParams.topMargin = topMargin
@@ -658,7 +658,7 @@ internal class HomeEditOverview(
         gravity = if (aboveSheet) Gravity.CENTER else Gravity.START or Gravity.CENTER_VERTICAL
         minHeight = dp(48)
         setPadding(dp(12), dp(8), dp(12), dp(8))
-        val graphic = icon(drawable, if (aboveSheet) 48 else 24, if (!aboveSheet && dynamicPalette) sheetInk else null)
+        val graphic = icon(drawable, if (aboveSheet) 48 else 24, if (!aboveSheet && sheetColors != null) sheetInk else null)
         if (aboveSheet) {
             setCompoundDrawablesRelative(null, graphic, null, null)
             setShadowLayer(dp(2).toFloat(), 0f, 1f, Color.BLACK)

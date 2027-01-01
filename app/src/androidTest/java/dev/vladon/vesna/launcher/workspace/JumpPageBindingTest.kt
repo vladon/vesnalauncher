@@ -187,7 +187,7 @@ class JumpPageBindingTest {
         val db = database(context)
         val release = CompletableDeferred<Unit>()
         try {
-            val repo = WorkspaceRepository(db.workspaceItemDao(), db, db.folderDao(), prefs)
+            val repo = WorkspaceRepository(db.workspaceItemDao(), db, db.folderDao(), prefs, personalProfileSerial = { 0L })
             val target = repo.jumpPageChoices().single()
             val snapshot = repo.exportLayout()
             val held = CompletableDeferred<Unit>()
@@ -218,7 +218,7 @@ class JumpPageBindingTest {
         val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
         val db = database(context)
         try {
-            val repo = WorkspaceRepository(db.workspaceItemDao(), db, db.folderDao(), prefs)
+            val repo = WorkspaceRepository(db.workspaceItemDao(), db, db.folderDao(), prefs, personalProfileSerial = { 0L })
             val target = repo.jumpPageChoices().single()
             assertTrue(repo.bindJumpPage(null, target))
             val snapshot = repo.exportLayout()
@@ -271,7 +271,7 @@ class JumpPageBindingTest {
         val sourceDb = database(context)
         val destinationDb = database(context)
         try {
-            val source = WorkspaceRepository(sourceDb.workspaceItemDao(), sourceDb, sourceDb.folderDao(), prefs)
+            val source = WorkspaceRepository(sourceDb.workspaceItemDao(), sourceDb, sourceDb.folderDao(), prefs, personalProfileSerial = { 0L })
             val sourceSecond = requireNotNull(source.createPage())
             val sourceTargets = source.jumpPageChoices()
             val first = sourceTargets.first()
@@ -286,7 +286,8 @@ class JumpPageBindingTest {
             val hiddenId = sourceDb.folderDao().insert(FolderEntity(title = "Secret work folder", cellIndex = 8, pageId = first.pageId))
             sourceDb.workspaceItemDao().insert(WorkspaceItemEntity(packageName = "private.work", className = "Main", userSerial = 10, container = "WORKSPACE", cellIndex = 0, folderId = hiddenId))
             val json = source.exportLayout().toJson()
-            assertTrue(json.contains("\"version\":10"))
+            assertTrue(json.contains("\"version\":11"))
+            assertTrue(source.exportLayout().copy(drawerOverrides = null).toJson().contains("\"version\":10"))
             assertFalse(json.contains(first.generation))
             assertFalse(json.contains(second.generation))
             assertFalse(json.contains("private.work"))
@@ -296,7 +297,7 @@ class JumpPageBindingTest {
             assertEquals(FolderAction.None, snapshot.folders.single().swipeDownAction)
             assertEquals(FolderAction.SnapshotPage(0), snapshot.folders.single().tapAction)
 
-            val destination = WorkspaceRepository(destinationDb.workspaceItemDao(), destinationDb, destinationDb.folderDao(), prefs)
+            val destination = WorkspaceRepository(destinationDb.workspaceItemDao(), destinationDb, destinationDb.folderDao(), prefs, personalProfileSerial = { 0L })
             val removed = destinationDb.workspacePageDao().insert(WorkspacePageEntity(rank = 1))
             assertEquals(1, destinationDb.workspacePageDao().deleteIfEmpty(removed))
             val differentId = destinationDb.workspacePageDao().insert(WorkspacePageEntity(rank = 1))
@@ -328,8 +329,9 @@ class JumpPageBindingTest {
             rejected(json.replace("\"page\":1}", "\"page\":-1}"))
             rejected(json.replace("\"page\":1}", "\"page\":1.5}"))
             rejected(json.replace("\"jump_position\"", "\"jump\""))
-            rejected(json.replace("\"version\":10", "\"version\":9"))
-            val legacy = snapshot.copy(folders = snapshot.folders.map { it.copy(swipeUpAction = FolderAction.None, tapAction = FolderAction.FirstItem) })
+            val downgraded = org.json.JSONObject(json).apply { remove("drawerOverrides"); put("version", 9) }
+            rejected(downgraded.toString())
+            val legacy = snapshot.copy(drawerOverrides = null, folders = snapshot.folders.map { it.copy(swipeUpAction = FolderAction.None, tapAction = FolderAction.FirstItem) })
             assertEquals(legacy, LayoutSnapshot.fromJson(legacy.toJson()))
             assertEquals(legacy, LayoutSnapshot.fromJson(org.json.JSONObject(legacy.toJson()).put("version", 9).toString()))
         } finally {

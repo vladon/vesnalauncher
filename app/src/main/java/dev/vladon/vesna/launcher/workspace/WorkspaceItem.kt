@@ -7,6 +7,16 @@ enum class Container { WORKSPACE, DOCK }
 
 internal const val DEFAULT_WORKSPACE_PAGE_ID = 1L
 
+/** A folder member keeps its own [pinId], but the placement describes its folder, not its rank. */
+internal data class ConfiguredShortcutAnchor(
+    val pinId: Long,
+    val cell: Int,
+    val container: Container = Container.WORKSPACE,
+    val folderId: Long? = null,
+    val exactX: Float? = null,
+    val exactY: Float? = null,
+)
+
 /**
  * One persisted entry of the launcher layout: an app placed either in a workspace
  * grid cell or at a dock position (docks reuse [cellIndex] as the sort order).

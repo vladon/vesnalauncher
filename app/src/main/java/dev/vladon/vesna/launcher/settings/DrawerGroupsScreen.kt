@@ -49,6 +49,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.DropdownMenu
@@ -58,6 +59,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.LocalTonalElevationEnabled
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -65,6 +67,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -72,7 +75,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -125,6 +127,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -186,6 +190,7 @@ internal fun DrawerGroupsScreen(
     val profileLifecycle = remember(context, profileSource) { profileSource?.lifecycle ?: DrawerProfileLifecycle() }
     var discoveryRevision by remember { mutableIntStateOf(0) }
     var discoverySaveError by remember { mutableStateOf(false) }
+    var discovery by remember(store) { mutableStateOf<Pair<List<LauncherApp>, DrawerGroupDiscovery>?>(null) }
     DisposableEffect(context, screenView, lifecycle, profileLifecycle) {
         val lifecycleObserver = LifecycleEventObserver { _, event ->
             when (event) {
@@ -220,7 +225,9 @@ internal fun DrawerGroupsScreen(
             else screenView.viewTreeObserver.removeOnWindowFocusChangeListener(focusListener)
         }
     }
-    LaunchedEffect(context, apps, profilesAvailable, requiredProfiles, discoveryRevision, resumed, profileSource) {
+    LaunchedEffect(context, store, apps, catalogueReady, profilesAvailable, requiredProfiles, discoveryRevision, resumed, profileSource) {
+        discovery = null
+        discoverySaveError = false
         profileAccess = DrawerProfileAccess(emptySet(), false)
         if (!resumed) return@LaunchedEffect
         val ticket = profileLifecycle.revision
@@ -232,10 +239,34 @@ internal fun DrawerGroupsScreen(
                     access
                 }
             }
-            if (ticket == profileLifecycle.revision && store.state.value.requiredProfileSerials() == requiredProfiles) {
-                profileAccess = access
+            if (ticket != profileLifecycle.revision || store.state.value.requiredProfileSerials() != requiredProfiles) return@LaunchedEffect
+            profileAccess = access
+            // A fast access refresh can finish within one frame, without a recomposition between states.
+            if (!catalogueReady || !access.complete) return@LaunchedEffect
+            val result = withContext(Dispatchers.IO) {
+                store.withDiscoveryLock {
+                    val found = discoverDrawerGroups(context, apps, store.state.value.requiredProfileSerials())
+                    if (found.complete) {
+                        val recheck = drawerProfileAccess(context, store.state.value.requiredProfileSerials() + found.profileSerials)
+                        synchronized(profileLifecycle) {
+                            if (ticket == profileLifecycle.revision &&
+                                profileLifecycle.mask(recheck).complete && recheck.availableSerials == found.profileSerials &&
+                                found.profileSerials.containsAll(store.state.value.requiredProfileSerials())
+                            ) {
+                                val saved = store.recordAutoDiscovery(found)
+                                if (found.profileSerials.containsAll(saved.requiredProfileSerials())) found else found.copy(complete = false)
+                            } else {
+                                found.copy(complete = false)
+                            }
+                        }
+                    } else {
+                        found
+                    }
+                }
             }
+            discovery = apps to result
         } catch (_: IOException) {
+            discoverySaveError = true
             Toast.makeText(context, R.string.drawer_groups_save_failed, Toast.LENGTH_LONG).show()
         }
     }
@@ -243,48 +274,12 @@ internal fun DrawerGroupsScreen(
         profileAccess = DrawerProfileAccess(emptySet(), false)
         discoveryRevision++
     }
-    val discovery by produceState<Pair<List<LauncherApp>, DrawerGroupDiscovery>?>(
-        null, context, apps, catalogueReady, discoveryRevision, profileAccess, requiredProfiles,
-    ) {
-        discoverySaveError = false
-        value = null
-        if (catalogueReady && profileAccess.complete) {
-            val ticket = profileLifecycle.revision
-            try {
-                val result = withContext(Dispatchers.IO) {
-                    store.withDiscoveryLock {
-                        val found = discoverDrawerGroups(context, apps, store.state.value.requiredProfileSerials())
-                        if (found.complete) {
-                            val recheck = drawerProfileAccess(context, store.state.value.requiredProfileSerials() + found.profileSerials)
-                            synchronized(profileLifecycle) {
-                                if (ticket == profileLifecycle.revision &&
-                                    profileLifecycle.mask(recheck).complete && recheck.availableSerials == found.profileSerials &&
-                                    found.profileSerials.containsAll(store.state.value.requiredProfileSerials())
-                                ) {
-                                    val saved = store.recordAutoDiscovery(found)
-                                    if (found.profileSerials.containsAll(saved.requiredProfileSerials())) found else found.copy(complete = false)
-                                } else {
-                                    found.copy(complete = false)
-                                }
-                            }
-                        } else {
-                            found
-                        }
-                    }
-                }
-                value = apps to result
-            } catch (_: IOException) {
-                discoverySaveError = true
-                Toast.makeText(context, R.string.drawer_groups_save_failed, Toast.LENGTH_LONG).show()
-            }
-        }
-    }
     val snapshot = discovery?.takeIf {
         catalogueReady && it.first == apps && profileAccess.complete &&
             it.second.profileSerials == profileAccess.availableSerials &&
             it.second.profileSerials.containsAll(requiredProfiles)
     }?.second
-    val discovered = if (catalogueReady && profileAccess.complete && snapshot == null && !discoverySaveError) null else groups.cachedAutoMembers()
+    val discovered = if (catalogueReady && profileAccess.complete && discovery == null && !discoverySaveError) null else groups.cachedAutoMembers()
     val serial = profileAccess.personalSerial
     DrawerGroupsContent(
         store = store,
@@ -322,7 +317,7 @@ internal fun DrawerGroupsScreen(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun DrawerGroupsContent(
     store: DrawerGroupsStore,
@@ -365,6 +360,7 @@ internal fun DrawerGroupsContent(
     var editorKind by rememberSaveable { mutableStateOf("") }
     var editorId by rememberSaveable { mutableStateOf<String?>(null) }
     var editorTitle by rememberSaveable { mutableStateOf("") }
+    var editorUsesDefaultTitle by rememberSaveable { mutableStateOf(false) }
     var editorKeep by rememberSaveable { mutableStateOf(false) }
     var editorColor by rememberSaveable { mutableStateOf<Int?>(null) }
     var groupColorPickerOpen by rememberSaveable { mutableStateOf(false) }
@@ -407,8 +403,10 @@ internal fun DrawerGroupsContent(
         editorKind = kind
         editorId = id
         editorTitle = title
+        editorUsesDefaultTitle = kind == "apps" && groups.appsTabTitle == null
         editorKeep = keep
         editorColor = when (kind) {
+            "apps" -> groups.appsTabColor
             "tab" -> groups.tabs.firstOrNull { it.id == id }?.color
             "folder" -> groups.folders.firstOrNull { it.id == id }?.color
             else -> null
@@ -437,11 +435,12 @@ internal fun DrawerGroupsContent(
 
     val selectedTab = groups.tabs.firstOrNull { it.id == selectedId }
     val selectedFolder = groups.folders.firstOrNull { it.id == selectedId }
+    val selectingHiddenApps = selectedId == DRAWER_APPS_TAB_ID
     LaunchedEffect(initialFolderId, selectedFolder) {
         if (initialFolderId != null && selectedFolder == null) onBack()
     }
     if (initialFolderId != null && selectedFolder == null) return
-    val selecting = selectedTab != null || selectedFolder != null
+    val selecting = selectingHiddenApps || selectedTab != null || selectedFolder != null
     val back = {
         if (initialFolderId != null) onBack()
         else if (selecting) selectedId = null else onBack()
@@ -450,23 +449,19 @@ internal fun DrawerGroupsContent(
 
     val scheme = MaterialTheme.colorScheme
     val customStyle = remember(context) { SurfaceStylePreferences(context).get(StyleSurface.SETTINGS) }
+    val palette = remember(context) { AppearancePreferences(context) }.palette
+    val menuScheme = remember(scheme, customStyle, palette) {
+        if (palette == LauncherPalette.VESNA &&
+            customStyle.surface == null && customStyle.text == null && customStyle.accent == null
+        ) {
+            val base = if (scheme.surface.luminance() < 0.5f) LauncherPalette.VESNA.darkScheme else LauncherPalette.VESNA.lightScheme
+            val styled = base.withSettingsStyle(customStyle)
+            scheme.copy(surfaceContainer = styled.surfaceContainer, onSurface = styled.onSurface)
+        } else scheme
+    }
     val groupColors = remember(scheme, customStyle) { drawerGroupColors(scheme, customStyle) }
     val dialogColors = remember(scheme, groupColors, customStyle) {
-        val actionInk = Color(readableStyleColor(groupColors.text.toArgb(), groupColors.accent.toArgb(), customStyle.minimumTextContrast))
-        scheme.copy(
-            primary = groupColors.accent,
-            onPrimary = actionInk,
-            secondary = groupColors.accent,
-            onSecondary = actionInk,
-            surface = groupColors.page,
-            onSurface = groupColors.text,
-            surfaceContainer = groupColors.page,
-            surfaceContainerHigh = groupColors.page,
-            surfaceContainerHighest = groupColors.page,
-            onSurfaceVariant = groupColors.detail,
-            outline = groupColors.detail,
-            surfaceTint = Color.Transparent,
-        )
+        drawerGroupDialogColors(scheme, groupColors, customStyle)
     }
     val density = LocalDensity.current
     val pageInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
@@ -492,7 +487,8 @@ internal fun DrawerGroupsContent(
     Column(Modifier.fillMaxSize().background(groupColors.page).drawBehind { drawRect(groupColors.toolbar, size = Size(size.width, topInset)) }.windowInsetsPadding(pageInsets)) {
         TopAppBar(
             title = {
-                val pageTitle = selectedTab?.title ?: selectedFolder?.let { drawerFolderTitle(resources, it) }
+                val pageTitle = if (selectingHiddenApps) stringResource(R.string.settings_hide_drawer_apps) else
+                    selectedTab?.title ?: selectedFolder?.let { drawerFolderTitle(resources, it) }
                     ?: stringResource(R.string.drawer_groups_title)
                 val unnamedGroup = when {
                     pageTitle.isNotBlank() -> null
@@ -526,16 +522,19 @@ internal fun DrawerGroupsContent(
             val selectedFolderIds = (selectedTab?.folderIds ?: selectedFolder?.folderIds.orEmpty()).toSet()
             val ancestorIds = remember(groups, selectedFolder?.id) { selectedFolder?.let { groups.folderAncestors(it.id) }.orEmpty() }
             val selectedApps = when {
+                selectingHiddenApps -> hiddenApps
                 selectedTab != null -> selectedTab.apps.toSet()
                 selectedFolder != null && discovered != null -> groups.folderApps(selectedFolder.id, discovered).toSet()
                 else -> emptySet()
             }
-            val orderedApps = remember(safeApps, personalSerial) {
-                safeApps.distinctBy { it.key }.sortedWith(
-                    compareBy<LauncherApp> { it.label.lowercase(Locale.ROOT) }
-                        .thenBy { if (it.key.userSerial == personalSerial) 0 else 1 }
-                        .thenBy { it.key.userSerial }.thenBy { it.key.packageName }.thenBy { it.key.className },
-                )
+            val selectorApps = if (selectingHiddenApps) apps else safeApps
+            val orderedApps = remember(selectorApps, availableSerials, selectingHiddenApps, personalSerial) {
+                (if (selectingHiddenApps) selectorApps.filter { it.key.userSerial in availableSerials && it.key.shortcutId == null } else selectorApps)
+                    .distinctBy { it.key }.sortedWith(
+                        compareBy<LauncherApp> { it.label.lowercase(Locale.ROOT) }
+                            .thenBy { if (it.key.userSerial == personalSerial) 0 else 1 }
+                            .thenBy { it.key.userSerial }.thenBy { it.key.packageName }.thenBy { it.key.className },
+                    )
             }
             val blockedApps = remember(groups.tabs, selectedTab) {
                 if (selectedTab == null) emptySet() else groups.tabs
@@ -549,30 +548,32 @@ internal fun DrawerGroupsContent(
                 else orderedApps.filter { it.key !in blockedApps || it.key in selectedApps }
             }
             LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-                items(groups.folders, key = { "folder:${it.id}" }) { folder ->
-                    val blocked = selectedFolder != null && (folder.id == selectedFolder.id || folder.id in ancestorIds)
-                    val profile = when {
-                        selectedFolder != null && folder.id == selectedFolder.id -> stringResource(R.string.drawer_nested_self)
-                        blocked -> stringResource(R.string.drawer_nested_cycle)
-                        !folder.enabled || (folder.smartCategory != null && !groups.smartFoldersEnabled) -> stringResource(R.string.drawer_nested_disabled)
-                        else -> null
+                if (!selectingHiddenApps) {
+                    items(groups.folders, key = { "folder:${it.id}" }) { folder ->
+                        val blocked = selectedFolder != null && (folder.id == selectedFolder.id || folder.id in ancestorIds)
+                        val profile = when {
+                            selectedFolder != null && folder.id == selectedFolder.id -> stringResource(R.string.drawer_nested_self)
+                            blocked -> stringResource(R.string.drawer_nested_cycle)
+                            !folder.enabled || (folder.smartCategory != null && !groups.smartFoldersEnabled) -> stringResource(R.string.drawer_nested_disabled)
+                            else -> null
+                        }
+                        SelectionRow(
+                            colors = groupColors,
+                            label = drawerFolderTitle(resources, folder),
+                            profile = profile,
+                            checked = folder.id in selectedFolderIds,
+                            isFolder = true,
+                            enabled = !blocked,
+                            onChange = { checked ->
+                                persist({ store.update { current ->
+                                    if (selectedTab != null) current.withTabFolder(selectedTab.id, folder.id, checked)
+                                    else current.withFolderReference(requireNotNull(selectedFolder).id, folder.id, checked)
+                                } })
+                            },
+                        )
                     }
-                    SelectionRow(
-                        colors = groupColors,
-                        label = drawerFolderTitle(resources, folder),
-                        profile = profile,
-                        checked = folder.id in selectedFolderIds,
-                        isFolder = true,
-                        enabled = !blocked,
-                        onChange = { checked ->
-                            persist({ store.update { current ->
-                                if (selectedTab != null) current.withTabFolder(selectedTab.id, folder.id, checked)
-                                else current.withFolderReference(requireNotNull(selectedFolder).id, folder.id, checked)
-                            } })
-                        },
-                    )
                 }
-                if (discovered == null) {
+                if (!selectingHiddenApps && discovered == null) {
                     item { Text(stringResource(R.string.drawer_groups_loading), Modifier.padding(24.dp)) }
                 } else if (selectedFolder?.smartCategory != null && !metadataComplete) {
                     item { MetadataUnavailableNotice(onRetryDiscovery) }
@@ -590,18 +591,32 @@ internal fun DrawerGroupsContent(
                             app = app,
                             checked = app.key in selectedApps,
                             onChange = { checked ->
-                                val tabId = selectedTab?.id
-                                val folderId = selectedFolder?.id
-                                persist({ store.update { current ->
-                                    if (app.key.userSerial !in latestAvailableSerials ||
-                                        app.key.userSerial !in (profileSource?.let {
-                                            settingsProfileAccess(context, setOf(app.key.userSerial), it.lifecycle, it)
-                                        } ?: drawerProfileAccess(context, setOf(app.key.userSerial))).availableSerials || app.key in latestHiddenApps ||
-                                        (app.key.shortcutId != null && app.key.copy(shortcutId = null) in latestHiddenApps)
-                                    ) current
-                                    else if (tabId != null) current.withTabApp(tabId, app.key, checked)
-                                    else current.withFolderApp(requireNotNull(folderId), app.key, checked)
-                                } })
+                                if (selectingHiddenApps) {
+                                    persist({
+                                        if (app.key.userSerial in latestAvailableSerials &&
+                                            app.key.userSerial in (profileSource?.let {
+                                                settingsProfileAccess(context, setOf(app.key.userSerial), it.lifecycle, it)
+                                            } ?: drawerProfileAccess(context, setOf(app.key.userSerial))).availableSerials &&
+                                            app.key.userSerial in latestAvailableSerials
+                                        ) {
+                                            val current = drawerPreferences.hiddenApps
+                                            drawerPreferences.hiddenApps = if (checked) current + app.key else current - app.key
+                                        }
+                                    })
+                                } else {
+                                    val tabId = selectedTab?.id
+                                    val folderId = selectedFolder?.id
+                                    persist({ store.update { current ->
+                                        if (app.key.userSerial !in latestAvailableSerials ||
+                                            app.key.userSerial !in (profileSource?.let {
+                                                settingsProfileAccess(context, setOf(app.key.userSerial), it.lifecycle, it)
+                                            } ?: drawerProfileAccess(context, setOf(app.key.userSerial))).availableSerials || app.key in latestHiddenApps ||
+                                            (app.key.shortcutId != null && app.key.copy(shortcutId = null) in latestHiddenApps)
+                                        ) current
+                                        else if (tabId != null) current.withTabApp(tabId, app.key, checked)
+                                        else current.withFolderApp(requireNotNull(folderId), app.key, checked)
+                                    } })
+                                }
                             },
                         )
                     }
@@ -617,7 +632,7 @@ internal fun DrawerGroupsContent(
                 items(visibleTabIds, key = { "tab:$it" }) { id ->
                     val tab = groups.tabs.firstOrNull { it.id == id }
                     val name = when (id) {
-                        DRAWER_APPS_TAB_ID -> stringResource(R.string.drawer_tab_apps)
+                        DRAWER_APPS_TAB_ID -> groups.appsTabTitle ?: stringResource(R.string.drawer_tab_apps)
                         DRAWER_WORK_TAB_ID -> stringResource(R.string.drawer_tab_work)
                         else -> tab?.title.orEmpty()
                     }
@@ -638,7 +653,10 @@ internal fun DrawerGroupsContent(
                             else -> GroupGlyph.FOLDER
                         },
                         actions = buildList {
-                            if (tab != null) {
+                            if (id == DRAWER_APPS_TAB_ID) {
+                                add(GroupAction(R.string.drawer_groups_edit) { edit("apps", DRAWER_APPS_TAB_ID, name) })
+                                add(GroupAction(R.string.settings_hide_drawer_apps) { selectedId = DRAWER_APPS_TAB_ID })
+                            } else if (tab != null) {
                                 add(GroupAction(R.string.drawer_groups_edit) { edit("tab", tab.id, tab.title, tab.keepAppsInMain) })
                                 add(GroupAction(R.string.drawer_groups_select_apps) { selectedId = tab.id })
                                 add(GroupAction(R.string.drawer_groups_delete) { deleteId = tab.id; deleteIsTab = true })
@@ -649,6 +667,7 @@ internal fun DrawerGroupsContent(
                         },
                         onClick = if (tab == null) null else { { selectedId = tab.id } },
                         colors = groupColors,
+                        menuScheme = menuScheme,
                         onMove = { moveTab(id, it) },
                     )
                 }
@@ -669,28 +688,34 @@ internal fun DrawerGroupsContent(
                         folder.smartCategory != null && !metadataComplete -> stringResource(R.string.drawer_groups_metadata_unavailable)
                         else -> groupSummary(members, appLabels, folder.folderIds.mapNotNull { id -> foldersById[id]?.let { drawerFolderTitle(resources, it) } })
                     }
+                    val disabledSmartFolder = folder.smartCategory != null && !folder.enabled
                     GroupRow(
                         title = title,
                         summary = summary,
                         unnamedTitle = R.string.drawer_folder_unnamed,
                         glyph = if (folder.smartCategory != null) GroupGlyph.SMART else GroupGlyph.FOLDER,
                         actions = buildList {
-                            add(GroupAction(R.string.drawer_groups_edit) { edit("folder", folder.id, title, folder.keepAppsInMain) })
-                            add(GroupAction(R.string.drawer_groups_select_apps) { selectedId = folder.id })
+                            if (!disabledSmartFolder) {
+                                add(GroupAction(R.string.drawer_groups_edit) { edit("folder", folder.id, title, folder.keepAppsInMain) })
+                                add(GroupAction(R.string.drawer_groups_select_apps) { selectedId = folder.id })
+                            }
                             add(GroupAction(if (folder.enabled) R.string.drawer_groups_disable else R.string.drawer_groups_enable) {
                                 persist({ store.update { current -> current.copy(folders = current.folders.map {
                                     if (it.id == folder.id) it.copy(enabled = !it.enabled) else it
                                 }) } })
                             })
-                            add(GroupAction(R.string.drawer_groups_convert, discovered != null && metadataComplete && profilesAvailable) {
-                                persist({ onConvert(folder, title) })
-                            })
+                            if (!disabledSmartFolder) {
+                                add(GroupAction(R.string.drawer_groups_convert, discovered != null && metadataComplete && profilesAvailable) {
+                                    persist({ onConvert(folder, title) })
+                                })
+                            }
                             if (folder.smartCategory == null) {
                                 add(GroupAction(R.string.drawer_groups_delete) { deleteId = folder.id; deleteIsTab = false })
                             }
                         },
-                        onClick = { selectedId = folder.id },
+                        onClick = if (disabledSmartFolder) null else { { selectedId = folder.id } },
                         colors = groupColors,
+                        menuScheme = menuScheme,
                         folderEnabled = folder.enabled && (folder.smartCategory == null || groups.smartFoldersEnabled),
                     )
                 }
@@ -700,6 +725,7 @@ internal fun DrawerGroupsContent(
 
     if (editorKind.isNotEmpty()) {
         val creating = editorKind == "newTab" || editorKind == "newFolder"
+        val editingApps = editorKind == "apps"
         val editingTab = editorKind == "tab" || editorKind == "newTab"
         val editingSmartFolder = editorKind == "folder" &&
             groups.folders.firstOrNull { it.id == editorId }?.smartCategory != null
@@ -710,6 +736,7 @@ internal fun DrawerGroupsContent(
             val id = editorId
             val keep = editorKeep
             val color = editorColor
+            val useDefaultTitle = editorUsesDefaultTitle
             val kind = editorKind
             editorSaving = true
             persist({
@@ -719,6 +746,7 @@ internal fun DrawerGroupsContent(
                         if (saved.tabs.size == 1) drawerPreferences.showTabBarForFirstCustomTab()
                     }
                     "newFolder" -> store.addFolder(DrawerFolder(title = title, keepAppsInMain = keep, color = color))
+                    "apps" -> store.update { current -> current.copy(appsTabTitle = if (useDefaultTitle) null else title, appsTabColor = color) }
                     "tab" -> store.update { current -> current.copy(tabs = current.tabs.map {
                         if (it.id == id) it.copy(title = title, keepAppsInMain = keep, color = color) else it
                     }) }
@@ -753,7 +781,6 @@ internal fun DrawerGroupsContent(
                     if (normalDim != null) dialogWindow?.setDimAmount(if (groupColorPickerOpen) 0f else normalDim)
                     onDispose { if (normalDim != null) dialogWindow?.setDimAmount(normalDim) }
                 }
-                val locale = LocalConfiguration.current.locales[0] ?: Locale.ROOT
                 Surface(
                     modifier = Modifier.padding(horizontal = 24.dp).widthIn(max = 560.dp).fillMaxWidth().alpha(if (groupColorPickerOpen) 0f else 1f).then(if (groupColorPickerOpen) Modifier.clearAndSetSemantics {} else Modifier),
                     shape = RoundedCornerShape(2.dp),
@@ -784,7 +811,7 @@ internal fun DrawerGroupsContent(
                             ) {
                                 BasicTextField(
                                     value = editorTitle,
-                                    onValueChange = { editorTitle = it },
+                                    onValueChange = { editorTitle = it; if (editingApps) editorUsesDefaultTitle = false },
                                     modifier = Modifier.weight(1f).semantics { contentDescription = titleHint },
                                     singleLine = true,
                                     textStyle = TextStyle(color = groupColors.text, fontFamily = FontFamily.SansSerif, fontSize = 16.sp),
@@ -853,27 +880,26 @@ internal fun DrawerGroupsContent(
                                 }
                             }
                         }
-                        Row(
-                            Modifier.fillMaxWidth().heightIn(min = 56.dp)
-                                .toggleable(editorKeep, role = Role.Checkbox) { editorKeep = it },
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Checkbox(checked = editorKeep, onCheckedChange = null)
-                            Text(stringResource(R.string.drawer_groups_keep_main), Modifier.padding(start = 8.dp))
-                        }
-                        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                            if (!creating) {
-                                TextButton(onClick = { keyboard?.hide(); focusManager.clearFocus(force = true); save(true) }, enabled = !editorSaving && (!editingSmartFolder || editorTitle.isNotBlank())) {
-                                    Text(stringResource(R.string.drawer_groups_select_apps).uppercase(locale))
-                                }
-                            }
-                            TextButton(onClick = { keyboard?.hide(); focusManager.clearFocus(force = true); editorKind = "" }, enabled = !editorSaving) {
-                                Text(stringResource(R.string.drawer_groups_cancel).uppercase(locale))
-                            }
-                            TextButton(onClick = { keyboard?.hide(); focusManager.clearFocus(force = true); save(false) }, enabled = !editorSaving && (!editingSmartFolder || editorTitle.isNotBlank())) {
-                                Text(stringResource(if (creating) R.string.drawer_groups_add else R.string.drawer_groups_ok).uppercase(locale))
+                        if (!editingApps) {
+                            Row(
+                                Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                                    .toggleable(editorKeep, role = Role.Checkbox) { editorKeep = it },
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(checked = editorKeep, onCheckedChange = null)
+                                Text(stringResource(R.string.drawer_groups_keep_main), Modifier.padding(start = 8.dp))
                             }
                         }
+                        if (editingApps) Spacer(Modifier.height(24.dp))
+                        DrawerGroupEditorActions(
+                            creating = creating,
+                            editingApps = editingApps,
+                            enabled = !editorSaving,
+                            canSave = !editorSaving && (!editingSmartFolder || editorTitle.isNotBlank()),
+                            onSelectApps = { keyboard?.hide(); focusManager.clearFocus(force = true); save(true) },
+                            onCancel = { keyboard?.hide(); focusManager.clearFocus(force = true); editorKind = "" },
+                            onSave = { keyboard?.hide(); focusManager.clearFocus(force = true); save(false) },
+                        )
                     }
                 }
             }
@@ -918,6 +944,47 @@ internal fun DrawerGroupsContent(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun DrawerGroupEditorActions(
+    creating: Boolean,
+    editingApps: Boolean,
+    enabled: Boolean,
+    canSave: Boolean,
+    onSelectApps: () -> Unit,
+    onCancel: () -> Unit,
+    onSave: () -> Unit,
+) {
+    val locale = LocalConfiguration.current.locales[0] ?: Locale.ROOT
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        if (!creating) {
+            val defaultPadding = ButtonDefaults.TextButtonContentPadding
+            val contentPadding = if (editingApps) remember(defaultPadding) {
+                PaddingValues(
+                    start = 0.dp,
+                    top = defaultPadding.calculateTopPadding(),
+                    end = defaultPadding.calculateRightPadding(LayoutDirection.Ltr),
+                    bottom = defaultPadding.calculateBottomPadding(),
+                )
+            } else defaultPadding
+            TextButton(
+                onClick = onSelectApps,
+                enabled = canSave,
+                contentPadding = contentPadding,
+            ) {
+                Text(stringResource(if (editingApps) R.string.settings_hide_drawer_apps else R.string.drawer_groups_select_apps).uppercase(locale))
+            }
+        }
+        if (editingApps) Spacer(Modifier.weight(1f))
+        TextButton(onClick = onCancel, enabled = enabled) {
+            Text(stringResource(R.string.drawer_groups_cancel).uppercase(locale))
+        }
+        TextButton(onClick = onSave, enabled = canSave) {
+            Text(stringResource(if (creating) R.string.drawer_groups_add else R.string.drawer_groups_ok).uppercase(locale))
+        }
+    }
+}
+
 private enum class GroupGlyph { APPS, WORK, FOLDER, SMART }
 
 private data class GroupAction(@StringRes val label: Int, val enabled: Boolean = true, val invoke: () -> Unit)
@@ -944,6 +1011,25 @@ internal fun drawerGroupColors(scheme: ColorScheme, customStyle: SurfaceStyle): 
         else readableStyleColor(Color.White.toArgb(), toolbar.toArgb()) == Color.Black.toArgb()
     val darkNavigationIcons = readableStyleColor(Color.White.toArgb(), page.toArgb()) == Color.Black.toArgb()
     return GroupColors(page, text, detail, accent, toolbar, toolbarText, darkStatusIcons, darkNavigationIcons)
+}
+
+internal fun drawerGroupDialogColors(scheme: ColorScheme, groupColors: GroupColors, customStyle: SurfaceStyle): ColorScheme {
+    val action = gestureReadableColor(groupColors.accent, groupColors.text, groupColors.page, customStyle.minimumTextContrast)
+    val actionInk = Color(readableStyleColor(groupColors.text.toArgb(), action.toArgb(), customStyle.minimumTextContrast))
+    return scheme.copy(
+        primary = action,
+        onPrimary = actionInk,
+        secondary = action,
+        onSecondary = actionInk,
+        surface = groupColors.page,
+        onSurface = groupColors.text,
+        surfaceContainer = groupColors.page,
+        surfaceContainerHigh = groupColors.page,
+        surfaceContainerHighest = groupColors.page,
+        onSurfaceVariant = groupColors.detail,
+        outline = groupColors.detail,
+        surfaceTint = Color.Transparent,
+    )
 }
 
 @Composable
@@ -987,6 +1073,7 @@ private fun GroupRow(
     actions: List<GroupAction>,
     onClick: (() -> Unit)?,
     colors: GroupColors,
+    menuScheme: ColorScheme,
     onMove: ((Int) -> Unit)? = null,
     folderEnabled: Boolean? = null,
 ) {
@@ -1031,10 +1118,15 @@ private fun GroupRow(
             IconButton(onClick = { menu = true }, modifier = Modifier.size(48.dp).vesnaFocusRing()) {
                 Icon(painterResource(R.drawable.ic_popup_more), stringResource(R.string.drawer_groups_options, accessibleTitle), tint = colors.text)
             }
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                actions.forEach { action ->
-                    val label = remember(resources, configuration, action.label) { resources.getString(action.label) }
-                    DropdownMenuItem(text = { Text(label) }, enabled = action.enabled, onClick = { menu = false; action.invoke() })
+            // The container role must not receive a second tonal overlay when it equals the customized surface.
+            MaterialTheme(colorScheme = menuScheme) {
+                CompositionLocalProvider(LocalTonalElevationEnabled provides false) {
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, modifier = Modifier.widthIn(min = 196.dp), offset = DpOffset(60.dp, 0.dp)) {
+                        actions.forEach { action ->
+                            val label = remember(resources, configuration, action.label) { resources.getString(action.label) }
+                            DropdownMenuItem(text = { Text(label) }, enabled = action.enabled, onClick = { menu = false; action.invoke() })
+                        }
+                    }
                 }
             }
         }

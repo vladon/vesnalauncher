@@ -1,21 +1,35 @@
 package dev.vladon.vesna.launcher.settings
 
 import org.junit.Assume.assumeTrue
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Process
 import android.os.UserManager
 import android.os.SystemClock
+import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
 import androidx.core.graphics.ColorUtils
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -23,6 +37,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import dev.vladon.vesna.launcher.R
 import dev.vladon.vesna.launcher.VesnaApplication
 import dev.vladon.vesna.launcher.ui.VesnaPopupMenu
+import dev.vladon.vesna.launcher.ui.enterPopupTouchMode
 import dev.vladon.vesna.launcher.ui.popupArtworkAvailable
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -31,6 +46,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.UUID
 import kotlin.math.roundToInt
 
 @RunWith(AndroidJUnit4::class)
@@ -203,6 +219,226 @@ class PopupMenuSettingsTest {
             scenario.recreate()
             assertTrue("The selected tone must survive activity recreation",
                 until { previewGapPixel(scenario) == Color.BLACK })
+        }
+    }
+
+    @Test
+    fun systemPopupAndExplicitEditorPreviewMatchAcrossModesAndOverrides() {
+        val file = "popup-system-preview-${UUID.randomUUID()}"
+        val palette = mutableStateOf(LauncherPalette.SYSTEM)
+        val mode = mutableStateOf(ThemeMode.LIGHT)
+        val style = mutableStateOf(SurfaceStyle())
+        data class Case(
+            val palette: LauncherPalette,
+            val mode: ThemeMode,
+            val appMenu: Boolean,
+            val literal: Int? = null,
+            val missingIcon: Boolean = false,
+        )
+        val cases = listOf(
+            Case(LauncherPalette.SYSTEM, ThemeMode.LIGHT, appMenu = false),
+            Case(LauncherPalette.SYSTEM, ThemeMode.DARK, appMenu = true),
+            Case(LauncherPalette.CUSTOM, ThemeMode.LIGHT, appMenu = true),
+            Case(LauncherPalette.CUSTOM, ThemeMode.DARK, appMenu = false),
+            Case(LauncherPalette.SYSTEM, ThemeMode.DARK, appMenu = false, literal = Color.MAGENTA),
+            Case(LauncherPalette.SYSTEM, ThemeMode.LIGHT, appMenu = true, literal = Color.MAGENTA, missingIcon = true),
+        )
+        val serviceInfo = automation.serviceInfo
+        val serviceFlags = serviceInfo.flags
+        var previousTouchMode: Boolean? = null
+        try {
+            serviceInfo.flags = serviceFlags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            automation.serviceInfo = serviceInfo
+            ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+                lateinit var isolated: Context
+                lateinit var anchor: View
+                var popup: VesnaPopupMenu? = null
+                scenario.onActivity { activity ->
+                    isolated = object : ContextWrapper(activity) {
+                        override fun getSharedPreferences(name: String?, mode: Int) = context.getSharedPreferences(file, mode)
+                    }
+                    AppearancePreferences(isolated).customPaletteSeed = 0xFF2D758C.toInt()
+                    activity.setContent {
+                        CompositionLocalProvider(LocalContext provides isolated) {
+                            VesnaTheme(dark = false) {
+                                Box(Modifier.fillMaxSize()) {
+                                    SurfaceStyleEditor(
+                                        surface = StyleSurface.POPUP,
+                                        title = R.string.settings_style_popup,
+                                        style = style.value,
+                                        legacyStyle = null,
+                                        role = StyleColorRole.TEXT,
+                                        onRoleChange = {},
+                                        palette = palette.value,
+                                        themeMode = mode.value,
+                                        drawerBackground = DrawerBackgroundMode.THEME,
+                                        apps = emptyList(),
+                                        onColorChange = { _, _ -> },
+                                        onMinimumTextToneDifferenceChange = {},
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    anchor = View(isolated)
+                    val size = (48 * activity.resources.displayMetrics.density).roundToInt()
+                    activity.findViewById<FrameLayout>(android.R.id.content).addView(
+                        anchor, FrameLayout.LayoutParams(size, size, Gravity.BOTTOM or Gravity.RIGHT),
+                    )
+                }
+                enterPopupTouchMode(scenario) { previousTouchMode = it }
+                fun rowBounds(label: String): Rect? =
+                    find { it.text?.toString() == label }?.let { Rect().also(it::getBoundsInScreen) }
+                var lastSurfaceObservation = "not sampled"
+                fun hex(color: Int?) = color?.let { "#%08X".format(it) } ?: "null"
+                fun rowSurface(label: String): Int? {
+                    val row = find { it.text?.toString() == label }
+                    if (row == null) {
+                        lastSurfaceObservation = "row not found in active accessibility window"
+                        return null
+                    }
+                    val bounds = Rect().also(row::getBoundsInScreen)
+                    val image = automation.takeScreenshot()
+                    if (image == null) {
+                        lastSurfaceObservation = "rowWindow=${row.windowId} bounds=$bounds screenshot=null"
+                        return null
+                    }
+                    return try {
+                        val inset = (8 * context.resources.displayMetrics.density).roundToInt()
+                        val x = bounds.right - inset
+                        val y = bounds.centerY()
+                        val pixel = if (x in 0 until image.width && y in 0 until image.height) image.getPixel(x, y) else null
+                        lastSurfaceObservation = "rowWindow=${row.windowId} bounds=$bounds sample=($x,$y) screenshot=${image.width}x${image.height} pixel=${hex(pixel)}"
+                        pixel
+                    } finally { image.recycle() }
+                }
+                fun rowContains(label: String, color: Int): Boolean {
+                    val bounds = rowBounds(label) ?: return false
+                    val image = automation.takeScreenshot() ?: return false
+                    return try {
+                        (bounds.top.coerceAtLeast(0) until bounds.bottom.coerceAtMost(image.height)).any { y ->
+                            (bounds.left.coerceAtLeast(0) until bounds.right.coerceAtMost(image.width)).any { x -> image.getPixel(x, y) == color }
+                        }
+                    } finally { image.recycle() }
+                }
+                fun popupDiagnostics(label: String, selectedMode: ThemeMode): String {
+                    var native = ""
+                    scenario.onActivity { activity ->
+                        val window = popup?.popupForTesting
+                        val content = window?.contentView
+                        val card = (content as? ViewGroup)?.getChildAt(0)
+                        fun viewDetails(view: View?): String {
+                            if (view == null) return "null"
+                            val location = IntArray(2)
+                            val visible = Rect()
+                            view.getLocationOnScreen(location)
+                            val visibleBounds = if (view.getGlobalVisibleRect(visible)) visible.toString() else "none"
+                            return "${view.javaClass.simpleName}(attached=${view.isAttachedToWindow}, shown=${view.isShown}, laidOut=${view.isLaidOut}, size=${view.width}x${view.height}, location=${location.toList()}, visible=$visibleBounds, focused=${view.hasFocus()})"
+                        }
+                        val background = card?.background
+                        var backgroundPixel: Int? = null
+                        if (card != null && background != null && card.width > 0 && card.height > 0) {
+                            val image = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+                            try {
+                                val canvas = Canvas(image)
+                                canvas.translate(-card.width / 2f, -card.height / 2f)
+                                background.draw(canvas)
+                                backgroundPixel = image.getPixel(0, 0)
+                            } finally { image.recycle() }
+                        }
+                        val cardContext = card?.context
+                        val appearance = cardContext?.let(::AppearancePreferences)
+                        val savedStyle = cardContext?.let { SurfaceStylePreferences(it).get(StyleSurface.POPUP) }
+                        val systemRole = if (cardContext != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            cardContext.getColor(if (selectedMode == ThemeMode.DARK) android.R.color.system_accent1_800 else android.R.color.system_neutral1_10)
+                        } else null
+                        native = "popupShowing=${window?.isShowing} popupSize=${window?.width}x${window?.height} " +
+                            "touchMode=${activity.window.decorView.isInTouchMode} anchor=${viewDetails(anchor)} " +
+                            "content=${viewDetails(content)} card=${viewDetails(card)} " +
+                            "palette=${appearance?.palette} mode=${appearance?.themeMode} style=$savedStyle " +
+                            "systemRole=${hex(systemRole)} tint=${hex(card?.backgroundTintList?.defaultColor)} " +
+                            "background=${background?.javaClass?.simpleName} backgroundBounds=${background?.bounds} " +
+                            "backgroundColor=${hex((background as? GradientDrawable)?.color?.defaultColor)} backgroundPixel=${hex(backgroundPixel)}"
+                    }
+                    if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
+                    val active = automation.rootInActiveWindow
+                    val windows = automation.windows.joinToString("\n") { window ->
+                        val bounds = Rect().also(window::getBoundsInScreen)
+                        val root = window.root
+                        val rows = root?.findAccessibilityNodeInfosByText(label).orEmpty().joinToString { node ->
+                            val rowBounds = Rect().also(node::getBoundsInScreen)
+                            "window=${node.windowId},bounds=$rowBounds,visible=${node.isVisibleToUser},text=${node.text}"
+                        }
+                        "window id=${window.id} type=${window.type} active=${window.isActive} focused=${window.isFocused} bounds=$bounds title=${window.title} rootPackage=${root?.packageName} rows=[$rows]"
+                    }
+                    return "$native\n$lastSurfaceObservation\nactiveWindow=${active?.windowId} activePackage=${active?.packageName}\n$windows"
+                }
+                try {
+                    for ((index, case) in cases.withIndex()) {
+                        val dark = case.mode == ThemeMode.DARK
+                        val appearance = AppearancePreferences(isolated)
+                        val styles = SurfaceStylePreferences(isolated)
+                        var expected = 0
+                        scenario.onActivity {
+                            appearance.palette = if (case.palette == LauncherPalette.SYSTEM) LauncherPalette.CUSTOM else LauncherPalette.SYSTEM
+                            appearance.themeMode = if (dark) ThemeMode.LIGHT else ThemeMode.DARK
+                            styles.set(StyleSurface.POPUP, StyleColorRole.SURFACE, case.literal)
+                            if (case.missingIcon) styles.setPopupIconPaletteIndex(3)
+                            style.value = styles.get(StyleSurface.POPUP)
+                            palette.value = case.palette
+                            mode.value = case.mode
+                            expected = if (case.literal != null && !case.missingIcon) case.literal
+                            else if (case.palette == LauncherPalette.SYSTEM && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                isolated.getColor(if (dark) android.R.color.system_accent1_800 else android.R.color.system_neutral1_10)
+                            } else isolated.paletteColors(case.palette).scheme(dark).surfaceContainerHigh.toArgb()
+                        }
+                        assertTrue("Explicit editor preview did not match $case", until { previewGapPixel(scenario) == expected })
+                        val label = "System popup fixture $index"
+                        val ink = style.value.readableText(isolated.paletteColors(case.palette).scheme(dark).onSurface.toArgb(), expected)
+                        assertTrue("Popup text contrast for $case", ColorUtils.calculateContrast(ink, expected) >= 4.5)
+                        scenario.onActivity {
+                            appearance.palette = case.palette
+                            appearance.themeMode = case.mode
+                            popup = VesnaPopupMenu(anchor, appMenu = case.appMenu).also { menu ->
+                                menu.add(label) {}
+                                menu.show {}
+                            }
+                        }
+                        val surfaceMatches = until { rowSurface(label) == expected }
+                        assertTrue(if (surfaceMatches) "" else
+                            "Runtime popup surface did not match $case expected=${hex(expected)}\n${popupDiagnostics(label, case.mode)}", surfaceMatches)
+                        val inkMatches = until { rowContains(label, ink) }
+                        assertTrue(if (inkMatches) "" else
+                            "Runtime popup ink did not match $case expected=${hex(ink)}\n${popupDiagnostics(label, case.mode)}", inkMatches)
+                        scenario.onActivity { popup?.dismiss(); popup = null }
+                        assertTrue(until { rowBounds(label) == null })
+                    }
+                } finally {
+                    scenario.onActivity { popup?.dismiss() }
+                }
+            }
+        } finally {
+            try {
+                previousTouchMode?.let { instrumentation.setInTouchMode(it) }
+            } finally {
+                try {
+                    serviceInfo.flags = serviceFlags
+                    automation.serviceInfo = serviceInfo
+                } finally {
+                    context.deleteSharedPreferences(file)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun explicitPopupPreviewUsesIconShadeBeforeStoredLiteral() {
+        instrumentation.runOnMainSync {
+            val selected = SurfaceStyle(surface = Color.MAGENTA, popupIconPaletteIndex = 3)
+            val card = VesnaPopupMenu(FrameLayout(context), appMenu = true).preview(
+                PopupMenuAppearance(), Color.BLUE, selected, LauncherPalette.SYSTEM, true,
+            )
+            assertEquals(Color.BLUE, (card.background as GradientDrawable).color?.defaultColor)
         }
     }
 

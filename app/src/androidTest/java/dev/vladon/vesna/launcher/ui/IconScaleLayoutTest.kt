@@ -463,6 +463,17 @@ class IconScaleLayoutTest {
             measure(row, 320)
             assertTrue("List label fits in its row", rowLabel.bottom <= row.height)
 
+            val compact = gridTile().apply {
+                layoutDirection = direction
+                setDrawerLabelStyle(DrawerLabelStyle(singleLine = true))
+                bindContent(null, "Messages", "Messages")
+            }
+            val name = compact.findViewById<TextView>(R.id.app_label)
+            val textWidth = name.paint.measureText(name.text.toString())
+            measure(compact, kotlin.math.ceil(textWidth / context.resources.displayMetrics.density).toInt() + 6)
+            assertEquals("A name with room for one shared gap should fit", 0, name.layout.getEllipsisCount(0))
+            assertTrue(name.left >= dp(2) && compact.width - name.right >= dp(2))
+
             adapter.labelStyle = style.copy(visible = false)
             adapter.bindEntry(appTile, appEntry)
             adapter.bindEntry(folderTile, folder)

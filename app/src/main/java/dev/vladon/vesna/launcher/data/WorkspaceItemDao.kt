@@ -69,9 +69,8 @@ interface WorkspaceItemDao {
     @Query("DELETE FROM workspace_items WHERE id = :id")
     suspend fun deleteById(id: Long)
 
-    @Query("DELETE FROM workspace_items WHERE userSerial = 0")
-    suspend fun deletePersonal()
-
+    @Query("DELETE FROM workspace_items WHERE userSerial = :userSerial")
+    suspend fun deleteForUser(userSerial: Long)
 
     @Query("DELETE FROM workspace_items WHERE folderId = :folderId")
     suspend fun deleteFolderMembers(folderId: Long)

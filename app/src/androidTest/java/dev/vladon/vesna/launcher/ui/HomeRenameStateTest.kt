@@ -1,9 +1,12 @@
 package dev.vladon.vesna.launcher.ui
 
+import android.os.Process
 import androidx.compose.ui.text.TextRange
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.vladon.vesna.launcher.apps.AppKey
 import dev.vladon.vesna.launcher.apps.LauncherApp
+import dev.vladon.vesna.launcher.data.DrawerAppOverrideEntity
+import dev.vladon.vesna.launcher.data.DrawerGroups
 import dev.vladon.vesna.launcher.data.PinIconOverride
 import dev.vladon.vesna.launcher.data.encode
 import dev.vladon.vesna.launcher.workspace.UnresolvedGestureState
@@ -73,6 +76,75 @@ class HomeRenameStateTest {
         assertNull(HomeRename.fromBundle(saved, LauncherApp(key.copy(userSerial = 10), "Work"), 9))
         val other = HomeRename(43, 4, 1, key, app, "App", RenameEditorState("App"), null, null, 9)
         assertNotEquals(original.stageId, other.stageId)
+    }
+
+    @Test
+    fun drawerRenameBoundsSavedLabelsAndRejectsOversizedRestoredDrafts() {
+        val key = AppKey("example.app", "Main", 3)
+        val app = LauncherApp(key, "App")
+        val target = PopupAppTarget(key, Process.myUserHandle(), 10001, "/example", 7, false)
+        val label = "x".repeat(1024)
+        val original = DrawerAppOverrideEntity(key.packageName, key.className, key.userSerial, label, null)
+        val rename = HomeRename(
+            -1, -1, null, key, app, label, RenameEditorState(label), null, null, 8,
+            drawerTarget = target, drawerOriginal = original,
+        )
+        val restored = requireNotNull(HomeRename.fromBundle(rename.toBundle(), app, 9, target))
+        assertEquals(label, restored.editor.draft.text.toString())
+        assertEquals(original, restored.drawerOriginal)
+        for (field in listOf("draft", "savedLabel", "drawerOriginalLabel")) {
+            val bad = rename.toBundle().apply { putString(field, label + "x") }
+            assertNull(HomeRename.fromBundle(bad, app, 9, target))
+        }
+        rename.editor.draft.edit { append("x") }
+        assertTrue(rename.toBundle().isEmpty)
+    }
+
+    @Test
+    fun drawerGroupDraftSurvivesSavedStateAndKeepsConflictChecks() {
+        val key = AppKey("example.app", "example.app.Main", 3)
+        val app = LauncherApp(key, "App")
+        val target = PopupAppTarget(key, Process.myUserHandle(), 10001, "/example", 7, false)
+        val choice = DrawerGroupChoice("new-group", "Group", tab = false, created = true, selected = true)
+        val original = HomeRename(
+            -1, -1, null, key, app, "App", RenameEditorState("Pending title"), null, null, 8,
+            drawerTarget = target,
+        ).apply {
+            drawerGroups = DrawerGroupDraft(listOf(choice)).apply {
+                mainInitialOverride = true
+                mainTouched = true
+                mainDesired = false
+                title = "Another group"
+                creating = true
+                tab = true
+                keep = true
+                saving = true
+            }
+        }
+
+        val restored = requireNotNull(HomeRename.fromBundle(original.toBundle(), app, 9, target))
+        val draft = requireNotNull(restored.drawerGroups)
+        assertEquals("Pending title", restored.editor.draft.text.toString())
+        assertEquals(listOf(choice), draft.choices)
+        assertEquals("Another group", draft.title)
+        assertTrue(draft.creating)
+        assertTrue(draft.tab)
+        assertTrue(draft.keep)
+        assertTrue(draft.saveFailed)
+        assertFalse(draft.saving)
+        assertNull(applyDrawerGroupDraft(
+            DrawerGroups().withMainTabOverride(key, false), key, draft.choices,
+            draft.mainTouched, draft.mainInitialOverride, draft.mainDesired,
+        ))
+        requireNotNull(original.drawerGroups).apply {
+            saving = false
+            saveFailed = true
+            conflict = true
+        }
+        val conflicted = requireNotNull(HomeRename.fromBundle(original.toBundle(), app, 9, target)?.drawerGroups)
+        assertTrue(conflicted.saveFailed)
+        assertTrue(conflicted.conflict)
+        assertEquals(listOf(choice), conflicted.choices)
     }
 
     @Test

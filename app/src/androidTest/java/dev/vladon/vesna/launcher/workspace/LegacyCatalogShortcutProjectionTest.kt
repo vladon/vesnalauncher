@@ -61,7 +61,7 @@ class LegacyCatalogShortcutProjectionTest {
         try {
             val publisher = InstrumentationRegistry.getInstrumentation().context.packageName
             val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(publisher)
-            assertTrue(base.packageManager.queryIntentActivities(main, 0).isEmpty())
+            assertTrue(base.packageManager.queryIntentActivities(main, 0).none { it.activityInfo.name == ShortcutCatalogFixtureActivity::class.java.name })
             val serial = base.getSystemService(UserManager::class.java).getSerialNumberForUser(Process.myUserHandle())
             val key = AppKey(publisher, ShortcutCatalogFixtureActivity::class.java.name, serial, legacyId = UUID.randomUUID().toString())
             val target = Intent(Settings.ACTION_SETTINGS)

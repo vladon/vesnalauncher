@@ -79,6 +79,14 @@ class GestureDispatchTest {
                 preferences.swipeDownNotificationsHapticEnabled = true
                 performGestureHaptic(view, GestureId.SWIPE_DOWN, binding, preferences)
                 assertEquals(listOf(HapticFeedbackConstants.CLOCK_TICK, HapticFeedbackConstants.CLOCK_TICK), calls)
+
+                preferences.setGestureBinding(GestureId.SWIPE_UP, GestureAction.OPEN_DRAWER)
+                val drawer = preferences.gestureBindingValue(GestureId.SWIPE_UP)
+                calls.clear()
+                performGestureHaptic(view, GestureId.SWIPE_UP, drawer, preferences)
+                preferences.drawerSwipeHaptic = false
+                performGestureHaptic(view, GestureId.SWIPE_UP, drawer, preferences)
+                assertEquals(listOf(HapticFeedbackConstants.CLOCK_TICK), calls)
             }
         } finally {
             context.deleteSharedPreferences(name)
@@ -261,7 +269,7 @@ class GestureDispatchTest {
         val preferences = WorkspacePreferences(context)
         val stored = context.getSharedPreferences("vesna_launcher", Context.MODE_PRIVATE)
         val keys = GestureId.ALL.map { it.preferenceKey } + listOf(
-            "gesture_home_button", "gesture_home_button_main_page_only", "drawer_opens_by_swipe",
+            "gesture_home_button", "gesture_home_button_main_page_only", "drawer_opens_by_swipe", WorkspacePreferences.DRAWER_OPENS_BY_ICON,
         )
         val saved = stored.all.filterKeys { it in keys }
         val initial = withTimeout(10_000) {
@@ -776,7 +784,6 @@ class GestureDispatchTest {
                         twoPointerEvent(MotionEvent.ACTION_UP, 500f, 950f, null, null),
                     ).forEach(workspace::dispatchTouchEvent)
                     assertEquals(GestureId.TWO_FINGER_SWIPE_UP, workspace.lastFiredGesture)
-                    assertEquals(0.82f, workspace.scaleX, 0.001f)
                 }
                 val deadline = android.os.SystemClock.uptimeMillis() + 10_000
                 var overviewFocused = false
@@ -787,6 +794,17 @@ class GestureDispatchTest {
                     if (!overviewFocused) android.os.SystemClock.sleep(50)
                 }
                 assertTrue("The edit overview must own the active window before Back", overviewFocused)
+                val actionTop = instrumentation.uiAutomation.rootInActiveWindow
+                    .findAccessibilityNodeInfosByText(context.getString(R.string.settings_tab_settings))
+                    .first { it.text?.toString() == context.getString(R.string.settings_tab_settings) }
+                    .let { android.graphics.Rect().also(it::getBoundsInScreen).top }
+                scenario.onActivity { activity ->
+                    val workspace = activity.findViewById<WorkspaceView>(R.id.workspace)
+                    val top = IntArray(2).also(workspace::getLocationOnScreen)[1]
+                    assertTrue("Preview must fit above Settings", top + (workspace.height - workspace.paddingBottom) * workspace.scaleY <= actionTop + 1)
+                    assertTrue(workspace.scaleX > 0f && workspace.scaleX < 1f)
+                    assertEquals(workspace.scaleX, workspace.scaleY, 0.001f)
+                }
                 instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
                 val closeDeadline = android.os.SystemClock.uptimeMillis() + 10_000
                 var closed = false
@@ -801,6 +819,7 @@ class GestureDispatchTest {
                     val workspace = activity.findViewById<WorkspaceView>(R.id.workspace)
                     assertEquals(1f, workspace.scaleX, 0.001f)
                     assertEquals(1f, workspace.scaleY, 0.001f)
+                    assertEquals(0f, workspace.translationY, 0.001f)
                 }
                 assertEquals(before, items.getAll().sortedBy { it.id })
             }

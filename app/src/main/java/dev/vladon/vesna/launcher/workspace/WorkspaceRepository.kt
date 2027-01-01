@@ -12,6 +12,8 @@ import dev.vladon.vesna.launcher.data.GestureTargetStore
 import dev.vladon.vesna.launcher.data.DockSnapshot
 import dev.vladon.vesna.launcher.data.DockFolderSnapshot
 import dev.vladon.vesna.launcher.data.DockPinSnapshot
+import dev.vladon.vesna.launcher.data.DrawerAppOverrideEntity
+import dev.vladon.vesna.launcher.data.DrawerAppOverrideSnapshot
 import dev.vladon.vesna.launcher.data.FolderDao
 import dev.vladon.vesna.launcher.data.FolderEntity
 import dev.vladon.vesna.launcher.data.FolderSnapshot
@@ -32,6 +34,11 @@ import dev.vladon.vesna.launcher.data.toEntity
 import dev.vladon.vesna.launcher.settings.WorkspacePreferences
 import dev.vladon.vesna.launcher.settings.PageTarget
 import dev.vladon.vesna.launcher.settings.GestureId
+import dev.vladon.vesna.launcher.ui.LAUNCHER_ACTION_OWNER
+import dev.vladon.vesna.launcher.ui.LAUNCHER_ACTION_PREFIX
+import dev.vladon.vesna.launcher.ui.exportLauncherAction
+import dev.vladon.vesna.launcher.ui.restoreLauncherAction
+import dev.vladon.vesna.launcher.ui.launcherActionBinding
 import java.text.Collator
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
@@ -234,6 +241,8 @@ internal data class LayoutRestorePreview(
     val folderTitles: List<String>,
     val unavailablePackages: List<String>,
     val replacedPinCount: Int,
+    val drawerOverrideProfileSerial: Long? = null,
+    val drawerOverridesBefore: List<DrawerAppOverrideEntity>? = null,
 )
 
 /** Outcome of opening a snapshot file for a #116 restore. */
@@ -258,10 +267,13 @@ class WorkspaceRepository(
     private val folderDao: FolderDao,
     private val prefs: SharedPreferences,
     private val targetStore: GestureTargetStore? = null,
+    private val personalProfileSerial: () -> Long? = { null },
 ) {
     private val workspacePreferences = WorkspacePreferences(prefs)
     private val gridDao = db.workspaceGridDao()
     private val stateDao = db.workspaceStateDao()
+    private fun requirePersonalProfileSerial(): Long =
+        personalProfileSerial()?.takeIf { it >= 0L } ?: throw LayoutSnapshotException("Personal profile is unavailable")
 
     // Serializes read-modify-write operations so two quick actions (for example two
     // "add to dock" taps) cannot both compute placements from the same snapshot.
@@ -892,6 +904,7 @@ class WorkspaceRepository(
         if (app.key.legacyId != null || db.workspacePageDao().getById(pageId) == null) return@withLock false
         val occupied = occupiedCells(dao.getAll(), folderDao.getAll(), pageId)
         val cell = readGrid().firstFreeCell(occupied) ?: return@withLock false
+        if (layoutEditingLocked()) return@withLock false
         insertWorkspaceApp(app, cell, pageId)
         true
     }
@@ -1418,50 +1431,63 @@ class WorkspaceRepository(
         prune(dao.liveLegacyIds().toSet())
     }
 
+    private fun ConfiguredShortcutAnchor.isCurrent(
+        source: AppKey,
+        pageId: Long,
+        items: List<WorkspaceItemEntity>,
+        folders: List<FolderEntity>,
+    ): Boolean {
+        val pin = items.firstOrNull { it.id == pinId && it.folderId == folderId && it.hasKey(source) } ?: return false
+        val expectedPage = if (container == Container.WORKSPACE) pageId else null
+        if (folderId == null) {
+            return pin.container == container.name && pin.pageId == expectedPage && pin.cellIndex == cell
+        }
+        return folders.any {
+            it.id == folderId && it.container == container.name && it.pageId == expectedPage &&
+                it.cellIndex == cell && it.exactX == exactX && it.exactY == exactY
+        }
+    }
+
     private suspend fun configuredShortcutCell(
-        source: AppKey, sourcePinId: Long?, sourceCell: Int?, pageId: Long,
+        source: AppKey, anchor: ConfiguredShortcutAnchor?, pageId: Long,
         item: WorkspaceItem, access: FolderRenameAccess, generation: Long,
         validate: () -> Boolean,
     ): Pair<AppActionPinResult, Int?> {
         if (!widgetMutationAllowed(access, generation) || !validate() ||
             db.workspacePageDao().getById(pageId) == null
         ) return AppActionPinResult.UNAVAILABLE to null
-        if ((sourcePinId == null) != (sourceCell == null)) return AppActionPinResult.UNAVAILABLE to null
-        val items = dao.getAll()
-        if (sourcePinId != null && sourceCell != null) {
-            val sourceRow = items.firstOrNull {
-                it.id == sourcePinId && it.isOnPage(pageId) && it.cellIndex == sourceCell && it.hasKey(source)
-            } ?: return AppActionPinResult.UNAVAILABLE to null
-            if (sourceRow.shortcutId != null || sourceRow.legacyId != null) return AppActionPinResult.UNAVAILABLE to null
-        }
-        if (item.key.packageName != source.packageName || item.key.className != source.className ||
+        if (source.shortcutId != null || source.legacyId != null ||
+            item.key.packageName != source.packageName || item.key.className != source.className ||
             item.key.userSerial != source.userSerial ||
             item.legacyRecreate || (item.key.shortcutId == null) == (item.key.legacyId == null)
         ) return AppActionPinResult.UNAVAILABLE to null
-        val cell = readGrid().firstFreeCell(occupiedCells(items, folderDao.getAll(), pageId))
+        val items = dao.getAll()
+        val folders = folderDao.getAll()
+        if (anchor != null && !anchor.isCurrent(source, pageId, items, folders)) return AppActionPinResult.UNAVAILABLE to null
+        val cell = readGrid().firstFreeCell(occupiedCells(items, folders, pageId))
             ?: return AppActionPinResult.FULL to null
         if (!widgetMutationAllowed(access, generation) || !validate()) return AppActionPinResult.UNAVAILABLE to null
         return AppActionPinResult.PINNED to cell
     }
 
     internal suspend fun checkConfiguredShortcut(
-        source: AppKey, sourcePinId: Long?, sourceCell: Int?, pageId: Long,
+        source: AppKey, anchor: ConfiguredShortcutAnchor?, pageId: Long,
         item: WorkspaceItem, access: FolderRenameAccess, generation: Long,
         validate: () -> Boolean,
     ): AppActionPinResult = mutationMutex.withLock {
         db.withTransaction {
-            configuredShortcutCell(source, sourcePinId, sourceCell, pageId, item, access, generation, validate).first
+            configuredShortcutCell(source, anchor, pageId, item, access, generation, validate).first
         }
     }
 
     internal suspend fun placeConfiguredShortcut(
-        source: AppKey, sourcePinId: Long?, sourceCell: Int?, pageId: Long,
+        source: AppKey, anchor: ConfiguredShortcutAnchor?, pageId: Long,
         item: WorkspaceItem, access: FolderRenameAccess, generation: Long,
         validate: () -> Boolean,
     ): AppActionPinResult = mutationMutex.withLock {
         try {
             db.withTransaction {
-                val (status, cell) = configuredShortcutCell(source, sourcePinId, sourceCell, pageId, item, access, generation, validate)
+                val (status, cell) = configuredShortcutCell(source, anchor, pageId, item, access, generation, validate)
                 if (status != AppActionPinResult.PINNED || cell == null) return@withTransaction status
                 var entity = item.copy(id = 0, container = Container.WORKSPACE, cellIndex = cell, folderId = null, pageId = pageId).toEntity()
                 item.swipeTarget?.let { target ->
@@ -1788,7 +1814,7 @@ class WorkspaceRepository(
     /** Removes unprotected pins for an explicitly uninstalled package. */
     suspend fun removeAllForPackage(packageName: String, userSerial: Long, observedAtNanos: Long? = null): Boolean = mutationMutex.withLock {
         if (userSerial < 0) return@withLock false
-        if (userSerial == 0L && observedAtNanos != null && observedAtNanos <= LAST_RESTORE_COMPLETED_NANOS.get()) return@withLock false
+        if (observedAtNanos != null && observedAtNanos <= (LAST_RESTORE_COMPLETED_NANOS[userSerial] ?: Long.MIN_VALUE)) return@withLock false
         db.withTransaction {
             val affectedFolders = dao.folderIdsForPackage(packageName, userSerial)
             dao.deleteByPackage(packageName, userSerial)
@@ -1847,13 +1873,19 @@ class WorkspaceRepository(
      */
     internal suspend fun exportLayout(): LayoutSnapshot = mutationMutex.withLock {
         db.withTransaction {
+            val personalSerial = requirePersonalProfileSerial()
             val grid = readGrid()
             val dockGeometry = readDockGrid()
             val pages = db.workspacePageDao().getAll()
             val pagePositions = pages.withIndex().associate { (index, page) -> page.id to index }
             val pagesById = pages.associateBy { it.id }
+            val backupPosition: (PageTarget) -> Int? = { target ->
+                pagePositions[target.pageId]?.takeIf {
+                    target.generation.isNotEmpty() && target.generation == pagesById[target.pageId]?.pageTargetGeneration
+                }
+            }
             fun backupAction(action: FolderAction): FolderAction = portableFolderAction(action, pagePositions, pagesById)
-            val allItems = dao.getAll().filter { it.userSerial == 0L }
+            val allItems = dao.getAll().filter { it.userSerial == personalSerial }
             val folders = folderDao.getAll()
             val exportedFolderIds = allItems.mapNotNull { it.folderId }.toSet()
             // Keep folders that a personal pin references or that hold no member at
@@ -1866,7 +1898,7 @@ class WorkspaceRepository(
             val dockEntries = mutableListOf<Pair<Int, DockSnapshot>>()
             // App gesture targets never leave the device.
             allItems.filter { it.container == Container.DOCK.name && it.folderId == null }.forEach {
-                dockEntries.add(it.cellIndex to DockPinSnapshot(it.packageName, it.className, it.shortcutId.takeIf { _ -> it.legacyId == null }, it.customLabel.takeIf { _ -> it.legacyId == null }, it.shortcutLabel.takeIf { _ -> it.legacyId == null }, slot = it.cellIndex, legacyId = it.legacyId, iconOverride = it.iconOverride.takeIf { _ -> it.legacyId == null }))
+                dockEntries.add(it.cellIndex to DockPinSnapshot(it.packageName, it.className.exportLauncherAction(backupPosition), it.shortcutId.takeIf { _ -> it.legacyId == null }, it.customLabel.takeIf { _ -> it.legacyId == null }, it.shortcutLabel.takeIf { _ -> it.legacyId == null }, slot = it.cellIndex, legacyId = it.legacyId, iconOverride = it.iconOverride.takeIf { _ -> it.legacyId == null }))
             }
             folderOrder.forEachIndexed { index, folder ->
                 if (folder.container == Container.DOCK.name) dockEntries.add(folder.cellIndex to DockFolderSnapshot(index, slot = folder.cellIndex))
@@ -1903,6 +1935,9 @@ class WorkspaceRepository(
                         )
                     }
                 },
+                drawerOverrides = db.drawerAppOverrideDao().getForUser(personalSerial).map {
+                    DrawerAppOverrideSnapshot(it.packageName, it.className, it.customLabel, it.iconOverride)
+                },
                 pins = allItems
                     .filter { it.container != Container.DOCK.name || it.folderId != null }
                     .map { item ->
@@ -1916,7 +1951,7 @@ class WorkspaceRepository(
                         }
                         PinSnapshot(
                             packageName = item.packageName,
-                            className = item.className,
+                            className = item.className.exportLauncherAction(backupPosition),
                             pagePosition = pagePosition ?: 0,
                             cell = item.cellIndex,
                             folderIndex = folderIndex,
@@ -1929,8 +1964,21 @@ class WorkspaceRepository(
                             iconOverride = item.iconOverride.takeIf { item.legacyId == null },
                         )
                     },
-            ).also { it.validateCollisions() }
+            ).also {
+                it.validateCollisions()
+                if (requirePersonalProfileSerial() != personalSerial) throw LayoutSnapshotException("Personal profile changed")
+            }
         }
+    }
+
+    private fun restoreSerial(snapshot: LayoutSnapshot): Long {
+        if (snapshot.drawerOverrides != null) return requirePersonalProfileSerial()
+
+        // Pre-v11 and Nova layouts replace serial zero without touching the drawer.
+        val hasActions = snapshot.pins.any { it.className.startsWith(LAUNCHER_ACTION_PREFIX) } ||
+            snapshot.dock.any { it is DockPinSnapshot && it.className.startsWith(LAUNCHER_ACTION_PREFIX) }
+        if (hasActions && requirePersonalProfileSerial() != 0L) throw LayoutSnapshotException("Personal profile changed")
+        return 0L
     }
 
     /**
@@ -1944,8 +1992,12 @@ class WorkspaceRepository(
         isPackageInstalled: (String) -> Boolean,
     ): LayoutRestorePreview = mutationMutex.withLock {
         db.withTransaction {
-            val incomingDock = requireDockFits(snapshot)
-            planRetainedWorkspace(snapshot, incomingDock)
+            val personalSerial = restoreSerial(snapshot)
+            val drawerSerial = personalSerial.takeIf { snapshot.drawerOverrides != null }
+            val items = dao.getAll()
+            val workItems = items.filter { it.userSerial != personalSerial }
+            val incomingDock = requireDockFits(snapshot, workItems)
+            planRetainedWorkspace(snapshot, incomingDock, workItems)
             val unavailable = snapshot.packages().filterNot(isPackageInstalled).sorted()
             LayoutRestorePreview(
                 snapshot = snapshot,
@@ -1955,20 +2007,21 @@ class WorkspaceRepository(
                 folderCount = snapshot.folders.size,
                 folderTitles = snapshot.folders.map { it.title },
                 unavailablePackages = unavailable,
-                replacedPinCount = dao.getAll().count { it.userSerial == 0L },
-            )
+                replacedPinCount = items.size - workItems.size,
+                drawerOverrideProfileSerial = drawerSerial,
+                drawerOverridesBefore = drawerSerial?.let { db.drawerAppOverrideDao().getForUser(it) },
+            ).also {
+                if (restoreSerial(snapshot) != personalSerial) throw LayoutSnapshotException("Personal profile changed")
+            }
         }
     }
 
     /** Validates incoming dock slots against retained work-profile placements. */
-    private suspend fun requireDockFits(snapshot: LayoutSnapshot): List<Pair<Int, DockSnapshot>> {
+    private suspend fun requireDockFits(snapshot: LayoutSnapshot, workItems: List<WorkspaceItemEntity>): List<Pair<Int, DockSnapshot>> {
         snapshot.validateCollisions()
         val geometry = readDockGrid()
-        val items = dao.getAll()
-        val workFolderIds = items.filter { it.userSerial != 0L }.mapNotNull { it.folderId }.toSet()
-        val workPins = items.filter {
-            it.userSerial != 0L && it.folderId == null && it.container == Container.DOCK.name
-        }
+        val workFolderIds = workItems.mapNotNull { it.folderId }.toSet()
+        val workPins = workItems.filter { it.folderId == null && it.container == Container.DOCK.name }
         val workFolders = folderDao.getAll().filter {
             it.id in workFolderIds && it.container == Container.DOCK.name
         }
@@ -2012,13 +2065,16 @@ class WorkspaceRepository(
     private data class RetainedWorkspacePlan(val placements: List<GridPlacement>, val neededPages: Int, val widgetCells: Map<Long, Int>, val matchedFolders: Map<Int, Long>, val folderMemberCells: Map<Int, Int>, val workMemberCells: Map<Long, Int>)
 
     /** Plans retained work placements without moving them or modifying the database. */
-    private suspend fun planRetainedWorkspace(snapshot: LayoutSnapshot, incomingDock: List<Pair<Int, DockSnapshot>>): RetainedWorkspacePlan {
+    private suspend fun planRetainedWorkspace(
+        snapshot: LayoutSnapshot,
+        incomingDock: List<Pair<Int, DockSnapshot>>,
+        workItems: List<WorkspaceItemEntity>,
+    ): RetainedWorkspacePlan {
         val pages = db.workspacePageDao().getAll()
         val pageIndices = pages.withIndex().associate { it.value.id to it.index }
         val pagesById = pages.associateBy { it.id }
         val oldGrid = readGrid()
         val targetGrid = GridCanvas(snapshot.columns, snapshot.rows)
-        val workItems = dao.getAll().filter { it.userSerial != 0L }
         val folderIds = workItems.mapNotNull { it.folderId }.toSet()
         val folders = folderDao.getAll().filter { it.id in folderIds }
         if (folders.size != folderIds.size) throw LayoutSnapshotException("Cannot restore while a work-profile folder is missing")
@@ -2163,26 +2219,38 @@ class WorkspaceRepository(
      * after the previewed explicit confirmation; any failure rolls back to the
      * previous layout.
      */
-    internal suspend fun applyRestore(snapshot: LayoutSnapshot): Long = mutationMutex.withLock {
+    internal suspend fun applyRestore(
+        snapshot: LayoutSnapshot,
+        expectedDrawerProfileSerial: Long? = null,
+        expectedDrawerOverrides: List<DrawerAppOverrideEntity>? = null,
+    ): Long = mutationMutex.withLock {
         withContext(NonCancellable) {
             ACTIVE_RESTORES.incrementAndGet()
             val firstRestoredPage = try {
+                val personalSerial = restoreSerial(snapshot)
                 db.withTransaction {
-                    val incomingDock = requireDockFits(snapshot)
+                    val drawerSerial = personalSerial.takeIf { snapshot.drawerOverrides != null }
+                    if (expectedDrawerProfileSerial != null && drawerSerial != expectedDrawerProfileSerial) {
+                        throw LayoutSnapshotException("Personal profile changed")
+                    }
+                    if (expectedDrawerOverrides != null && (drawerSerial == null || db.drawerAppOverrideDao().getForUser(drawerSerial) != expectedDrawerOverrides)) {
+                        throw LayoutSnapshotException("Drawer settings changed after preview")
+                    }
+                    val workItems = dao.getAll().filter { it.userSerial != personalSerial }
+                    val incomingDock = requireDockFits(snapshot, workItems)
                     val pageDao = db.workspacePageDao()
                     val oldPages = pageDao.getAll()
-                    val workItems = dao.getAll().filter { it.userSerial != 0L }
                     val iconChars = workItems.sumOf { (it.iconOverride?.length ?: 0).toLong() } +
                         snapshot.dock.filterIsInstance<DockPinSnapshot>().sumOf { (it.iconOverride?.length ?: 0).toLong() } +
                         snapshot.pins.sumOf { (it.iconOverride?.length ?: 0).toLong() }
                     if (iconChars > PIN_ICON_MAX_TOTAL_CHARS) throw LayoutSnapshotException("Icon overrides exceed the total size limit")
                     val allFolders = folderDao.getAll()
                     val workFolderIds = workItems.mapNotNull { it.folderId }.toSet()
-                    val retained = planRetainedWorkspace(snapshot, incomingDock)
+                    val retained = planRetainedWorkspace(snapshot, incomingDock, workItems)
                     val workPlacements = retained.placements
                     val neededPages = retained.neededPages
 
-                    dao.deletePersonal()
+                    dao.deleteForUser(personalSerial)
                     for (folder in allFolders) {
                         if (folder.id !in workFolderIds) folderDao.deleteById(folder.id)
                     }
@@ -2254,10 +2322,10 @@ class WorkspaceRepository(
                         dao.insert(
                             WorkspaceItemEntity(
                                 packageName = dockPin.packageName,
-                                className = dockPin.className,
+                                className = dockPin.className.restoreLauncherAction(restoredTargets),
                                 container = Container.DOCK.name,
                                 cellIndex = slot,
-                                userSerial = 0L,
+                                userSerial = personalSerial,
                                 shortcutId = dockPin.shortcutId,
                                 customLabel = dockPin.customLabel,
                                 shortcutLabel = dockPin.shortcutLabel,
@@ -2279,10 +2347,10 @@ class WorkspaceRepository(
                         dao.insert(
                             WorkspaceItemEntity(
                                 packageName = pin.packageName,
-                                className = pin.className,
+                                className = pin.className.restoreLauncherAction(restoredTargets),
                                 container = Container.WORKSPACE.name,
                                 cellIndex = retained.folderMemberCells[index] ?: pin.cell,
-                                userSerial = 0L,
+                                userSerial = personalSerial,
                                 folderId = pin.folderIndex?.let { folderIds[it] },
                                 pageId = if (inFolder) null else pageIds[pin.pagePosition],
                                 shortcutId = pin.shortcutId,
@@ -2303,14 +2371,29 @@ class WorkspaceRepository(
                             )
                         )
                     }
+                    if (drawerSerial != null) {
+                        db.drawerAppOverrideDao().deleteForUser(drawerSerial)
+                        for (entry in snapshot.drawerOverrides.orEmpty()) {
+                            db.drawerAppOverrideDao().put(
+                                DrawerAppOverrideEntity(
+                                    entry.packageName,
+                                    entry.className,
+                                    drawerSerial,
+                                    entry.customLabel,
+                                    entry.iconOverride,
+                                )
+                            )
+                        }
+                    }
                     for ((id, cell) in retained.widgetCells) widgetDao.updateCell(id, cell)
                     val dockGeometry = readDockGrid()
                     gridDao.set(dockGeometry.copy(columnCount = snapshot.columns, rowCount = snapshot.rows, subgrid = snapshot.subgrid, dockCapacity = snapshot.dockCapacity ?: dockGeometry.dockCapacity, dockPageCount = snapshot.dockPageCount ?: dockGeometry.dockPageCount))
                     stateDao.set(readWorkspaceState().copy(seeded = snapshot.seeded, initialized = true, legacySeedPending = false, activePageId = pageIds.first(), mainPageId = pageIds.first()))
+                    if (restoreSerial(snapshot) != personalSerial) throw LayoutSnapshotException("Personal profile changed")
                     pageIds.first()
                 }.also {
                     restoreRevision.incrementAndGet()
-                    LAST_RESTORE_COMPLETED_NANOS.updateAndGet { old -> maxOf(old, SystemClock.elapsedRealtimeNanos()) }
+                    LAST_RESTORE_COMPLETED_NANOS.merge(personalSerial, SystemClock.elapsedRealtimeNanos()) { old, now -> maxOf(old, now) }
                 }
             } catch (error: ProtectedGestureWriteFailed) {
                 throw LayoutSnapshotException("Cannot protect restored gesture target", error)
@@ -2624,6 +2707,101 @@ class WorkspaceRepository(
                 true
             }
         }
+
+    internal suspend fun catalogPlacementToken(
+        pageId: Long,
+        anchor: Int,
+        access: FolderRenameAccess,
+        generation: Long,
+    ): SubgridLayoutToken? = mutationMutex.withLock {
+        db.withTransaction { readCatalogPlacement(pageId, anchor, access, generation) }
+    }
+
+    /** Caller holds the mutation mutex and a Room transaction. Never accept a displacement. */
+    private suspend fun readCatalogPlacement(
+        pageId: Long,
+        anchor: Int,
+        access: FolderRenameAccess,
+        generation: Long,
+    ): SubgridLayoutToken? {
+        if (!widgetMutationAllowed(access, generation) || savedActivePageId() != pageId ||
+            db.workspacePageDao().getById(pageId) == null
+        ) return null
+        val grid = readGrid()
+        if (!grid.isValidCell(anchor)) return null
+        val preview = planSubgridDisplacements(
+            pageId, grid, grid.columnOf(anchor).toFloat(), grid.rowOf(anchor).toFloat(), null, null,
+        ) ?: return null
+        return preview.token.takeIf { preview.moves.isEmpty() && widgetMutationAllowed(access, generation) }
+    }
+
+    private fun AppKey.validCatalogKey(jumpTarget: PageTarget?): Boolean {
+        fun validName(value: String) = value.isNotEmpty() && value.first() != '.' && value.last() != '.' &&
+            ".." !in value && value.none { it.isWhitespace() || it.isISOControl() || it == '/' || it == ':' }
+        if (shortcutId != null || legacyId != null || userSerial < 0 || !validName(packageName)) return false
+        if (!className.startsWith(LAUNCHER_ACTION_PREFIX)) return jumpTarget == null && validName(className)
+        val binding = launcherActionBinding(LAUNCHER_ACTION_OWNER, personalProfileSerial() ?: return false) ?: return false
+        return binding.pageTarget == jumpTarget
+    }
+
+    private fun SubgridLayoutToken.catalogCells(anchor: Int, count: Int): List<Int> {
+        if (count == 1) return listOf(anchor)
+        val occupied = mutableSetOf<Int>()
+        for ((_, _, position) in occupants) {
+            val cell = grid.cellForPosition(position.x, position.y) ?: return emptyList()
+            occupied.addAll(grid.coveredCells(cell, position.x, position.y))
+        }
+        for (widget in widgets) occupied.addAll(widgetCells(widget, grid) ?: return emptyList())
+        return buildList {
+            for (offset in 0 until grid.capacity) {
+                val cell = (anchor + offset) % grid.capacity
+                if (cell !in occupied) add(cell)
+                if (size == count) break
+            }
+        }
+    }
+
+    internal suspend fun placeCatalogSelection(
+        keys: List<AppKey>,
+        asFolder: Boolean,
+        anchor: Int,
+        expected: SubgridLayoutToken,
+        access: FolderRenameAccess,
+        generation: Long,
+        available: (AppKey) -> Boolean,
+        jumpTarget: PageTarget? = null,
+    ): Boolean = mutationMutex.withLock {
+        val selected = keys.toSet()
+        if (selected.isEmpty() || selected.size != keys.size ||
+            (jumpTarget != null && (asFolder || selected.size != 1 || !jumpTarget.isValid())) ||
+            selected.any { !it.validCatalogKey(jumpTarget) }
+        ) return@withLock false
+        fun permitted() = widgetMutationAllowed(access, generation) && selected.all(available) &&
+            widgetMutationAllowed(access, generation)
+        try {
+            db.withTransaction {
+                val pageId = expected.pageId
+                val current = readCatalogPlacement(pageId, anchor, access, generation) ?: return@withTransaction false
+                if (current != expected || (jumpTarget != null &&
+                        db.workspacePageDao().getById(jumpTarget.pageId)?.pageTargetGeneration != jumpTarget.generation)
+                ) return@withTransaction false
+                val cells = current.catalogCells(anchor, if (asFolder) 1 else selected.size)
+                if ((!asFolder && cells.size != selected.size) || !permitted()) return@withTransaction false
+                if (asFolder) {
+                    val id = folderDao.insert(FolderEntity(title = "", cellIndex = anchor, pageId = pageId))
+                    selected.forEachIndexed { rank, key -> insertFolderMember(key, id, rank, null) }
+                } else {
+                    selected.forEachIndexed { index, key ->
+                        dao.insert(pinEntity(key, Container.WORKSPACE, cells[index], pageId = pageId))
+                    }
+                }
+                if (!permitted()) throw FolderSelectionRevoked()
+                true
+            }
+        } catch (_: FolderSelectionRevoked) {
+            false
+        }
+    }
 
     /**
      * Inserts a top-level app (for example dragged from the drawer) into an empty
@@ -3568,7 +3746,7 @@ class WorkspaceRepository(
 
     private companion object {
         private val ACTIVE_RESTORES = AtomicInteger(0)
-        private val LAST_RESTORE_COMPLETED_NANOS = AtomicLong(Long.MIN_VALUE)
+        private val LAST_RESTORE_COMPLETED_NANOS = java.util.concurrent.ConcurrentHashMap<Long, Long>()
 
         const val KEY_SEEDED = "workspace_seeded"
 

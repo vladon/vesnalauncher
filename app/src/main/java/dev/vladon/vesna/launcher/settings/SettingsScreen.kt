@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.Configuration
+import android.os.Build
 import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
@@ -16,6 +17,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -110,10 +112,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
@@ -126,7 +130,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -180,11 +186,14 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.graphics.ColorUtils
 import androidx.core.net.toUri
 import dev.vladon.vesna.launcher.R
 import dev.vladon.vesna.launcher.VesnaApplication
@@ -220,6 +229,73 @@ import kotlinx.coroutines.withContext
 
 internal enum class DefaultHomeState { ACTIVE, AVAILABLE, UNAVAILABLE }
 
+internal data class SettingsSystemChrome(val search: Color, val result: Color, val bar: Color, val indicator: Color, val indicatorInk: Color)
+
+internal fun settingsSystemChrome(
+    colors: ColorScheme,
+    style: SurfaceStyle,
+    palette: LauncherPalette,
+    sdkInt: Int = Build.VERSION.SDK_INT,
+): SettingsSystemChrome? {
+    if (palette != LauncherPalette.SYSTEM || sdkInt < Build.VERSION_CODES.S || style.surface != null || style.accent != null) return null
+
+    val page = colors.surface.toArgb()
+    val primary = colors.primary.toArgb()
+    val secondary = colors.secondary.toArgb()
+    val ink = colors.onSurface.toArgb()
+    val detail = colors.onSurfaceVariant.toArgb()
+    val minimumTextContrast = style.minimumTextContrast.coerceIn(MIN_STYLE_TEXT_CONTRAST, MAX_STYLE_TEXT_CONTRAST)
+    val minimumTextToneDifference = style.minimumTextToneDifference.coerceIn(MIN_STYLE_TEXT_TONE_DIFFERENCE, MAX_STYLE_TEXT_TONE_DIFFERENCE)
+    val minimumAccentContrast = style.minimumAccentContrast.coerceIn(MIN_STYLE_ACCENT_CONTRAST, MAX_STYLE_ACCENT_CONTRAST)
+
+    val lab = DoubleArray(3)
+    fun tone(argb: Int): Double {
+        ColorUtils.colorToLAB(argb, lab)
+        return lab[0]
+    }
+    val inkTone = tone(ink)
+    val detailTone = tone(detail)
+    val primaryTone = tone(primary)
+    val secondaryTone = tone(secondary)
+
+    fun fits(fill: Int): Boolean {
+        val fillTone = tone(fill)
+        return ColorUtils.calculateContrast(ink, fill) >= minimumTextContrast / 10.0 &&
+            kotlin.math.abs(inkTone - fillTone) >= minimumTextToneDifference &&
+            ColorUtils.calculateContrast(detail, fill) >= minimumTextContrast / 10.0 &&
+            kotlin.math.abs(detailTone - fillTone) >= minimumTextToneDifference &&
+            ColorUtils.calculateContrast(primary, fill) >= 4.5 &&
+            kotlin.math.abs(primaryTone - fillTone) >= minimumAccentContrast &&
+            ColorUtils.calculateContrast(secondary, fill) >= 4.5 &&
+            kotlin.math.abs(secondaryTone - fillTone) >= minimumAccentContrast
+    }
+
+    if (!fits(page)) return null
+    fun blend(target: Int, amount: Float): Int = ColorUtils.blendARGB(page, target, amount) or 0xFF000000.toInt()
+    fun bounded(target: Int, maximum: Float): Float {
+        if (fits(blend(target, maximum))) return maximum
+        var low = 0f
+        var high = maximum
+        repeat(12) {
+            val middle = (low + high) / 2f
+            if (fits(blend(target, middle))) low = middle else high = middle
+        }
+        return low
+    }
+
+    val dark = colors.surface.luminance() < 0.5f
+    val bound = bounded(primary, if (dark) 0.095f else 0.138f)
+    val search = Color(blend(primary, bound))
+    val result = Color(blend(primary, minOf(bound, if (dark) 0.083f else 0.12f)))
+    val bar = if (dark) {
+        val high = colors.surfaceContainerHigh.toArgb()
+        Color(blend(high, bounded(high, 0.5f)))
+    } else if (fits(colors.surfaceContainer.toArgb())) colors.surfaceContainer else colors.surface
+    val indicator = Color(blend(primary, if (dark) 0.24f else 0.35f))
+    val indicatorInk = Color(style.readableText(ink, indicator.toArgb()))
+    return SettingsSystemChrome(search, result, bar, indicator, indicatorInk)
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun SettingsScreen(
@@ -251,8 +327,8 @@ internal fun SettingsScreen(
     onShowAppNamesChanged: (Boolean) -> Unit,
     layoutLocked: Boolean,
     onLayoutLockedChanged: (Boolean) -> Unit,
-    drawerOpensBySwipe: Boolean,
-    onDrawerOpensBySwipeChanged: (Boolean) -> Unit,
+    drawerOpening: DrawerOpening,
+    onDrawerOpeningChanged: (DrawerOpening) -> Unit,
     autoRelock: Boolean,
     onAutoRelockChanged: (Boolean) -> Unit,
     folderHorizontalPaging: Boolean,
@@ -358,6 +434,7 @@ internal fun SettingsScreen(
     onDockPaddingChanged: (DockPadding) -> Unit = {},
     homeScaleMaximum: Int? = null,
     dockScaleMaximum: Int? = null,
+    homeSearchBackToHome: Boolean = false,
 ) {
     if (page == SettingsPage.POPUP_MENU) {
         PopupMenuScreen(
@@ -421,10 +498,19 @@ internal fun SettingsScreen(
     val editorSurface = page.styleSurface
     val styleScroll = rememberScrollState()
     val gestureScroll = rememberScrollState()
+    val homeSettingsState = rememberSaveableStateHolder()
+    var homeScrollEntry by rememberSaveable { mutableIntStateOf(0) }
+    val homeScroll = key(homeScrollEntry) { rememberScrollState() }
     val inSubpage = !page.isPeerTab
     val searchEditorFocus = remember(page) { FocusRequester() }
     var restoreSearchFocus by remember(page) { mutableStateOf(false) }
-    val up = { onNavigate(if (page == SettingsPage.DOCK) SettingsPage.HOME_SCREEN else SettingsPage.ROOT, null) }
+    val up = {
+        if (page == SettingsPage.HOME_SCREEN) {
+            homeSettingsState.removeState("home")
+            homeScrollEntry++
+        }
+        onNavigate(if (page == SettingsPage.DOCK) SettingsPage.HOME_SCREEN else SettingsPage.ROOT, null)
+    }
     BackHandler(enabled = page != SettingsPage.ROOT, onBack = up)
     val density = LocalDensity.current
     val appBarHeight = maxOf(64.dp, with(density) {
@@ -441,6 +527,7 @@ internal fun SettingsScreen(
     val colors = MaterialTheme.colorScheme
     val gestureStyle = surfaceStyles[StyleSurface.SETTINGS]
     val gestureMinimumContrast = gestureStyle?.minimumTextContrast ?: MIN_STYLE_TEXT_CONTRAST
+    val systemChrome = if (page.isPeerTab) remember(colors, gestureStyle, palette) { settingsSystemChrome(colors, gestureStyle ?: SurfaceStyle(), palette) } else null
     val gestureTitleColor = if (page == SettingsPage.GESTURES) {
         remember(colors, gestureStyle) { gestureSettingsTextColor(colors, gestureStyle, colors.surface) }
     } else colors.onSurface
@@ -454,8 +541,9 @@ internal fun SettingsScreen(
         }
     } else colors.onSurfaceVariant
     val rootDirectory = page == SettingsPage.ROOT
-    val directoryColors = if (rootDirectory) remember(colors, gestureStyle) {
-        val title = if (gestureStyle?.text != null) colors.onSurface else lerp(colors.onSurface, colors.primary, .25f)
+    val directoryColors = if (rootDirectory) remember(colors, gestureStyle, palette) {
+        val defaultSystemInk = palette == LauncherPalette.SYSTEM && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && gestureStyle?.surface == null && gestureStyle?.accent == null
+        val title = if (gestureStyle?.text != null || defaultSystemInk) colors.onSurface else lerp(colors.onSurface, colors.primary, .25f)
         val detail = if (gestureStyle?.text != null) colors.onSurfaceVariant else lerp(colors.onSurfaceVariant, colors.primary, .25f)
         gestureReadableColor(title, colors.onSurface, colors.surface, gestureMinimumContrast) to
             gestureReadableColor(detail, colors.onSurfaceVariant, colors.surface, gestureMinimumContrast)
@@ -535,6 +623,7 @@ internal fun SettingsScreen(
                                 query, onQueryChange, onResetInputFocus, shortDirectory, narrow,
                                 true, Modifier.width(rootSearchWidth).height(searchHeight),
                                 searchEditorFocus, restoreSearchFocus,
+                                systemChrome?.search ?: colors.surfaceContainerHigh,
                                 { restoreSearchFocus = true; onQueryChange("") },
                                 { restoreSearchFocus = false },
                             )
@@ -553,7 +642,7 @@ internal fun SettingsScreen(
                                     DefaultHomeWarning(directoryColors, onSetDefaultHome)
                                 }
                                 SettingsDirectory(
-                                    directoryColors = directoryColors, defaultHome = defaultHome, query = query,
+                                    directoryColors = directoryColors, resultFill = systemChrome?.result, defaultHome = defaultHome, query = query,
                                     onNavigate = onNavigate, onManageCards = onManageCards,
                                     hasWorkProfile = hasWorkProfile, notificationAccessGranted = notificationAccessGranted,
                                     scrollable = false,
@@ -598,7 +687,7 @@ internal fun SettingsScreen(
                         },
                         navigationIcon = {
                             if (inSubpage) {
-                                val backLabel = stringResource(if (page == SettingsPage.DOCK) R.string.settings_dock_back_to_home else if (editorSurface == null) R.string.settings_back_to_root else R.string.settings_style_back)
+                                val backLabel = stringResource(if (page == SettingsPage.DOCK || (page == SettingsPage.STYLE_HOME_SEARCH && homeSearchBackToHome)) R.string.settings_dock_back_to_home else if (editorSurface == null) R.string.settings_back_to_root else R.string.settings_style_back)
                                 Box(if (page == SettingsPage.GESTURES || page == SettingsPage.APP_DRAWER || page == SettingsPage.NOTIFICATION_BADGES || page == SettingsPage.STYLE_FEED_SEARCH) Modifier.width(60.dp) else Modifier, contentAlignment = Alignment.Center) {
                                     IconButton(
                                         onClick = up,
@@ -637,6 +726,7 @@ internal fun SettingsScreen(
                             query, onQueryChange, onResetInputFocus, shortDirectory, narrow,
                             false, Modifier.width(searchWidth).height(searchHeight),
                             searchEditorFocus, restoreSearchFocus,
+                            systemChrome?.search ?: colors.surfaceContainerHigh,
                             { restoreSearchFocus = true; onQueryChange("") },
                             { restoreSearchFocus = false },
                         )
@@ -651,6 +741,9 @@ internal fun SettingsScreen(
                             SurfaceStyleEditor(
                                 surface = editorSurface,
                                 title = page.title,
+                                openHomeAppearance = homeSearchBackToHome,
+                                openDrawerAppearance = searchTarget == R.string.settings_drawer_search_placement,
+                                onOpenSearchSettings = { onNavigate(SettingsPage.SEARCH, null) },
                                 style = surfaceStyles[editorSurface] ?: SurfaceStyle(),
                                 legacyStyle = editorSurface.legacyParent?.let { surfaceStyles[it] },
                                 homeSearchStyle = surfaceStyles[StyleSurface.HOME_SEARCH],
@@ -667,7 +760,7 @@ internal fun SettingsScreen(
                                 onMinimumTextContrastChange = { onStyleMinimumTextContrastChange(editorSurface, it) },
                                 onMinimumTextContrastReset = { onStyleMinimumTextContrastReset(editorSurface) },
                                 onMinimumAccentContrastChange = { onStyleMinimumAccentContrastChange(editorSurface, it) },
-                                modifier = Modifier.widthIn(max = 560.dp).fillMaxSize().padding(if (editorSurface == StyleSurface.FEED_SEARCH) 0.dp else 8.dp),
+                                modifier = Modifier.widthIn(max = 560.dp).fillMaxSize().padding(if (editorSurface == StyleSurface.FEED_SEARCH || editorSurface == StyleSurface.DRAWER_SEARCH) 0.dp else 8.dp),
                             )
                         } else Column(
                             Modifier
@@ -714,6 +807,7 @@ internal fun SettingsScreen(
                                 } else {
                                     SettingsDirectory(
                                         defaultHome = defaultHome,
+                                        resultFill = systemChrome?.result,
                                         query = query,
                                         onNavigate = onNavigate,
                                         onManageCards = onManageCards,
@@ -724,8 +818,7 @@ internal fun SettingsScreen(
                                 SettingsPage.DEFAULT_LAUNCHER -> SearchTarget(searchTarget == R.string.settings_default_launcher) {
                                     DefaultLauncherSetup(defaultHome, onSetDefaultHome)
                                 }
-                                SettingsPage.HOME_SCREEN -> {
-                                    val homeScroll = rememberScrollState()
+                                SettingsPage.HOME_SCREEN -> homeSettingsState.SaveableStateProvider("home") {
                                     if (roomyHome) {
                                         BoxWithConstraints(Modifier.fillMaxWidth()) {
                                             if (maxHeight >= 160.dp) {
@@ -790,10 +883,14 @@ internal fun SettingsScreen(
                                             HomePaddingSetting(homePadding, onHomePaddingChanged)
                                         }
                                         Spacer(Modifier.height(8.dp))
-                                        HomeDockSetting { onNavigate(SettingsPage.DOCK, null) }
+                                        HomeDockSetting {
+                                            homeSettingsState.removeState("home")
+                                            homeScrollEntry++
+                                            onNavigate(SettingsPage.DOCK, null)
+                                        }
                                         HomeSettingsSection(R.string.settings_tab_search, divider = true)
                                         SearchTarget(searchTarget == R.string.settings_search_bar) {
-                                            SearchBarPlacementRow(searchBarPlacement, onSearchBarPlacementChanged)
+                                            SearchBarPlacementRow(searchBarPlacement, onSearchBarPlacementChanged) { onNavigate(SettingsPage.STYLE_HOME_SEARCH, null) }
                                         }
                                         SearchTarget(searchTarget == R.string.settings_search_bar_assistant) {
                                             HomeSearchAssistantSetting()
@@ -809,7 +906,7 @@ internal fun SettingsScreen(
                                         }
                                         Spacer(Modifier.height(8.dp))
                                         SearchTarget(searchTarget == R.string.settings_page_transition) {
-                                            PageTransitionRow(pageTransition, onPageTransitionChanged)
+                                            PageTransitionRow(pageTransition, onSelect = onPageTransitionChanged)
                                         }
                                         Spacer(Modifier.height(8.dp))
                                         SearchTarget(searchTarget == R.string.settings_page_loop) {
@@ -931,7 +1028,7 @@ internal fun SettingsScreen(
                                     }
                                 }
                                 SettingsPage.APP_DRAWER -> DrawerAppSettings(
-                                    drawerOpensBySwipe, onDrawerOpensBySwipeChanged,
+                                    drawerOpening, onDrawerOpeningChanged,
                                     drawerLayoutMode, onDrawerLayoutModeSelected,
                                     drawerTabBarPlacement, onDrawerTabBarPlacementSelected,
                                     drawerBackground, onDrawerBackgroundSelected,
@@ -963,6 +1060,7 @@ internal fun SettingsScreen(
                                     palette = palette,
                                     themeMode = effectiveThemeMode,
                                     onOpenColors = { onNavigate(SettingsPage.STYLE_DRAWER, null) },
+                                    onOpenSearchStyle = { onNavigate(SettingsPage.STYLE_DRAWER_SEARCH, R.string.settings_drawer_search_placement) },
                                     onOpenGroups = { onNavigate(SettingsPage.DRAWER_GROUPS, null) },
                                 )
                                 SettingsPage.NOTIFICATION_BADGES -> NotificationBadgeSettings(
@@ -981,9 +1079,9 @@ internal fun SettingsScreen(
                                     )
                                     Spacer(Modifier.height(8.dp))
                                     SearchTarget(searchTarget == R.string.settings_home_orientation) {
-                                        SettingsSwitch(R.string.settings_home_orientation, R.string.settings_home_orientation_detail, homeOrientation == HomeOrientation.SYSTEM) {
+                                        SettingsSwitch(R.string.settings_home_orientation, R.string.settings_home_orientation_detail, homeOrientation == HomeOrientation.SYSTEM, {
                                             onHomeOrientationSelected(if (it) HomeOrientation.SYSTEM else HomeOrientation.PORTRAIT)
-                                        }
+                                        })
                                     }
                                     Spacer(Modifier.height(8.dp))
                                     LookFeelSystemBarSettings(searchTarget)
@@ -1029,7 +1127,7 @@ internal fun SettingsScreen(
                     }
                 }
             }
-            if (showTabs) SettingsTabs(page == SettingsPage.STYLE, rootDirectory) { onNavigate(it, null) }
+            if (showTabs) SettingsTabs(page == SettingsPage.STYLE, rootDirectory, systemChrome) { onNavigate(it, null) }
         }
     }
 }
@@ -1046,6 +1144,7 @@ private fun SettingsSearchField(
     modifier: Modifier,
     editorFocus: FocusRequester,
     restoreEditorFocus: Boolean,
+    fill: Color,
     onClearQuery: () -> Unit,
     onEditorFocusRestored: () -> Unit,
 ) {
@@ -1075,7 +1174,7 @@ private fun SettingsSearchField(
                     val inset = 2.dp.toPx()
                     val height = size.height - inset * 2f
                     drawRoundRect(
-                        color = colors.surfaceContainerHigh,
+                        color = fill,
                         topLeft = Offset(0f, inset),
                         size = Size(size.width, height),
                         cornerRadius = CornerRadius(height / 2f),
@@ -1132,8 +1231,8 @@ private fun SettingsSearchField(
         keyboardActions = KeyboardActions(onDone = { keyboard?.hide() }),
         shape = CircleShape,
         colors = OutlinedTextFieldDefaults.colors(
-            focusedContainerColor = if (root) Color.Transparent else colors.surfaceContainerHigh,
-            unfocusedContainerColor = if (root) Color.Transparent else colors.surfaceContainerHigh,
+            focusedContainerColor = if (root) Color.Transparent else fill,
+            unfocusedContainerColor = if (root) Color.Transparent else fill,
             focusedBorderColor = Color.Transparent,
             unfocusedBorderColor = Color.Transparent,
             focusedLeadingIconColor = colors.primary,
@@ -1153,11 +1252,13 @@ private fun SettingsDirectory(
     hasWorkProfile: Boolean,
     notificationAccessGranted: Boolean,
     directoryColors: Pair<Color, Color>? = null,
+    resultFill: Color? = null,
     scrollable: Boolean = true,
 ) {
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val colors = MaterialTheme.colorScheme
+    val resultColor = resultFill ?: colors.surfaceContainerHigh
     val term = remember(query) { searchKey(query) }
     val terms = remember(term) { if (' ' in term) term.split(' ') else emptyList() }
     val open: (SettingsPage, Int?) -> Unit = { page, target ->
@@ -1239,8 +1340,17 @@ private fun SettingsDirectory(
                     SearchEntry(SettingsPage.APP_DRAWER, R.string.settings_label_single_line, R.string.settings_drawer_labels_detail),
                     SearchEntry(SettingsPage.APP_DRAWER, R.string.settings_drawer_grid, R.string.settings_drawer_grid_detail),
                     SearchEntry(SettingsPage.APP_DRAWER, R.string.settings_drawer_layout, R.string.settings_drawer_layout_detail),
+                    SearchEntry(SettingsPage.APP_DRAWER, R.string.settings_drawer_transition, R.string.settings_drawer_transition_detail),
+                    SearchEntry(SettingsPage.APP_DRAWER, R.string.settings_drawer_search_placement, R.string.settings_drawer_search_placement_detail),
                     SearchEntry(SettingsPage.APP_DRAWER, R.string.settings_drawer_tab_bar_placement, R.string.settings_drawer_tab_bar_placement_detail),
                     SearchEntry(SettingsPage.APP_DRAWER, R.string.settings_drawer_frequent_apps, R.string.settings_drawer_frequent_apps_detail),
+                    SearchEntry(SettingsPage.APP_DRAWER, R.string.settings_drawer_frequent_shortcuts, R.string.settings_drawer_frequent_shortcuts_detail),
+                    SearchEntry(SettingsPage.APP_DRAWER, R.string.drawer_open, R.string.settings_drawer_open_detail),
+                    SearchEntry(SettingsPage.APP_DRAWER, R.string.settings_drawer_pull_to_search, R.string.settings_drawer_pull_to_search_detail),
+                    SearchEntry(SettingsPage.APP_DRAWER, R.string.settings_drawer_horizontal_scroll, R.string.settings_drawer_horizontal_scroll_detail),
+                    SearchEntry(SettingsPage.APP_DRAWER, R.string.settings_drawer_infinite_scroll, R.string.settings_drawer_infinite_scroll_detail),
+                    SearchEntry(SettingsPage.APP_DRAWER, R.string.settings_page_transition, R.string.settings_drawer_page_transition_detail),
+                    SearchEntry(SettingsPage.APP_DRAWER, R.string.settings_drawer_advanced, R.string.settings_drawer_advanced_detail),
                     SearchEntry(SettingsPage.APP_DRAWER, R.string.settings_drawer_close_on_launch, R.string.settings_drawer_close_on_launch_detail),
                     SearchEntry(SettingsPage.APP_DRAWER, R.string.settings_drawer_remember_position, R.string.settings_drawer_remember_position_detail),
                     SearchEntry(SettingsPage.APP_DRAWER, R.string.settings_drawer_show_keyboard, R.string.settings_drawer_show_keyboard_detail),
@@ -1291,7 +1401,7 @@ private fun SettingsDirectory(
                     }
                     if (!textMatches && (entry.page != SettingsPage.STYLE_FEED || term !in searchKey(stringResource(R.string.settings_style_search_title, pageLabel)))) continue
                     found = true
-                    SettingsSearchResult(pageLabel, title, summary) {
+                    SettingsSearchResult(pageLabel, title, summary, resultColor) {
                         open(entry.page, if (entry.page == SettingsPage.DEFAULT_LAUNCHER)
                             R.string.settings_default_launcher else entry.title)
                     }
@@ -1306,7 +1416,7 @@ private fun SettingsDirectory(
                         (term in searchKey(accentContrast) || term in searchKey(stringResource(R.string.settings_style_minimum_contrast))) && term !in searchKey(summary)
                     if (!accentTarget && term !in searchKey(title) && term !in searchKey(summary) && term != searchKey(styleLabel)) continue
                     found = true
-                    SettingsSearchResult(styleLabel, title, if (accentTarget) accentContrast else summary) {
+                    SettingsSearchResult(styleLabel, title, if (accentTarget) accentContrast else summary, resultColor) {
                         open(stylePage, if (accentTarget) R.string.settings_style_accent else null)
                     }
                 }
@@ -1314,7 +1424,7 @@ private fun SettingsDirectory(
             if (term.isNotEmpty() && (term in searchKey(stringResource(R.string.settings_cards)) ||
                     term in searchKey(stringResource(R.string.settings_cards_detail)))) {
                 found = true
-                SettingsSearchResult(null, stringResource(R.string.settings_cards), stringResource(R.string.settings_cards_detail)) {
+                SettingsSearchResult(null, stringResource(R.string.settings_cards), stringResource(R.string.settings_cards_detail), resultColor) {
                     keyboard?.hide()
                     focusManager.clearFocus()
                     onManageCards()
@@ -1339,7 +1449,7 @@ private fun SettingsDirectory(
                             Box(Modifier.width(128.dp).height(4.dp).background(colors.outlineVariant, CircleShape))
                         }
                     } else {
-                        SettingsSearchResult(null, stringResource(R.string.settings_backup_restore), stringResource(R.string.settings_backup_restore_detail)) {
+                        SettingsSearchResult(null, stringResource(R.string.settings_backup_restore), stringResource(R.string.settings_backup_restore_detail), resultColor) {
                             open(SettingsPage.HOME_SCREEN, R.string.settings_layout_export)
                         }
                     }
@@ -1379,7 +1489,7 @@ private fun SettingsDirectory(
                 if (term.isEmpty()) {
                     SettingsDirectoryRow(page.title, summary, glyph, directoryColors) { open(page, null) }
                 } else {
-                    SettingsSearchResult(null, title, summary) { open(page, null) }
+                    SettingsSearchResult(null, title, summary, resultColor) { open(page, null) }
                 }
             }
             if (!found) {
@@ -1404,7 +1514,7 @@ private fun DefaultHomeWarning(directoryColors: Pair<Color, Color>?, onSetDefaul
             .clip(shape)
             .clickable(role = Role.Button, onClick = onSetDefaultHome)
             .heightIn(min = 64.dp)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(start = 28.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Canvas(Modifier.size(24.dp)) {
@@ -1428,13 +1538,13 @@ private fun DefaultHomeWarning(directoryColors: Pair<Color, Color>?, onSetDefaul
 }
 
 @Composable
-private fun SettingsSearchResult(pageLabel: String?, title: String, summary: String, onClick: () -> Unit) {
+private fun SettingsSearchResult(pageLabel: String?, title: String, summary: String, fill: Color, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Card(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth().vesnaFocusRing(radius = 16.dp),
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = colors.surfaceContainerHigh, contentColor = colors.onSurface),
+        colors = CardDefaults.cardColors(containerColor = fill, contentColor = colors.onSurface),
     ) {
         Column(Modifier.padding(16.dp)) {
             if (pageLabel != null) {
@@ -1939,14 +2049,16 @@ private fun SettingsSwitch(
     @StringRes summary: Int,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true,
 ) {
+    val label = if (enabled) Modifier else Modifier.alpha(0.38f)
     ListItem(
-        headlineContent = { Text(stringResource(title)) },
-        supportingContent = { Text(stringResource(summary)) },
-        trailingContent = { Switch(checked = checked, onCheckedChange = null) },
+        headlineContent = { Text(stringResource(title), label) },
+        supportingContent = { Text(stringResource(summary), label) },
+        trailingContent = { Switch(checked = checked, onCheckedChange = null, enabled = enabled) },
         modifier = Modifier
             .vesnaFocusRing(radius = 12.dp)
-            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange),
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange),
     )
 }
 
@@ -2158,16 +2270,16 @@ internal fun SmartFoldersSetting(store: DrawerGroupsStore, highlighted: Boolean 
     SearchTarget(highlighted) {
         SettingsSwitch(
             R.string.settings_smart_folders, R.string.settings_smart_folders_detail,
-            groups.smartFoldersEnabled,
-        ) { enabled ->
-            scope.launch(Dispatchers.Main.immediate) {
-                try {
-                    saveMutex.withLock { withContext(Dispatchers.IO) { store.setSmartFoldersEnabled(enabled) } }
-                } catch (_: IOException) {
-                    Toast.makeText(context, R.string.drawer_groups_save_failed, Toast.LENGTH_LONG).show()
+            groups.smartFoldersEnabled, { enabled ->
+                scope.launch(Dispatchers.Main.immediate) {
+                    try {
+                        saveMutex.withLock { withContext(Dispatchers.IO) { store.setSmartFoldersEnabled(enabled) } }
+                    } catch (_: IOException) {
+                        Toast.makeText(context, R.string.drawer_groups_save_failed, Toast.LENGTH_LONG).show()
+                    }
                 }
-            }
-        }
+            },
+        )
     }
 }
 
@@ -2365,35 +2477,51 @@ internal fun WallpaperScrollRow(mode: WallpaperScroll, onSelect: (WallpaperScrol
     }
 }
 
+@Composable
+internal fun PageTransitionRow(transition: PageTransition, @StringRes detail: Int = R.string.settings_page_transition_detail, onSelect: (PageTransition) -> Unit) {
+    TransitionRow(
+        title = stringResource(R.string.settings_page_transition),
+        detail = stringResource(detail),
+        transition = transition,
+        choices = PageTransition.entries,
+        label = {
+            when (it) {
+                PageTransition.NONE -> R.string.page_effect_none
+                PageTransition.SIMPLE -> R.string.page_effect_simple
+                PageTransition.CUBE -> R.string.page_effect_cube
+                PageTransition.CARD_STACK -> R.string.page_effect_card_stack
+                PageTransition.TABLET -> R.string.page_effect_tablet
+                PageTransition.REVOLVING_DOOR -> R.string.page_effect_revolving_door
+                PageTransition.FLIP -> R.string.page_effect_flip
+                PageTransition.FLIP_VERTICAL -> R.string.page_effect_flip_vertical
+                PageTransition.IN_AND_OUT -> R.string.page_effect_in_and_out
+            }
+        },
+        onSelect = onSelect,
+    ) { PageTransitionIllustration(it) }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun PageTransitionRow(transition: PageTransition, onSelect: (PageTransition) -> Unit) {
+private fun <T : Enum<T>> TransitionRow(
+    title: String,
+    detail: String,
+    transition: T,
+    choices: List<T>,
+    label: (T) -> Int,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    illustration: @Composable (T) -> Unit,
+) {
     var editing by rememberSaveable { mutableStateOf(false) }
     var draft by rememberSaveable { mutableStateOf(transition) }
-    val choices = remember {
-        listOf(
-            PageTransition.NONE to R.string.page_effect_none,
-            PageTransition.SIMPLE to R.string.page_effect_simple,
-            PageTransition.CUBE to R.string.page_effect_cube,
-            PageTransition.CARD_STACK to R.string.page_effect_card_stack,
-            PageTransition.TABLET to R.string.page_effect_tablet,
-            PageTransition.REVOLVING_DOOR to R.string.page_effect_revolving_door,
-            PageTransition.FLIP to R.string.page_effect_flip,
-            PageTransition.FLIP_VERTICAL to R.string.page_effect_flip_vertical,
-            PageTransition.IN_AND_OUT to R.string.page_effect_in_and_out,
-        )
-    }
-    val title = stringResource(R.string.settings_page_transition)
     ListItem(
         headlineContent = { Text(title, style = homePreferenceStyle()) },
         supportingContent = {
-            Text(
-                stringResource(R.string.settings_page_transition_detail),
-                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 16.sp),
-            )
+            Text(detail, style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 16.sp))
         },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-        modifier = Modifier.heightIn(min = 72.dp).vesnaFocusRing(radius = 12.dp)
+        modifier = modifier.heightIn(min = 72.dp).vesnaFocusRing(radius = 12.dp)
             .clickable(role = Role.Button) {
                 draft = transition
                 editing = true
@@ -2429,10 +2557,16 @@ internal fun PageTransitionRow(transition: PageTransition, onSelect: (PageTransi
                                 textAlign = TextAlign.Center,
                             )
                             Spacer(Modifier.height(30.dp))
-                            PageTransitionIllustration(draft)
+                            Surface(
+                                modifier = Modifier.size(134.dp).clearAndSetSemantics { },
+                                shape = RoundedCornerShape(3.dp),
+                                shadowElevation = 2.dp,
+                            ) {
+                                illustration(draft)
+                            }
                             Spacer(Modifier.height(16.dp))
                             Column(Modifier.fillMaxWidth().selectableGroup()) {
-                                for ((choice, label) in choices) {
+                                for (choice in choices) {
                                     Row(
                                         Modifier.fillMaxWidth().heightIn(min = 56.dp)
                                             .vesnaFocusRing(radius = 8.dp)
@@ -2444,7 +2578,7 @@ internal fun PageTransitionRow(transition: PageTransition, onSelect: (PageTransi
                                             .padding(start = 20.dp, end = 12.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Text(stringResource(label), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                        Text(stringResource(label(choice)), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                                         RadioButton(
                                             selected = draft == choice,
                                             onClick = null,
@@ -2483,6 +2617,49 @@ internal fun PageTransitionRow(transition: PageTransition, onSelect: (PageTransi
     }
 }
 
+private fun transitionMotionEnabled(context: Context): Boolean =
+    ValueAnimator.areAnimatorsEnabled() &&
+        Settings.Secure.getInt(context.contentResolver, "accessibility_remove_animations", 0) != 1
+
+@Composable
+private fun DrawerTransitionIllustration(effect: DrawerTransition, searchBarPlacement: DrawerTabBarPlacement) {
+    val context = LocalContext.current
+    val progress = remember { Animatable(1f) }
+    LaunchedEffect(effect) {
+        if (transitionMotionEnabled(context)) {
+            progress.snapTo(0f)
+            progress.animateTo(1f, tween(durationMillis = 250, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)))
+        } else {
+            progress.snapTo(1f)
+        }
+    }
+    AndroidView(
+        factory = { TransitionPreviewPage(it, false).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO } },
+        modifier = Modifier.fillMaxSize(),
+    )
+    val colors = MaterialTheme.colorScheme
+    Canvas(Modifier.fillMaxSize().graphicsLayer {
+        val remaining = 1f - progress.value
+        translationY = if (effect == DrawerTransition.SLIDE_UP) size.height * remaining else 0f
+        alpha = if (effect == DrawerTransition.SLIDE_UP) 1f else progress.value
+        scaleX = if (effect == DrawerTransition.ZOOM) 1f - (1f - DrawerTransition.ZOOM_START_SCALE) * remaining else 1f
+        scaleY = scaleX
+    }) {
+        drawRect(colors.surface)
+        val unit = size.minDimension / 120f
+        if (searchBarPlacement != DrawerTabBarPlacement.NONE) {
+            val top = if (searchBarPlacement == DrawerTabBarPlacement.TOP) 10f else 94f
+            drawRoundRect(colors.secondaryContainer, Offset(10f * unit, top * unit), Size(100f * unit, 16f * unit), CornerRadius(8f * unit))
+        }
+        val firstRow = if (searchBarPlacement == DrawerTabBarPlacement.TOP) 1 else 0
+        val lastRow = if (searchBarPlacement == DrawerTabBarPlacement.BOTTOM) 2 else 3
+        for (row in firstRow..lastRow) for (column in 0..3) {
+            val center = Offset((18f + column * 28f) * unit, (18f + row * 28f) * unit)
+            drawCircle(if ((row + column) % 2 == 0) colors.primary else colors.tertiary, 8f * unit, center)
+        }
+    }
+}
+
 @Composable
 private fun PageTransitionIllustration(effect: PageTransition) {
     val context = LocalContext.current
@@ -2494,9 +2671,7 @@ private fun PageTransitionIllustration(effect: PageTransition) {
         if (effect != previousEffect) {
             previousEffect = effect
             targetPage = 1 - targetPage
-            if (effect == PageTransition.NONE || !ValueAnimator.areAnimatorsEnabled() ||
-                Settings.Secure.getInt(context.contentResolver, "accessibility_remove_animations", 0) == 1
-            ) {
+            if (effect == PageTransition.NONE || !transitionMotionEnabled(context)) {
                 progress.snapTo(1f)
             } else {
                 progress.snapTo(0f)
@@ -2504,17 +2679,11 @@ private fun PageTransitionIllustration(effect: PageTransition) {
             }
         }
     }
-    Surface(
-        modifier = Modifier.size(134.dp).clearAndSetSemantics { },
-        shape = RoundedCornerShape(3.dp),
-        shadowElevation = 2.dp,
-    ) {
-        AndroidView(
-            factory = { PageTransitionPreview(it) },
-            update = { it.show(effect, progress.value, targetPage, direction) },
-            modifier = Modifier.fillMaxSize(),
-        )
-    }
+    AndroidView(
+        factory = { PageTransitionPreview(it) },
+        update = { it.show(effect, progress.value, targetPage, direction) },
+        modifier = Modifier.fillMaxSize(),
+    )
 }
 
 private class PageTransitionPreview(context: Context) : FrameLayout(context) {
@@ -2782,42 +2951,74 @@ private fun HomeSearchAssistantSetting() {
 private fun SearchBarPlacementRow(
     placement: HomeSearchBarPlacement,
     onSelect: (HomeSearchBarPlacement) -> Unit,
+    onOpenAppearance: () -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
     val choices = listOf(
-        HomeSearchBarPlacement.BELOW_DOCK to R.string.settings_search_bar_below,
-        HomeSearchBarPlacement.ABOVE_DOCK to R.string.settings_search_bar_above,
-        HomeSearchBarPlacement.OFF to R.string.settings_search_bar_off,
+        HomeSearchBarPlacement.BELOW_DOCK to stringResource(R.string.settings_search_bar_below),
+        HomeSearchBarPlacement.ABOVE_DOCK to stringResource(R.string.settings_search_bar_above),
+        HomeSearchBarPlacement.OFF to stringResource(R.string.settings_search_bar_off),
     )
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = stringResource(R.string.settings_search_bar),
-            modifier = Modifier.weight(1.4f).semantics { heading() },
-            style = homePreferenceStyle(),
-            color = MaterialTheme.colorScheme.onSurface,
-        )
-        Box(Modifier.weight(1f, fill = false)) {
-            OutlinedButton(
-                onClick = { expanded = true },
-                modifier = Modifier.heightIn(min = 48.dp).vesnaFocusRing(),
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(2.dp, MaterialTheme.colorScheme.primary),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-            ) {
-                Text(stringResource(choices.first { it.first == placement }.second), style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
-            }
-            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                for ((choice, label) in choices) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(label)) },
-                        onClick = { onSelect(choice); expanded = false },
-                        modifier = Modifier.semantics { selected = choice == placement },
-                    )
+    val title = stringResource(R.string.settings_search_bar)
+    val currentLabel = choices.first { it.first == placement }.second
+    val menuDensity = LocalDensity.current
+    val menuDirection = LocalLayoutDirection.current
+    val appearanceLabel = stringResource(R.string.settings_home_search_appearance)
+
+    @Composable
+    fun Controls(modifier: Modifier = Modifier) {
+        Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) {
+                OutlinedButton(
+                    onClick = { expanded = true },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).vesnaFocusRing().clearAndSetSemantics {
+                        contentDescription = title
+                        stateDescription = currentLabel
+                        role = Role.Button
+                        onClick { expanded = true; true }
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(2.dp, MaterialTheme.colorScheme.primary),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Text(currentLabel, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
                 }
+                DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                    CompositionLocalProvider(LocalDensity provides menuDensity, LocalLayoutDirection provides menuDirection) {
+                        for ((choice, choiceLabel) in choices) {
+                            DropdownMenuItem(
+                                text = { Text(choiceLabel) },
+                                onClick = { onSelect(choice); expanded = false },
+                                modifier = Modifier.heightIn(min = 48.dp).clearAndSetSemantics {
+                                    contentDescription = choiceLabel
+                                    selected = choice == placement
+                                    role = Role.RadioButton
+                                    onClick { onSelect(choice); expanded = false; true }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+            IconButton(
+                onClick = onOpenAppearance,
+                modifier = Modifier.size(48.dp).vesnaFocusRing().semantics { contentDescription = appearanceLabel },
+            ) {
+                SettingsGraphic(SettingsGlyph.SETTINGS, MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
+        if (maxWidth < 380.dp || LocalDensity.current.fontScale >= 1.3f) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(title, Modifier.semantics { heading() }, style = homePreferenceStyle(), color = MaterialTheme.colorScheme.onSurface)
+                Controls(Modifier.fillMaxWidth())
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(title, Modifier.weight(1.2f).semantics { heading() }, style = homePreferenceStyle(), color = MaterialTheme.colorScheme.onSurface)
+                Controls(Modifier.weight(1f))
             }
         }
     }
@@ -3082,6 +3283,9 @@ internal fun RestorePreviewDialog(
                 Text(stringResource(R.string.layout_restore_summary, preview.pageCount, preview.workspacePinCount, preview.dockPinCount, preview.folderCount))
                 Text(stringResource(R.string.layout_restore_replaces, preview.replacedPinCount), style = MaterialTheme.typography.bodySmall)
                 Text(stringResource(R.string.layout_restore_excludes), style = MaterialTheme.typography.bodySmall)
+                if (preview.snapshot.drawerOverrides != null) {
+                    Text(stringResource(R.string.layout_restore_drawer_overrides), style = MaterialTheme.typography.bodySmall)
+                }
                 Text(stringResource(R.string.layout_restore_legacy_shortcuts), style = MaterialTheme.typography.bodySmall)
                 if (preview.folderTitles.isNotEmpty()) {
                     Text(stringResource(R.string.layout_restore_folders, preview.folderTitles.joinToString(", ")), style = MaterialTheme.typography.bodySmall)
@@ -3133,10 +3337,10 @@ private fun LookFeelSystemBarSettings(searchTarget: Int?) {
     }
     HomeSettingsSection(R.string.settings_notification_bar_section, divider = true)
     SearchTarget(searchTarget == R.string.settings_show_notification_bar) {
-        SettingsSwitch(R.string.settings_show_notification_bar, R.string.settings_show_notification_bar_detail, showBar) {
+        SettingsSwitch(R.string.settings_show_notification_bar, R.string.settings_show_notification_bar_detail, showBar, {
             preferences.showNotificationBar = it
             showBar = it
-        }
+        })
     }
     SearchTarget(searchTarget == R.string.settings_transparent_notification_bar) {
         LookFeelCheckbox(R.string.settings_transparent_notification_bar, R.string.settings_transparent_notification_bar_detail, transparentBar) {
@@ -3779,8 +3983,8 @@ internal fun drawerSettingsColors(colors: ColorScheme, style: SurfaceStyle): Col
 
 @Composable
 internal fun DrawerAppSettings(
-    opensBySwipe: Boolean,
-    onOpensBySwipeChanged: (Boolean) -> Unit,
+    opening: DrawerOpening,
+    onOpeningChanged: (DrawerOpening) -> Unit,
     layoutMode: DrawerLayoutMode,
     onLayoutModeSelected: (DrawerLayoutMode) -> Unit,
     tabBarPlacement: DrawerTabBarPlacement,
@@ -3826,14 +4030,24 @@ internal fun DrawerAppSettings(
     onOpenColors: () -> Unit,
     onOpenGroups: () -> Unit,
     searchTarget: Int? = null,
+    onOpenSearchStyle: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val preferences = remember(context) { DrawerPreferences(context) }
+    val searchPreferences = remember(context) { LauncherSearchPreferences(context) }
+    var searchMode by remember(searchPreferences) { mutableStateOf(searchPreferences.mode) }
+    var pullToSearch by remember(preferences) { mutableStateOf(preferences.pullToSearch) }
+    var pageTransition by remember(preferences) { mutableStateOf(preferences.pageTransition) }
+    var infiniteScroll by remember(preferences) { mutableStateOf(preferences.infiniteScroll) }
+    var confirmKeyboard by rememberSaveable { mutableStateOf(false) }
     var labelStyle by remember(preferences) { mutableStateOf(preferences.labelStyle) }
     var gridConfiguration by remember(preferences) { mutableStateOf(preferences.grid) }
+    var transition by remember(preferences) { mutableStateOf(preferences.transition) }
+    var searchBarPlacement by remember(preferences) { mutableStateOf(preferences.searchBarPlacement) }
     var foldersFirst by remember(preferences) { mutableStateOf(preferences.foldersFirst) }
     var workAppsInOwnTab by remember(preferences) { mutableStateOf(preferences.workAppsInOwnTab) }
     var showFrequentApps by remember(preferences) { mutableStateOf(preferences.showFrequentApps) }
+    var showFrequentShortcuts by remember(preferences) { mutableStateOf(preferences.showFrequentShortcuts) }
     var fastScrollbar by remember(preferences) { mutableStateOf(preferences.fastScrollbar) }
     DisposableEffect(preferences) {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
@@ -3842,6 +4056,16 @@ internal fun DrawerAppSettings(
             }
             if (key == null || key == DrawerPreferences.GRID) {
                 gridConfiguration = preferences.grid
+            }
+            if (key == null || key == DrawerPreferences.TRANSITION) {
+                transition = preferences.transition
+            }
+            if (key == null || key == DrawerPreferences.PAGE_TRANSITION) pageTransition = preferences.pageTransition
+            if (key == null || key == DrawerPreferences.INFINITE_SCROLL) infiniteScroll = preferences.infiniteScroll
+            if (key == null || key == LauncherSearchPreferences.MODE) searchMode = searchPreferences.mode
+            if (key == null || key == DrawerPreferences.PULL_TO_SEARCH) pullToSearch = preferences.pullToSearch
+            if (key == null || key == DrawerPreferences.SEARCH_BAR_PLACEMENT) {
+                searchBarPlacement = preferences.searchBarPlacement
             }
             if (key == null || key == DrawerPreferences.FOLDERS_FIRST) {
                 foldersFirst = preferences.foldersFirst
@@ -3852,6 +4076,9 @@ internal fun DrawerAppSettings(
             if (key == null || key == DrawerPreferences.SHOW_FREQUENT_APPS) {
                 showFrequentApps = preferences.showFrequentApps
             }
+            if (key == null || key == DrawerPreferences.SHOW_FREQUENT_SHORTCUTS) {
+                showFrequentShortcuts = preferences.showFrequentShortcuts
+            }
             if (key == null || key == DrawerPreferences.FAST_SCROLLBAR) {
                 fastScrollbar = preferences.fastScrollbar
             }
@@ -3859,9 +4086,16 @@ internal fun DrawerAppSettings(
         preferences.registerListener(listener)
         labelStyle = preferences.labelStyle
         gridConfiguration = preferences.grid
+        transition = preferences.transition
+        searchBarPlacement = preferences.searchBarPlacement
+        searchMode = searchPreferences.mode
+        pullToSearch = preferences.pullToSearch
+        pageTransition = preferences.pageTransition
+        infiniteScroll = preferences.infiniteScroll
         foldersFirst = preferences.foldersFirst
         workAppsInOwnTab = preferences.workAppsInOwnTab
         showFrequentApps = preferences.showFrequentApps
+        showFrequentShortcuts = preferences.showFrequentShortcuts
         fastScrollbar = preferences.fastScrollbar
         onDispose { preferences.unregisterListener(listener) }
     }
@@ -3876,21 +4110,48 @@ internal fun DrawerAppSettings(
     var labelsExpanded by rememberSaveable { mutableStateOf(labelTarget) }
     LaunchedEffect(searchTarget) { if (labelTarget) labelsExpanded = true }
     var hideAppsExpanded by rememberSaveable { mutableStateOf(hideHighlighted) }
+    val horizontalTarget = searchTarget == R.string.settings_drawer_horizontal_scroll ||
+        searchTarget == R.string.settings_drawer_infinite_scroll || searchTarget == R.string.settings_page_transition
+    val advancedTarget = searchTarget == R.string.settings_drawer_advanced || closeOnLaunchHighlighted ||
+        rememberPositionHighlighted || searchActionsHighlighted || notificationDotsHighlighted ||
+        notificationAccessHighlighted || backgroundHighlighted
+    var horizontalExpanded by rememberSaveable(searchTarget) { mutableStateOf(horizontalTarget) }
+    var advancedExpanded by rememberSaveable(searchTarget) { mutableStateOf(advancedTarget) }
+    val pullAvailable = isPullToSearchAvailable(searchBarPlacement, searchMode)
+    if (confirmKeyboard) {
+        DrawerKeyboardDialog(
+            hiddenBar = searchBarPlacement == DrawerTabBarPlacement.NONE,
+            onDismiss = { confirmKeyboard = false },
+            onConfirm = {
+                searchPreferences.mode = LauncherSearchMode.IMMERSIVE
+                if (searchBarPlacement == DrawerTabBarPlacement.NONE) preferences.searchBarPlacement = DrawerTabBarPlacement.TOP
+                onShowKeyboardChanged(true)
+                confirmKeyboard = false
+            },
+        )
+    }
     // Search targets must be composed even in a short, scaled viewport.
+    val expandedAppCount = if (hideAppsExpanded) apps.size else 0
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = when {
-        hideHighlighted -> 18
-        searchTarget == R.string.settings_drawer_folders_first -> 20 + if (hideAppsExpanded) apps.size else 0
-        searchTarget == R.string.settings_drawer_work_apps_in_own_tab -> 21 + if (hideAppsExpanded) apps.size else 0
-        smartFoldersHighlighted -> 22 + if (hideAppsExpanded) apps.size else 0
-        notificationDotsHighlighted || notificationAccessHighlighted -> 16
-        searchActionsHighlighted -> 15
-        searchTarget == R.string.settings_drawer_fast_scrollbar -> 13
-        showKeyboardHighlighted -> 12
-        rememberPositionHighlighted -> 11
-        closeOnLaunchHighlighted -> 10
-        backgroundHighlighted -> 9
-        searchTarget == R.string.settings_drawer_frequent_apps -> 8
-        tabBarPlacementHighlighted -> 7
+        backgroundHighlighted -> 29 + expandedAppCount
+        notificationAccessHighlighted -> 28 + expandedAppCount
+        notificationDotsHighlighted -> 27 + expandedAppCount
+        searchActionsHighlighted -> 26 + expandedAppCount
+        advancedTarget -> 25 + expandedAppCount
+        horizontalTarget -> 24 + expandedAppCount
+        searchTarget == R.string.settings_drawer_work_apps_in_own_tab -> 22 + expandedAppCount
+        searchTarget == R.string.settings_drawer_folders_first -> 21 + expandedAppCount
+        hideHighlighted -> 19
+        searchTarget == R.string.settings_drawer_fast_scrollbar -> 17
+        showKeyboardHighlighted -> 16
+        searchTarget == R.string.settings_drawer_pull_to_search -> 15
+        searchTarget == R.string.drawer_open -> 14
+        smartFoldersHighlighted -> 12
+        searchTarget == R.string.settings_drawer_frequent_shortcuts -> 11
+        searchTarget == R.string.settings_drawer_frequent_apps -> 10
+        tabBarPlacementHighlighted -> 9
+        searchTarget == R.string.settings_drawer_search_placement -> 8
+        searchTarget == R.string.settings_drawer_transition -> 7
         layoutHighlighted -> 6
         searchTarget == R.string.settings_drawer_grid -> 4
         searchTarget == R.string.settings_drawer_labels || labelTarget -> 3
@@ -3902,16 +4163,19 @@ internal fun DrawerAppSettings(
         val effectiveIconPercent = if (followHome) homeIconPercent else iconPercent
         val previewHeight = drawerSettingsPreviewHeight(layoutMode, tabBarPlacement, effectiveIconPercent, labelStyle, gridConfiguration)
         val showPreview = maxWidth >= 200.dp && maxHeight >= previewHeight + 180.dp
+        // Leave room for the settings list before enlarging the pinned sample.
+        val extraHeight = (maxHeight - previewHeight - 240.dp).coerceIn(0.dp, 40.dp)
         CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
             Column(Modifier.fillMaxSize()) {
                 if (showPreview) {
                     DrawerSettingsPreview(
                         apps, hiddenApps, layoutMode, tabBarPlacement, effectiveIconPercent,
                         labelStyle, background, style, palette, themeMode,
-                        modifier = Modifier.fillMaxWidth().height(previewHeight),
+                        modifier = Modifier.fillMaxWidth().height(previewHeight + extraHeight),
                         grid = gridConfiguration,
                         foldersFirst = foldersFirst,
                         workAppsInOwnTab = workAppsInOwnTab,
+                        searchBarPlacement = searchBarPlacement,
                     )
                 }
                 LazyColumn(
@@ -4007,6 +4271,29 @@ internal fun DrawerAppSettings(
                             )
                         }
                     }
+                    item(key = "drawer-transition") {
+                        SearchTarget(searchTarget == R.string.settings_drawer_transition) {
+                            val title = stringResource(R.string.settings_drawer_transition)
+                            val currentLabel = stringResource(transition.title)
+                            TransitionRow(
+                                title = title,
+                                detail = currentLabel,
+                                transition = transition,
+                                choices = DrawerTransition.entries,
+                                label = { it.title },
+                                onSelect = { preferences.transition = it },
+                                modifier = Modifier.semantics {
+                                    contentDescription = title
+                                    stateDescription = currentLabel
+                                },
+                            ) { DrawerTransitionIllustration(it, searchBarPlacement) }
+                        }
+                    }
+                    item(key = "drawer-search-placement") {
+                        SearchTarget(searchTarget == R.string.settings_drawer_search_placement) {
+                            DrawerSearchPlacementRow(searchBarPlacement, preferences, onOpenSearchStyle)
+                        }
+                    }
                     item(key = "drawer-tab-placement") {
                         SearchTarget(tabBarPlacementHighlighted) {
                             DrawerChoiceRow(
@@ -4027,33 +4314,46 @@ internal fun DrawerAppSettings(
                             }
                         }
                     }
-                    item(key = "drawer-background") {
-                        SearchTarget(backgroundHighlighted) {
-                            DrawerBackgroundSettings(background, onBackgroundSelected)
+                    item(key = "drawer-frequent-shortcuts") {
+                        SearchTarget(searchTarget == R.string.settings_drawer_frequent_shortcuts) {
+                            DrawerSettingsSwitch(
+                                R.string.settings_drawer_frequent_shortcuts, R.string.settings_drawer_frequent_shortcuts_detail,
+                                showFrequentShortcuts,
+                            ) {
+                                preferences.showFrequentShortcuts = it
+                                showFrequentShortcuts = it
+                            }
                         }
                     }
-                    item(key = "close-on-launch") {
-                        SearchTarget(closeOnLaunchHighlighted) {
-                            DrawerSettingsSwitch(
-                                R.string.settings_drawer_close_on_launch, R.string.settings_drawer_close_on_launch_detail,
-                                closeOnLaunch, onCloseOnLaunchChanged,
-                            )
+                    item(key = "smart-folders") {
+                        SmartFoldersSetting(VesnaApplication.graph(LocalContext.current).drawerGroups, smartFoldersHighlighted)
+                    }
+                    item(key = "drawer-opening-divider") {
+                        Box(Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 8.dp), contentAlignment = Alignment.Center) {
+                            Box(Modifier.width(128.dp).height(4.dp).background(MaterialTheme.colorScheme.outlineVariant, CircleShape))
                         }
                     }
-                    item(key = "remember-position") {
-                        SearchTarget(rememberPositionHighlighted) {
+                    item(key = "drawer-opening") {
+                        SearchTarget(searchTarget == R.string.drawer_open) {
+                            DrawerOpeningRow(opening, onOpeningChanged)
+                        }
+                    }
+                    item(key = "pull-to-search") {
+                        SearchTarget(searchTarget == R.string.settings_drawer_pull_to_search) {
                             DrawerSettingsSwitch(
-                                R.string.settings_drawer_remember_position, R.string.settings_drawer_remember_position_detail,
-                                rememberPosition, onRememberPositionChanged,
-                            )
+                                R.string.settings_drawer_pull_to_search, R.string.settings_drawer_pull_to_search_detail,
+                                pullToSearch, enabled = pullAvailable,
+                            ) { preferences.pullToSearch = it }
                         }
                     }
                     item(key = "show-keyboard") {
                         SearchTarget(showKeyboardHighlighted) {
                             DrawerSettingsSwitch(
                                 R.string.settings_drawer_show_keyboard, R.string.settings_drawer_show_keyboard_detail,
-                                showKeyboard, onShowKeyboardChanged,
-                            )
+                                showKeyboard,
+                            ) { enabled ->
+                                if (enabled && pullAvailable) confirmKeyboard = true else onShowKeyboardChanged(enabled)
+                            }
                         }
                     }
                     item(key = "fast-scrollbar") {
@@ -4065,42 +4365,6 @@ internal fun DrawerAppSettings(
                                 preferences.fastScrollbar = it
                                 fastScrollbar = it
                             }
-                        }
-                    }
-                    item(key = "drawer-opens-by-swipe") {
-                        DrawerSettingsSwitch(
-                            R.string.drawer_opens_by_swipe, R.string.drawer_opens_by_swipe_detail,
-                            opensBySwipe, onOpensBySwipeChanged,
-                        )
-                    }
-                    item(key = "search-actions") {
-                        SearchTarget(searchActionsHighlighted) {
-                            DrawerSettingsSwitch(
-                                R.string.settings_search_actions, R.string.settings_search_actions_detail,
-                                searchActions, onSearchActionsChanged,
-                            )
-                        }
-                    }
-                    item(key = "notification-dots") {
-                        SearchTarget(notificationDotsHighlighted) {
-                            DrawerSettingsSwitch(
-                                R.string.settings_notification_dots, R.string.settings_notification_dots_detail,
-                                notificationDots, onNotificationDotsChanged,
-                            )
-                        }
-                        Spacer(Modifier.height(4.dp))
-                        SearchTarget(notificationAccessHighlighted) {
-                            SettingsActionRow(
-                                title = stringResource(R.string.settings_notification_access),
-                                detail = stringResource(
-                                    if (notificationAccessGranted) {
-                                        R.string.settings_notification_access_granted
-                                    } else {
-                                        R.string.settings_notification_access_needed
-                                    },
-                                ),
-                                onClick = onNotificationAccessClicked,
-                            )
                         }
                     }
                     item(key = "apps-heading") {
@@ -4228,13 +4492,306 @@ internal fun DrawerAppSettings(
                             }
                         }
                     }
-                    item(key = "smart-folders") {
-                        SmartFoldersSetting(VesnaApplication.graph(LocalContext.current).drawerGroups, smartFoldersHighlighted)
+                    item(key = "drawer-scroll-divider") {
+                        Box(
+                            Modifier.fillMaxWidth().padding(end = 8.dp, top = 24.dp, bottom = 28.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(Modifier.width(128.dp).height(4.dp).background(MaterialTheme.colorScheme.outlineVariant, CircleShape))
+                        }
+                    }
+                    item(key = "drawer-horizontal-scroll") {
+                        DrawerSettingsGroup(
+                            R.string.settings_drawer_horizontal_scroll, horizontalExpanded,
+                            onToggle = { horizontalExpanded = !horizontalExpanded },
+                            highlighted = searchTarget == R.string.settings_drawer_horizontal_scroll,
+                            revealBelow = DrawerGroupGap + DrawerGroupHeaderHeight,
+                        ) {
+                            SearchTarget(searchTarget == R.string.settings_drawer_infinite_scroll) {
+                                DrawerGroupCheckbox(
+                                    R.string.settings_drawer_infinite_scroll, R.string.settings_drawer_infinite_scroll_detail,
+                                    infiniteScroll,
+                                ) { preferences.infiniteScroll = it }
+                            }
+                            SearchTarget(searchTarget == R.string.settings_page_transition) {
+                                PageTransitionRow(pageTransition, R.string.settings_drawer_page_transition_detail) {
+                                    preferences.pageTransition = it
+                                }
+                            }
+                        }
+                    }
+                    item(key = "drawer-advanced") {
+                        Spacer(Modifier.height(DrawerGroupGap))
+                        DrawerSettingsGroup(
+                            R.string.settings_drawer_advanced, advancedExpanded,
+                            onToggle = { advancedExpanded = !advancedExpanded },
+                            highlighted = searchTarget == R.string.settings_drawer_advanced,
+                        ) {
+                            SearchTarget(closeOnLaunchHighlighted) {
+                                DrawerGroupCheckbox(
+                                    R.string.settings_drawer_close_on_launch, R.string.settings_drawer_close_on_launch_detail,
+                                    closeOnLaunch, onCloseOnLaunchChanged,
+                                )
+                            }
+                            SearchTarget(rememberPositionHighlighted) {
+                                DrawerGroupCheckbox(
+                                    R.string.settings_drawer_remember_position, R.string.settings_drawer_remember_position_detail,
+                                    rememberPosition, onRememberPositionChanged,
+                                )
+                            }
+                        }
+                    }
+                    if (advancedExpanded) {
+                        item(key = "search-actions") {
+                            SearchTarget(searchActionsHighlighted) {
+                                DrawerSettingsSwitch(
+                                    R.string.settings_search_actions, R.string.settings_search_actions_detail,
+                                    searchActions, onCheckedChange = onSearchActionsChanged,
+                                )
+                            }
+                        }
+                        item(key = "notification-dots") {
+                            SearchTarget(notificationDotsHighlighted) {
+                                DrawerSettingsSwitch(
+                                    R.string.settings_notification_dots, R.string.settings_notification_dots_detail,
+                                    notificationDots, onCheckedChange = onNotificationDotsChanged,
+                                )
+                            }
+                        }
+                        item(key = "notification-access") {
+                            Spacer(Modifier.height(4.dp))
+                            SearchTarget(notificationAccessHighlighted) {
+                                SettingsActionRow(
+                                    title = stringResource(R.string.settings_notification_access),
+                                    detail = stringResource(
+                                        if (notificationAccessGranted) {
+                                            R.string.settings_notification_access_granted
+                                        } else {
+                                            R.string.settings_notification_access_needed
+                                        },
+                                    ),
+                                    onClick = onNotificationAccessClicked,
+                                )
+                            }
+                        }
+                        item(key = "drawer-background") {
+                            SearchTarget(backgroundHighlighted) {
+                                DrawerBackgroundSettings(background, onBackgroundSelected)
+                            }
+                        }
                     }
                 }
             }
         }
     }
+}
+
+private val DrawerGroupHeaderHeight = 68.dp
+private val DrawerGroupGap = 16.dp
+
+@Composable
+private fun DrawerDisclosure(expanded: Boolean, diameter: Dp) {
+    val ink = LocalContentColor.current
+    Canvas(Modifier.size(diameter).rotate(if (expanded) 180f else 0f)) {
+        drawPath(Path().apply {
+            moveTo(size.width * .25f, size.height * .375f)
+            lineTo(size.width * .75f, size.height * .375f)
+            lineTo(center.x, size.height * .625f)
+            close()
+        }, ink)
+    }
+}
+
+@Composable
+private fun DrawerSettingsGroup(
+    @StringRes title: Int,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    highlighted: Boolean,
+    revealBelow: Dp = 8.dp,
+    content: @Composable () -> Unit,
+) {
+    val state = stringResource(if (expanded) R.string.settings_group_expanded else R.string.settings_group_collapsed)
+    val focus = remember { FocusRequester() }
+    var focused by rememberSaveable { mutableStateOf(false) }
+    val input = LocalInputModeManager.current
+    val restoreFocus = remember { focused }
+    LaunchedEffect(Unit) {
+        if (restoreFocus && input.inputMode == InputMode.Keyboard) focus.requestFocus()
+    }
+    // Search and restoration have their own scroll positions. Only reveal after a user expansion.
+    var reveal by remember { mutableStateOf(false) }
+    Column(
+        Modifier.fillMaxWidth().padding(end = 8.dp)
+            .background(if (expanded) MaterialTheme.colorScheme.surfaceContainerHighest else Color.Transparent, MaterialTheme.shapes.large),
+    ) {
+        SearchTarget(highlighted) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = DrawerGroupHeaderHeight)
+                    .focusRequester(focus).onFocusChanged { focused = it.isFocused }
+                    .vesnaFocusRing(radius = 16.dp)
+                    .clickable(role = Role.Button) {
+                        reveal = !expanded
+                        onToggle()
+                    }
+                    .semantics { heading(); stateDescription = state }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(stringResource(title), Modifier.weight(1f), style = homePreferenceStyle())
+                DrawerDisclosure(expanded, 20.dp)
+            }
+        }
+        if (expanded) {
+            val children = remember { BringIntoViewRequester() }
+            val scope = rememberCoroutineScope()
+            val extra = with(LocalDensity.current) { revealBelow.toPx() }
+            Column(
+                Modifier.fillMaxWidth().bringIntoViewRequester(children).onPlaced { coordinates ->
+                    if (reveal) {
+                        reveal = false
+                        // Leave the next group in view when there is enough room for both.
+                        val size = coordinates.size
+                        val bounds = Rect(0f, 0f, size.width.toFloat(), size.height + extra)
+                        scope.launch { children.bringIntoView(bounds) }
+                    }
+                },
+            ) {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+private fun DrawerGroupCheckbox(
+    @StringRes title: Int,
+    @StringRes detail: Int,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit,
+) {
+    val label = stringResource(title)
+    val description = stringResource(detail)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val stacked = maxWidth < 220.dp * LocalDensity.current.fontScale
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 68.dp).vesnaFocusRing(radius = 12.dp)
+                .toggleable(value = checked, role = Role.Checkbox, onValueChange = onChange)
+                .clearAndSetSemantics { contentDescription = "$label\n$description" }
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(label, style = homePreferenceStyle())
+                Text(
+                    description, style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 16.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (stacked) {
+                    Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.CenterEnd) {
+                        Checkbox(checked = checked, onCheckedChange = null)
+                    }
+                }
+            }
+            if (!stacked) Checkbox(checked = checked, onCheckedChange = null)
+        }
+    }
+}
+
+@Composable
+private fun DrawerOpeningRow(opening: DrawerOpening, onChange: (DrawerOpening) -> Unit) {
+    var showShortcut by rememberSaveable { mutableStateOf(false) }
+    var showSwipeOptions by rememberSaveable { mutableStateOf(false) }
+    DrawerChoiceRow(
+        stringResource(R.string.drawer_open), opening, DrawerOpening.entries,
+        onSelect = { if (it == DrawerOpening.ICON) showShortcut = true else onChange(it) },
+        label = {
+            stringResource(
+                when (it) {
+                    DrawerOpening.SWIPE -> R.string.settings_gesture_swipe_up
+                    DrawerOpening.ICON -> R.string.settings_drawer_open_icon
+                    DrawerOpening.OTHER -> R.string.settings_drawer_open_other
+                },
+            )
+        },
+        onCustomize = if (opening == DrawerOpening.SWIPE) ({ showSwipeOptions = true }) else null,
+        customizeLabel = R.string.settings_drawer_swipe_options,
+        wholeRow = true,
+    )
+    if (showShortcut) DrawerShortcutSheet(onDismiss = { showShortcut = false })
+    if (showSwipeOptions) DrawerSwipeDialog(onDismiss = { showSwipeOptions = false })
+}
+
+@Composable
+private fun DrawerSwipeDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val workspace = remember(context) { WorkspacePreferences(context) }
+    var haptic by remember(workspace) { mutableStateOf(workspace.drawerSwipeHaptic) }
+    var indicator by remember(workspace) { mutableStateOf(workspace.drawerSwipeIndicator) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    stringResource(R.string.drawer_open), Modifier.semantics { heading() },
+                    style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(Modifier.height(16.dp))
+                HomeLabelCheckbox(R.string.settings_gesture_haptic_feedback, haptic, true) {
+                    workspace.drawerSwipeHaptic = it
+                    haptic = it
+                }
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).vesnaFocusRing()
+                        .toggleable(value = indicator, role = Role.Switch) {
+                            workspace.drawerSwipeIndicator = it
+                            indicator = it
+                        }.padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.settings_drawer_swipe_indicator), style = homePreferenceStyle())
+                        Text(stringResource(R.string.settings_drawer_swipe_indicator_detail), style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Switch(checked = indicator, onCheckedChange = null)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.vesnaFocusRing()) {
+                Text(stringResource(R.string.drawer_groups_ok))
+            }
+        },
+    )
+}
+
+@Composable
+private fun DrawerKeyboardDialog(hiddenBar: Boolean, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    stringResource(R.string.settings_drawer_keyboard_title), Modifier.semantics { heading() },
+                    style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(Modifier.height(16.dp))
+                Text(stringResource(if (hiddenBar) R.string.settings_drawer_keyboard_bar else R.string.settings_drawer_keyboard_mode))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.vesnaFocusRing()) {
+                Text(stringResource(R.string.drawer_groups_cancel))
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm, modifier = Modifier.vesnaFocusRing()) {
+                Text(stringResource(R.string.settings_drawer_keyboard_confirm))
+            }
+        },
+    )
 }
 
 @Composable
@@ -4287,28 +4844,30 @@ private fun DrawerSettingsSwitch(
     @StringRes title: Int,
     @StringRes summary: Int,
     checked: Boolean,
+    enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         if (maxWidth < 220.dp && LocalDensity.current.fontScale >= 1.5f) {
+            val label = if (enabled) Modifier else Modifier.alpha(0.38f)
             Column(
                 Modifier.fillMaxWidth().vesnaFocusRing(radius = 12.dp)
-                    .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
+                    .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
                     .padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
-                Text(stringResource(title), style = MaterialTheme.typography.bodyLarge)
+                Text(stringResource(title), label, style = MaterialTheme.typography.bodyLarge)
                 Spacer(Modifier.height(4.dp))
-                Text(stringResource(summary), style = MaterialTheme.typography.bodyMedium)
+                Text(stringResource(summary), label, style = MaterialTheme.typography.bodyMedium)
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Switch(checked = checked, onCheckedChange = null)
+                    Switch(checked = checked, onCheckedChange = null, enabled = enabled)
                 }
             }
         } else {
-            SettingsSwitch(title, summary, checked, onCheckedChange)
+            SettingsSwitch(title, summary, checked, onCheckedChange, enabled)
         }
     }
 }
@@ -4485,34 +5044,73 @@ private fun SettingsIconSizeSetting(
 }
 
 @Composable
+internal fun DrawerSearchPlacementRow(
+    placement: DrawerTabBarPlacement,
+    preferences: DrawerPreferences,
+    onOpenSearchStyle: (() -> Unit)? = null,
+) {
+    DrawerChoiceRow(
+        stringResource(R.string.settings_drawer_search_placement),
+        placement, DrawerTabBarPlacement.entries, { preferences.searchBarPlacement = it },
+        label = { stringResource(it.title) },
+        onCustomize = onOpenSearchStyle,
+    )
+}
+
+@Composable
 private fun <T> DrawerChoiceRow(
     title: String,
     selectedValue: T,
     choices: List<T>,
     onSelect: (T) -> Unit,
     label: @Composable (T) -> String,
+    onCustomize: (() -> Unit)? = null,
+    @StringRes customizeLabel: Int = R.string.settings_drawer_search_customize,
+    wholeRow: Boolean = false,
 ) {
     var expanded by remember { mutableStateOf(false) }
     val currentLabel = label(selectedValue)
+    val shape = RoundedCornerShape(16.dp)
+    val outline = BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+    val selector = Modifier.heightIn(min = 48.dp).vesnaFocusRing().semantics {
+        contentDescription = title
+        stateDescription = currentLabel
+    }
+    @Composable
+    fun Face() {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(currentLabel, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyLarge)
+            Spacer(Modifier.width(8.dp))
+            DrawerDisclosure(expanded, 16.dp)
+        }
+    }
     @Composable
     fun Choice() {
         Box {
-            OutlinedButton(
-                onClick = { expanded = true },
-                modifier = Modifier.heightIn(min = 48.dp).vesnaFocusRing().semantics {
-                    contentDescription = title
-                    stateDescription = currentLabel
-                },
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(2.dp, MaterialTheme.colorScheme.primary),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = LocalContentColor.current),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                Text(currentLabel, style = MaterialTheme.typography.bodyLarge)
-                Spacer(Modifier.width(8.dp))
-                Icon(painterResource(R.drawable.ic_settings_forward), null, Modifier.size(16.dp).rotate(90f))
+            val padding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+            if (wholeRow) {
+                Box(
+                    Modifier.heightIn(min = 48.dp).border(outline, shape).padding(padding).clearAndSetSemantics {},
+                    contentAlignment = Alignment.Center,
+                ) { Face() }
+            } else {
+                OutlinedButton(
+                    onClick = { expanded = true },
+                    modifier = selector,
+                    shape = shape,
+                    border = outline,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = LocalContentColor.current),
+                    contentPadding = padding,
+                ) { Face() }
             }
-            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false },
+                offset = DpOffset(0.dp, -(48 * choices.size + 16).dp),
+                shape = MaterialTheme.shapes.medium,
+                shadowElevation = 0.dp,
+                border = outline,
+            ) {
                 for (choice in choices) {
                     DropdownMenuItem(
                         text = { Text(label(choice)) },
@@ -4523,15 +5121,36 @@ private fun <T> DrawerChoiceRow(
             }
         }
     }
-    BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min = 76.dp).padding(horizontal = 8.dp, vertical = 8.dp)) {
-        if (maxWidth < 280.dp || LocalDensity.current.fontScale >= 1.5f) {
+    @Composable
+    fun Customize() {
+        if (onCustomize != null) {
+            IconButton(onClick = onCustomize, modifier = Modifier.size(48.dp).vesnaFocusRing()) {
+                Icon(
+                    painterResource(R.drawable.ic_home_edit_settings),
+                    stringResource(customizeLabel),
+                    Modifier.size(24.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+    }
+    val row = if (wholeRow) selector.clickable(role = Role.Button) { expanded = true } else Modifier
+    BoxWithConstraints(row.fillMaxWidth().heightIn(min = 76.dp).padding(8.dp)) {
+        if (maxWidth < (if (wholeRow || onCustomize == null) 280.dp else 336.dp) || LocalDensity.current.fontScale >= 1.5f) {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(title, style = homePreferenceStyle())
-                Box(Modifier.align(Alignment.End)) { Choice() }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, Modifier.weight(1f), style = homePreferenceStyle())
+                    if (!wholeRow) Customize()
+                }
+                Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                    if (wholeRow) Customize()
+                    Choice()
+                }
             }
         } else {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(title, Modifier.weight(1f), style = homePreferenceStyle())
+                Customize()
                 Choice()
             }
         }

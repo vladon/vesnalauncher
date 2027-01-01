@@ -9,6 +9,7 @@ import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
+import android.os.Build
 import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
@@ -24,7 +25,10 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.vladon.vesna.launcher.apps.AppKey
 import dev.vladon.vesna.launcher.apps.LauncherApp
+import dev.vladon.vesna.launcher.settings.AppearancePreferences
+import dev.vladon.vesna.launcher.settings.LauncherPalette
 import dev.vladon.vesna.launcher.settings.SettingsActivity
+import dev.vladon.vesna.launcher.settings.ThemeMode
 import dev.vladon.vesna.launcher.settings.StyleColorRole
 import dev.vladon.vesna.launcher.settings.StyleSurface
 import dev.vladon.vesna.launcher.settings.SurfaceStylePreferences
@@ -52,6 +56,7 @@ class PopupIconPaletteIntegrationTest {
         val file = "popup-artwork-${UUID.randomUUID()}"
         val label = "Popup palette fixture"
         val dismissed = AtomicInteger()
+        var previousTouchMode: Boolean? = null
         try {
             ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
                 lateinit var tile: AppIconView
@@ -63,6 +68,10 @@ class PopupIconPaletteIntegrationTest {
                 scenario.onActivity { activity ->
                     themedContext = object : ContextWrapper(activity) {
                         override fun getSharedPreferences(name: String?, mode: Int) = target.getSharedPreferences(file, mode)
+                    }
+                    AppearancePreferences(themedContext).apply {
+                        palette = LauncherPalette.SYSTEM
+                        themeMode = ThemeMode.LIGHT
                     }
                     preferences = SurfaceStylePreferences(themedContext)
                     preferences.set(StyleSurface.POPUP, StyleColorRole.SURFACE, Color.MAGENTA)
@@ -79,7 +88,9 @@ class PopupIconPaletteIntegrationTest {
                     (activity.window.decorView as ViewGroup).addView(host, ViewGroup.LayoutParams(-1, -1))
                 }
                 assumeTrue(popupArtworkAvailable(themedContext, key))
+                val defaultSurface = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) themedContext.getColor(android.R.color.system_neutral1_10) else themedContext.palettePopupSurface()
                 assertTrue(until { tile.isShown && tile.width > 0 })
+                enterPopupTouchMode(scenario) { previousTouchMode = it }
 
                 fun open(appMenu: Boolean, iconPalette: Boolean = appMenu, anchor: AppIconView = tile) {
                     scenario.onActivity {
@@ -126,7 +137,7 @@ class PopupIconPaletteIntegrationTest {
 
                 // Other menus must not inherit either the saved literal or this app's palette.
                 open(appMenu = false, iconPalette = false, anchor = alternate)
-                assertTrue(until { pixel() == themedContext.palettePopupSurface() })
+                assertTrue(until { pixel() == defaultSurface })
                 close()
 
                 scenario.onActivity {
@@ -146,7 +157,7 @@ class PopupIconPaletteIntegrationTest {
 
                 scenario.onActivity { alternate.bind(LauncherApp(key, "Fixture", null)) }
                 open(appMenu = true, anchor = alternate)
-                assertTrue(until { pixel() == themedContext.palettePopupSurface() })
+                assertTrue(until { pixel() == defaultSurface })
                 close()
 
                 scenario.onActivity { preferences.set(StyleSurface.POPUP, StyleColorRole.SURFACE, Color.MAGENTA) }
@@ -181,7 +192,11 @@ class PopupIconPaletteIntegrationTest {
                 assertTrue(until { dismissed.get() > beforePause })
             }
         } finally {
-            target.deleteSharedPreferences(file)
+            try {
+                previousTouchMode?.let { instrumentation.setInTouchMode(it) }
+            } finally {
+                target.deleteSharedPreferences(file)
+            }
         }
     }
 

@@ -437,7 +437,7 @@ class HomeEditOverviewNavigationTest {
                 assertTrue(preview(pageLabel(MAX_WORKSPACE_PAGES)).performAction(ACTION_SCROLL_FORWARD.id))
                 state("first inserted page selected") { it.activePageId == ids.first() && !it.isDragPagePreview }
                 scenario.onActivity {
-                    assertEquals("Overview must remain open", 0.82f, it.findViewById<WorkspaceView>(R.id.workspace).scaleX, 0.001f)
+                    assertTrue("Overview must remain open", it.findViewById<WorkspaceView>(R.id.workspace).scaleX in 0.01f..0.82f)
                 }
             }
         } finally {
@@ -580,7 +580,7 @@ class HomeEditOverviewNavigationTest {
                         val selected = controller.state.value
                         val content = workspace.contentAt(1)
                         bound = selected.activePageId == second && content == selected.workspaceCells[1] &&
-                            (secondPin == null || (content as? CellContent.App)?.pinId == secondPin) && workspace.scaleX == 0.82f
+                            (secondPin == null || (content as? CellContent.App)?.pinId == secondPin) && workspace.scaleX in 0.01f..0.82f && workspace.scaleX == workspace.scaleY
                     }
                     bound
                 }

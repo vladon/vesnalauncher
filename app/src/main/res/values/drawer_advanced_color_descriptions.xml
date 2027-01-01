@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="drawer_color_description_almost_black">Almost black</string>
+    <string name="drawer_color_description_almost_white">Almost white</string>
+    <string name="drawer_color_description_gray">Gray</string>
+    <string name="drawer_color_description_red">Red</string>
+    <string name="drawer_color_description_orange">Orange</string>
+    <string name="drawer_color_description_yellow">Yellow</string>
+    <string name="drawer_color_description_green">Green</string>
+    <string name="drawer_color_description_cyan">Cyan</string>
+    <string name="drawer_color_description_blue">Blue</string>
+    <string name="drawer_color_description_purple">Purple</string>
+    <string name="drawer_color_description_pink">Pink</string>
+</resources>

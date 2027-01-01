@@ -42,6 +42,3 @@ internal fun Context.palettePopupSurface(legacyColor: Int = R.color.vesna_popup_
 
 internal fun Context.palettePopupForeground(): Int =
     if (AppearancePreferences(this).palette.isLegacy) getColor(R.color.vesna_popup_foreground) else paletteScheme().onSurface.toArgb()
-
-internal fun Context.palettePopupStrip(): Int =
-    if (AppearancePreferences(this).palette.isLegacy) getColor(R.color.vesna_popup_action_strip) else paletteScheme().surfaceContainerHighest.toArgb()

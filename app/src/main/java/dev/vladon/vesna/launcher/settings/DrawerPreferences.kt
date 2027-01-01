@@ -14,11 +14,24 @@ internal enum class DrawerLayoutMode(@StringRes val title: Int, val preferenceVa
     PAGED(R.string.settings_drawer_layout_paged, "paged"),
 }
 
+internal enum class DrawerTransition(@StringRes val title: Int, val preferenceValue: String) {
+    ZOOM(R.string.settings_drawer_transition_zoom, "zoom"),
+    SLIDE_UP(R.string.settings_drawer_transition_slide_up, "slide_up"),
+    FADE(R.string.settings_drawer_transition_fade, "fade");
+
+    companion object {
+        const val ZOOM_START_SCALE = 0.85f
+    }
+}
+
 internal enum class DrawerTabBarPlacement(@StringRes val title: Int, val preferenceValue: String) {
     NONE(R.string.settings_drawer_tab_bar_none, "none"),
     TOP(R.string.settings_drawer_tab_bar_top, "top"),
     BOTTOM(R.string.settings_drawer_tab_bar_bottom, "bottom"),
 }
+
+internal fun isPullToSearchAvailable(placement: DrawerTabBarPlacement, mode: LauncherSearchMode): Boolean =
+    placement == DrawerTabBarPlacement.NONE || mode == LauncherSearchMode.WINDOW
 
 internal data class DrawerLabelStyle(
     val visible: Boolean = true,
@@ -172,9 +185,53 @@ internal class DrawerPreferences(
         }
         set(value) = prefs.edit { putString(LAYOUT_MODE, value.preferenceValue) }
 
+    var transition: DrawerTransition
+        get() {
+            val saved = prefs.getString(TRANSITION, null)
+            return DrawerTransition.entries.firstOrNull { it.preferenceValue == saved } ?: DrawerTransition.SLIDE_UP
+        }
+        set(value) = prefs.edit { putString(TRANSITION, value.preferenceValue) }
+
+    var infiniteScroll: Boolean
+        get() = prefs.getBoolean(INFINITE_SCROLL, false)
+        set(value) = prefs.edit { putBoolean(INFINITE_SCROLL, value) }
+
+    var pageTransition: PageTransition
+        get() = PageTransition.fromPreference(prefs.getString(PAGE_TRANSITION, null))
+        set(value) = prefs.edit { putString(PAGE_TRANSITION, value.preferenceValue) }
+
+    var searchBarPlacement: DrawerTabBarPlacement
+        get() {
+            val saved = prefs.getString(SEARCH_BAR_PLACEMENT, null)
+            return DrawerTabBarPlacement.entries.firstOrNull { it.preferenceValue == saved } ?: DrawerTabBarPlacement.TOP
+        }
+        set(value) = prefs.edit { putString(SEARCH_BAR_PLACEMENT, value.preferenceValue) }
+
+    var pullToSearch: Boolean
+        get() = prefs.getBoolean(PULL_TO_SEARCH, false)
+        set(value) = prefs.edit { putBoolean(PULL_TO_SEARCH, value) }
+
+    var barOptions: DrawerBarOptions
+        get() = DrawerBarOptions.decode(prefs.getString(BAR_OPTIONS, null))
+        set(value) = prefs.edit {
+            if (value == DrawerBarOptions.Default) remove(BAR_OPTIONS)
+            else putString(BAR_OPTIONS, value.encode())
+        }
+
+    var searchAppearance: DrawerSearchAppearance
+        get() = DrawerSearchAppearance.decode(prefs.getString(SEARCH_APPEARANCE, null))
+        set(value) = prefs.edit {
+            if (value == DrawerSearchAppearance.Default) remove(SEARCH_APPEARANCE)
+            else putString(SEARCH_APPEARANCE, value.encode())
+        }
+
     var showFrequentApps: Boolean
         get() = prefs.getBoolean(SHOW_FREQUENT_APPS, true)
         set(value) = prefs.edit { putBoolean(SHOW_FREQUENT_APPS, value) }
+
+    var showFrequentShortcuts: Boolean
+        get() = prefs.getBoolean(SHOW_FREQUENT_SHORTCUTS, true)
+        set(value) = prefs.edit { putBoolean(SHOW_FREQUENT_SHORTCUTS, value) }
 
     var fastScrollbar: Boolean
         get() = prefs.getBoolean(FAST_SCROLLBAR, true)
@@ -268,12 +325,20 @@ internal class DrawerPreferences(
         private const val CLOSE_ON_LAUNCH = "drawer_close_on_launch"
         internal const val HIDDEN_APPS = "drawer_hidden_apps"
         internal const val SHOW_FREQUENT_APPS = "drawer_show_frequent_apps"
+        internal const val SHOW_FREQUENT_SHORTCUTS = "drawer_show_frequent_shortcuts"
         internal const val FAST_SCROLLBAR = "drawer_fast_scrollbar"
         private const val KEYBOARD_ON_OPEN = "drawer_keyboard_on_open"
         private const val EXTERNAL_SEARCH_ACTIONS = "drawer_external_search_actions"
         internal const val FOLLOWS_HOME_ICON_SCALE = "drawer_icon_follows_home_icon_scale"
         internal const val ICON_SCALE_PERCENT = "drawer_icon_scale_percent"
         private const val LAYOUT_MODE = "drawer_layout_mode"
+        internal const val TRANSITION = "drawer_transition"
+        internal const val INFINITE_SCROLL = "drawer_infinite_scroll"
+        internal const val PAGE_TRANSITION = "drawer_page_transition"
+        internal const val SEARCH_BAR_PLACEMENT = "drawer_search_bar_placement"
+        internal const val PULL_TO_SEARCH = "drawer_pull_to_search"
+        internal const val SEARCH_APPEARANCE = "drawer_search_appearance"
+        internal const val BAR_OPTIONS = "drawer_search_bar_options"
         internal const val TAB_BAR_PLACEMENT = "drawer_tab_bar_placement"
         private const val REMEMBER_POSITION = "drawer_remember_position"
         private const val NOTIFICATION_DOTS = "notification_dots_enabled"

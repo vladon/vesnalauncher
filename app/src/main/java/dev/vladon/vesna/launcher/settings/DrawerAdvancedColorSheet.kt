@@ -1,34 +1,47 @@
 package dev.vladon.vesna.launcher.settings
 
 import android.graphics.Color as AndroidColor
+import android.os.Build
 import android.text.InputFilter
 import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.view.ViewTreeObserver
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.scrollBy as scrollByPixels
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -67,11 +80,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
@@ -79,11 +95,14 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.viewinterop.AndroidView
+
 import androidx.core.view.ViewCompat
+
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.widget.doAfterTextChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -92,11 +111,13 @@ import androidx.compose.ui.semantics.focused
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.requestFocus
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.scrollBy
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import dev.vladon.vesna.launcher.R
@@ -116,9 +137,12 @@ internal fun DrawerAdvancedColorSheet(initialColor: Int, onConfirm: (Int) -> Uni
     var brightness by rememberSaveable { mutableFloatStateOf(hsv[2]) }
     var color by rememberSaveable { mutableIntStateOf(initialColor or 0xFF000000.toInt()) }
     var showHexDialog by rememberSaveable { mutableStateOf(false) }
+    var hexKeyboardRequested by rememberSaveable { mutableStateOf(false) }
     var hexDraft by rememberSaveable { mutableStateOf("") }
     var hexInput by remember { mutableStateOf<EditText?>(null) }
-    var restoreHexFocus by remember { mutableStateOf(false) }
+    var restoreHexFocus by rememberSaveable { mutableStateOf(false) }
+    var sheetView by remember { mutableStateOf<View?>(null) }
+    var sheetLostFocus by remember { mutableStateOf(false) }
     val hexFocus = remember { FocusRequester() }
     var hexFocused by remember { mutableStateOf(false) }
     var finished by rememberSaveable { mutableStateOf(false) }
@@ -128,6 +152,8 @@ internal fun DrawerAdvancedColorSheet(initialColor: Int, onConfirm: (Int) -> Uni
     val cancelLabel = stringResource(android.R.string.cancel)
     val colors = MaterialTheme.colorScheme
     val preview = Color(color)
+    val descriptionHsv = remember { FloatArray(3) }
+    val colorLabel = stringResource(remember(color) { advancedColorDescription(color, descriptionHsv) })
     val previewInk = if (preview.luminance() > 0.179f) Color.Black else Color.White
 
     fun syncFromSliders() {
@@ -137,15 +163,29 @@ internal fun DrawerAdvancedColorSheet(initialColor: Int, onConfirm: (Int) -> Uni
         color = AndroidColor.HSVToColor(255, hsv)
     }
 
+    fun restoreFocusOnSheet(view: View, inputModeManager: InputModeManager) {
+        view.post {
+            if (restoreHexFocus && !showHexDialog && view.isAttachedToWindow && view.hasWindowFocus()) {
+                // The IME action can enter touch mode even when Hex was opened with a keyboard.
+                if (inputModeManager.requestInputMode(InputMode.Keyboard) && hexFocus.requestFocus()) {
+                    restoreHexFocus = false
+                }
+            }
+        }
+    }
+
     fun closeHexDialog() {
         hexInput?.let { ViewCompat.getWindowInsetsController(it)?.hide(WindowInsetsCompat.Type.ime()) }
+        hexKeyboardRequested = false
         hexInput = null
         showHexDialog = false
-        restoreHexFocus = true
     }
 
     fun openHexDialog() {
+        restoreHexFocus = hexFocused && sheetView?.isInTouchMode == false
+        sheetLostFocus = false
         hexDraft = advancedColorHex(color)
+        hexKeyboardRequested = false
         showHexDialog = true
     }
 
@@ -189,7 +229,6 @@ internal fun DrawerAdvancedColorSheet(initialColor: Int, onConfirm: (Int) -> Uni
     val saturationGradient = remember(hue, brightness) { listOf(hsvColor(hue, 0f, brightness), hsvColor(hue, 1f, brightness)) }
     val brightnessGradient = remember(hue, saturation) { listOf(Color.Black, hsvColor(hue, saturation, 1f)) }
 
-    val customColorLabel = stringResource(R.string.settings_style_custom_color)
     val hueLabel = stringResource(R.string.settings_style_hue)
     val hueValue = stringResource(R.string.settings_style_hue_value, hue.roundToInt())
     val saturationLabel = stringResource(R.string.settings_style_saturation)
@@ -199,21 +238,32 @@ internal fun DrawerAdvancedColorSheet(initialColor: Int, onConfirm: (Int) -> Uni
     ModalBottomSheet(
         onDismissRequest = ::dismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.surfaceContainerHigh,
+        containerColor = colors.surfaceContainerLow,
+        scrimColor = if (showHexDialog) Color.Transparent else BottomSheetDefaults.ScrimColor,
+        contentWindowInsets = { WindowInsets.systemBars.union(WindowInsets.displayCutout) },
         dragHandle = null,
     ) {
-        val sheetWindowInfo = LocalWindowInfo.current
-        LaunchedEffect(restoreHexFocus, showHexDialog) {
-            if (restoreHexFocus && !showHexDialog) {
-                snapshotFlow { sheetWindowInfo.isWindowFocused }.first { it }
-                withFrameNanos { }
-                hexFocus.requestFocus()
-                restoreHexFocus = false
+        val view = LocalView.current
+        val inputModeManager = LocalInputModeManager.current
+        DisposableEffect(view, inputModeManager) {
+            sheetView = view
+            if (showHexDialog && !view.hasWindowFocus()) sheetLostFocus = true
+            val observer = view.viewTreeObserver
+            // A window-focus snapshot can still be stale while the nested dialog is closing.
+            val listener = ViewTreeObserver.OnWindowFocusChangeListener { focused ->
+                if (!focused && (showHexDialog || restoreHexFocus)) sheetLostFocus = true
+                if (focused && !showHexDialog && restoreHexFocus) restoreFocusOnSheet(view, inputModeManager)
+            }
+            observer.addOnWindowFocusChangeListener(listener)
+            onDispose {
+                if (observer.isAlive) observer.removeOnWindowFocusChangeListener(listener)
+                else view.viewTreeObserver.removeOnWindowFocusChangeListener(listener)
+                if (sheetView === view) sheetView = null
             }
         }
-        Column(Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().heightIn(min = 112.dp)) {
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 8.dp),
+                Modifier.fillMaxWidth().heightIn(min = 64.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -241,21 +291,45 @@ internal fun DrawerAdvancedColorSheet(initialColor: Int, onConfirm: (Int) -> Uni
                     }
                 }
             }
-            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-                Box(Modifier.fillMaxWidth().heightIn(min = 136.dp).background(preview)) {
+            val contentScroll = rememberScrollState()
+            val scrollScope = rememberCoroutineScope()
+            Column(
+                Modifier.weight(1f, fill = false)
+                    .semantics {
+                        // Accessibility page scroll must not pass overscroll to the dismissible sheet.
+                        scrollBy { _, delta ->
+                            val canScroll = when {
+                                delta > 0f -> contentScroll.canScrollForward
+                                delta < 0f -> contentScroll.canScrollBackward
+                                else -> false
+                            }
+                            if (canScroll) scrollScope.launch { contentScroll.scrollByPixels(delta) }
+                            canScroll
+                        }
+                    }
+                    .verticalScroll(contentScroll),
+            ) {
+                Box(Modifier.fillMaxWidth().heightIn(min = 128.dp).background(preview)) {
                     Row(
-                        Modifier.fillMaxWidth().align(Alignment.BottomStart).padding(horizontal = 24.dp, vertical = 8.dp),
+                        Modifier.fillMaxWidth().align(Alignment.BottomStart).padding(start = 32.dp, end = 24.dp, top = 8.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            customColorLabel,
+                            colorLabel,
                             Modifier.weight(1f).padding(end = 8.dp),
                             color = previewInk,
                             style = MaterialTheme.typography.bodyLarge,
                         )
                         Column(
                             Modifier.widthIn(min = 96.dp, max = 200.dp).width(IntrinsicSize.Max).heightIn(min = 48.dp)
-                                .focusRequester(hexFocus).onFocusChanged { hexFocused = it.isFocused }.vesnaFocusRing()
+                                .focusRequester(hexFocus)
+                                .onFocusChanged {
+                                    hexFocused = it.isFocused
+                                    if (!it.isFocused && !showHexDialog && !sheetLostFocus && sheetView?.hasWindowFocus() == true) {
+                                        restoreHexFocus = false
+                                    }
+                                }
+                                .vesnaFocusRing()
                                 .clearAndSetSemantics {
                                     contentDescription = hexLabel
                                     stateDescription = "#${advancedColorHex(color)}"
@@ -271,14 +345,14 @@ internal fun DrawerAdvancedColorSheet(initialColor: Int, onConfirm: (Int) -> Uni
                                 "#${advancedColorHex(color)}",
                                 Modifier.fillMaxWidth(),
                                 color = previewInk,
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Normal),
                                 textAlign = TextAlign.End,
                             )
                             HorizontalDivider(color = previewInk)
                         }
                     }
                 }
-                Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 24.dp)) {
+                Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 16.dp, top = 28.dp, bottom = 104.dp)) {
                     AdvancedColorSlider(
                         label = hueLabel,
                         value = hue,
@@ -288,7 +362,7 @@ internal fun DrawerAdvancedColorSheet(initialColor: Int, onConfirm: (Int) -> Uni
                         thumb = hueThumb,
                         onValueChange = { hue = it; syncFromSliders() },
                     )
-                    Spacer(Modifier.height(24.dp))
+                    Spacer(Modifier.height(40.dp))
                     AdvancedColorSlider(
                         label = saturationLabel,
                         value = saturation * 100f,
@@ -298,7 +372,7 @@ internal fun DrawerAdvancedColorSheet(initialColor: Int, onConfirm: (Int) -> Uni
                         thumb = preview,
                         onValueChange = { saturation = it / 100f; syncFromSliders() },
                     )
-                    Spacer(Modifier.height(24.dp))
+                    Spacer(Modifier.height(40.dp))
                     AdvancedColorSlider(
                         label = brightnessLabel,
                         value = brightness * 100f,
@@ -315,14 +389,50 @@ internal fun DrawerAdvancedColorSheet(initialColor: Int, onConfirm: (Int) -> Uni
 
     if (showHexDialog) {
         val locale = LocalConfiguration.current.locales[0] ?: Locale.ROOT
-        Dialog(onDismissRequest = ::closeHexDialog) {
+        Dialog(onDismissRequest = ::closeHexDialog, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             val windowInfo = LocalWindowInfo.current
             val dialogWindow = (LocalView.current.parent as DialogWindowProvider).window
+            val imeVisible = WindowInsets.isImeVisible
+            var initialized by remember { mutableStateOf(false) }
+            var sawIme by remember { mutableStateOf(false) }
+            LaunchedEffect(imeVisible, windowInfo.isWindowFocused, initialized) {
+                if (initialized && windowInfo.isWindowFocused) {
+                    if (imeVisible) {
+                        sawIme = true
+                        hexKeyboardRequested = true
+                    } else if (sawIme) {
+                        sawIme = false
+                        hexKeyboardRequested = false
+                    }
+                }
+            }
             val onDraftChange = rememberUpdatedState<(String) -> Unit> { hexDraft = it }
             val onSubmit = rememberUpdatedState<() -> Unit> { applyHexDialog() }
             val textColor = colors.onSurface.toArgb()
             val textSize = with(LocalDensity.current) { MaterialTheme.typography.titleLarge.fontSize.toPx() }
-            Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(4.dp), color = colors.surfaceContainerHigh) {
+            LaunchedEffect(hexInput, colors.primary) {
+                val input = hexInput ?: return@LaunchedEffect
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val accent = colors.primary.toArgb()
+                    input.textCursorDrawable?.mutate()?.let { drawable ->
+                        drawable.setTint(accent)
+                        input.textCursorDrawable = drawable
+                    }
+                    input.textSelectHandle?.mutate()?.let { drawable ->
+                        drawable.setTint(accent)
+                        input.setTextSelectHandle(drawable)
+                    }
+                    input.textSelectHandleLeft?.mutate()?.let { drawable ->
+                        drawable.setTint(accent)
+                        input.setTextSelectHandleLeft(drawable)
+                    }
+                    input.textSelectHandleRight?.mutate()?.let { drawable ->
+                        drawable.setTint(accent)
+                        input.setTextSelectHandleRight(drawable)
+                    }
+                }
+            }
+            Surface(modifier = Modifier.widthIn(max = 640.dp).fillMaxWidth(.87f), shape = RoundedCornerShape(2.dp), color = colors.surfaceContainerHigh) {
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(top = 24.dp, bottom = 8.dp)) {
                     Text(hexLabel, Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -342,7 +452,8 @@ internal fun DrawerAdvancedColorSheet(initialColor: Int, onConfirm: (Int) -> Uni
                                             setPadding(0, 0, 0, 0)
                                             gravity = Gravity.CENTER
                                             setSingleLine(true)
-                                            setRawInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
+                                            showSoftInputOnFocus = false
+                                            setRawInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
                                             imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_FORCE_ASCII
                                             layoutDirection = View.LAYOUT_DIRECTION_LTR
                                             textDirection = View.TEXT_DIRECTION_LTR
@@ -354,8 +465,14 @@ internal fun DrawerAdvancedColorSheet(initialColor: Int, onConfirm: (Int) -> Uni
                                                 if (filtered.length == inserted.length) null else filtered
                                             })
                                             setText(hexDraft)
-                                            setSelection(text.length)
+                                            setSelection(0, text.length)
                                             doAfterTextChanged { onDraftChange.value(it?.toString().orEmpty()) }
+                                            setOnClickListener {
+                                                requestFocus()
+                                                hexKeyboardRequested = true
+                                                WindowCompat.getInsetsController(dialogWindow, this)
+                                                    .show(WindowInsetsCompat.Type.ime())
+                                            }
                                             setOnEditorActionListener { _, actionId, _ ->
                                                 if (actionId == EditorInfo.IME_ACTION_DONE) {
                                                     onSubmit.value()
@@ -383,9 +500,20 @@ internal fun DrawerAdvancedColorSheet(initialColor: Int, onConfirm: (Int) -> Uni
                     }
                     LaunchedEffect(hexInput) {
                         val input = hexInput ?: return@LaunchedEffect
+                        val mode = dialogWindow.attributes.softInputMode
+                        dialogWindow.setSoftInputMode(
+                            (mode and WindowManager.LayoutParams.SOFT_INPUT_MASK_STATE.inv()) or
+                                WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN,
+                        )
                         snapshotFlow { windowInfo.isWindowFocused }.first { it }
                         input.requestFocus()
-                        WindowCompat.getInsetsController(dialogWindow, input).show(WindowInsetsCompat.Type.ime())
+                        if (hexKeyboardRequested) {
+                            input.setSelection(input.text.length)
+                            WindowCompat.getInsetsController(dialogWindow, input).show(WindowInsetsCompat.Type.ime())
+                        } else {
+                            input.selectAll()
+                        }
+                        initialized = true
                     }
                     Spacer(Modifier.height(32.dp))
                     val cancelFocus = remember { FocusRequester() }
@@ -424,6 +552,34 @@ internal fun DrawerAdvancedColorSheet(initialColor: Int, onConfirm: (Int) -> Uni
     }
 }
 
+
+
+internal fun advancedColorDescription(color: Int, hsv: FloatArray): Int {
+    when (color and 0xFFFFFF) {
+        0x000000 -> return R.string.settings_style_color_black
+        0xFFFFFF -> return R.string.settings_style_color_white
+    }
+    AndroidColor.colorToHSV(color, hsv)
+    val (hue, saturation, value) = hsv
+    return when {
+        value < 0.08f -> R.string.drawer_color_description_almost_black
+        value >= 0.96f && saturation < 0.08f -> R.string.drawer_color_description_almost_white
+        saturation < 0.08f -> R.string.drawer_color_description_gray
+        hue < 15f || hue >= 345f -> if (value >= 0.75f && saturation <= 0.55f) {
+            R.string.drawer_color_description_pink
+        } else {
+            R.string.drawer_color_description_red
+        }
+        hue < 45f -> R.string.drawer_color_description_orange
+        hue < 75f -> R.string.drawer_color_description_yellow
+        hue < 165f -> R.string.drawer_color_description_green
+        hue < 205f -> R.string.drawer_color_description_cyan
+        hue < 255f -> R.string.drawer_color_description_blue
+        hue < 315f -> R.string.drawer_color_description_purple
+        else -> R.string.drawer_color_description_pink
+    }
+}
+
 private fun advancedColorHex(color: Int): String = String.format(Locale.ROOT, "%06x", color and 0xFFFFFF)
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -441,7 +597,7 @@ private fun AdvancedColorSlider(
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val thumbOutline = if (thumb.luminance() > 0.179f) Color.Black else Color.White
     Column(Modifier.fillMaxWidth()) {
-        Text(label, Modifier.clearAndSetSemantics {}, color = colors.onSurface, style = MaterialTheme.typography.bodyLarge)
+        Text(label, Modifier.padding(start = 8.dp).clearAndSetSemantics {}, color = colors.onSurface, style = MaterialTheme.typography.bodyLarge)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Slider(
                 value = value.coerceIn(0f, maximum),

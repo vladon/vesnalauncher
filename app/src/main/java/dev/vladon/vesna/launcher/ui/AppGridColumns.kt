@@ -42,7 +42,11 @@ internal fun drawerGridColumnCount(availableWidth: Int, context: Context, style:
     minOf(appGridColumnCount(availableWidth, context.resources.displayMetrics.density), (availableWidth / drawerGridCellWidth(context, style, iconScale)).coerceAtLeast(1))
 
 /** Fits complete app tiles into the measured content width, using at least one column. */
-internal fun appGridColumnCount(availableWidth: Int, density: Float): Int {
+internal fun appGridColumnCount(
+    availableWidth: Int,
+    density: Float,
+    maxColumns: Int = MAX_APP_GRID_COLUMNS,
+): Int {
     val minCellWidth = ceil(MIN_APP_GRID_CELL_WIDTH_DP * density).toInt()
-    return (availableWidth / minCellWidth).coerceIn(1, MAX_APP_GRID_COLUMNS)
+    return (availableWidth / minCellWidth).coerceIn(1, maxColumns)
 }

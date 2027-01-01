@@ -11,12 +11,14 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.View
+import android.view.Window
 import android.widget.FrameLayout
 import androidx.annotation.RequiresApi
 import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.Insets
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import dev.vladon.vesna.launcher.R
 import dev.vladon.vesna.launcher.settings.AppearancePreferences
 import dev.vladon.vesna.launcher.settings.DarkStatusIcons
@@ -37,6 +39,10 @@ internal class HomeSystemBars(
     private var active = false
     private var surfaceIsDrawer = false
     private var lightSurface = false
+    private var dialogWindow: Window? = null
+    private var dialogController: WindowInsetsControllerCompat? = null
+    private var coveredWindow: (() -> Window)? = null
+    private var dialogShowsStatus: Boolean? = null
 
     private val preferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (active && (key == null || key == AppearancePreferences.SHOW_NOTIFICATION_BAR ||
@@ -64,6 +70,52 @@ internal class HomeSystemBars(
         surfaceIsDrawer = drawer
         lightSurface = light
         if (active) apply()
+    }
+
+    fun followDialog(dialog: Window, source: () -> Window) {
+        dialogWindow = dialog
+        dialogController = WindowCompat.getInsetsController(dialog, dialog.decorView)
+        coveredWindow = source
+        dialogShowsStatus = null
+        updateDialog()
+    }
+
+    fun unfollowDialog(dialog: Window) {
+        if (dialogWindow === dialog) {
+            dialogWindow = null
+            dialogController = null
+            coveredWindow = null
+            dialogShowsStatus = null
+        }
+    }
+
+    fun updateDialog() {
+        val dialog = dialogWindow ?: return
+        val dialogController = dialogController ?: return
+        val source = coveredWindow?.invoke() ?: return
+        val sourceController = if (source === window) controller
+        else WindowCompat.getInsetsController(source, source.decorView)
+        // The transparent dialog must preserve the system bar appearance of the window underneath.
+        if (dialogController.isAppearanceLightStatusBars != sourceController.isAppearanceLightStatusBars) {
+            dialogController.isAppearanceLightStatusBars = sourceController.isAppearanceLightStatusBars
+        }
+        if (dialogController.isAppearanceLightNavigationBars != sourceController.isAppearanceLightNavigationBars) {
+            dialogController.isAppearanceLightNavigationBars = sourceController.isAppearanceLightNavigationBars
+        }
+        if (Build.VERSION.SDK_INT >= 29) {
+            if (dialog.isStatusBarContrastEnforced != source.isStatusBarContrastEnforced) {
+                dialog.isStatusBarContrastEnforced = source.isStatusBarContrastEnforced
+            }
+            if (dialog.isNavigationBarContrastEnforced != source.isNavigationBarContrastEnforced) {
+                dialog.isNavigationBarContrastEnforced = source.isNavigationBarContrastEnforced
+            }
+        }
+        val showStatus = preferences.showNotificationBar
+        if (dialogShowsStatus != showStatus) {
+            if (showStatus) dialogController.show(WindowInsetsCompat.Type.statusBars())
+            else dialogController.hide(WindowInsetsCompat.Type.statusBars())
+            dialogShowsStatus = showStatus
+        }
     }
 
     fun resume() {
@@ -122,6 +174,7 @@ internal class HomeSystemBars(
         controller.isAppearanceLightNavigationBars = darkNavigation
         if (preferences.showNotificationBar) controller.show(WindowInsetsCompat.Type.statusBars())
         else controller.hide(WindowInsetsCompat.Type.statusBars())
+        updateDialog()
     }
 
     private fun wallpaperSupportsDarkText(): Boolean {

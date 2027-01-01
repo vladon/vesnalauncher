@@ -9,7 +9,6 @@ import android.content.res.Configuration
 import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
-import android.graphics.drawable.LayerDrawable
 import android.os.Process
 import android.os.UserManager
 import android.text.Editable
@@ -17,7 +16,6 @@ import android.text.TextWatcher
 import android.view.View
 import android.view.ViewTreeObserver
 import android.view.inputmethod.EditorInfo
-import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.Toast
@@ -107,14 +105,19 @@ import dev.vladon.vesna.launcher.platform.ShortcutSearchSource
 import dev.vladon.vesna.launcher.ui.DrawerEntry
 import dev.vladon.vesna.launcher.ui.FolderPreviewDrawable
 import dev.vladon.vesna.launcher.ui.HomeActivity
+import dev.vladon.vesna.launcher.ui.InlineSearchEditText
+import dev.vladon.vesna.launcher.ui.SearchConversionView
 import dev.vladon.vesna.launcher.ui.SearchProviderCache
 import dev.vladon.vesna.launcher.ui.addOwnLauncherSearchResult
 import dev.vladon.vesna.launcher.ui.drawerGridCellWidth
 import dev.vladon.vesna.launcher.ui.drawerGridColumnCount
 import dev.vladon.vesna.launcher.ui.applySearchKeyboardPrivacy
 import dev.vladon.vesna.launcher.ui.calculateSearch
+import dev.vladon.vesna.launcher.ui.directSearchUrl
+import dev.vladon.vesna.launcher.ui.displayTitle
 import dev.vladon.vesna.launcher.ui.drawerEntries
 import dev.vladon.vesna.launcher.ui.folderArtwork
+import dev.vladon.vesna.launcher.ui.isUpsParcelNumber
 import dev.vladon.vesna.launcher.ui.populateSearchExtras
 import dev.vladon.vesna.launcher.ui.vesnaFocusRing
 import kotlinx.coroutines.Dispatchers
@@ -131,6 +134,11 @@ private data class PreviewAccess(
     val shortcutRevision: Long,
     val lifecycle: DrawerProfileLifecycle,
 )
+
+internal val SearchPreviewWallpaperCaptionMinHeight = 180.dp
+internal val SearchPreviewWallpaperCaptionGap = 50.dp
+internal val SearchPreviewCompactResultPadding = 4.dp
+internal val SearchPreviewResultPadding = 12.dp
 
 @Composable
 internal fun SearchSettingsPreview(
@@ -388,6 +396,15 @@ internal fun SearchSettingsPreview(
     }
     val shortcutEntries = remember(currentSnapshot, query) { currentSnapshot?.filter(query).orEmpty() }
     val calculation = remember(query, microresults) { if (microresults) calculateSearch(query) else null }
+    val linkTitle = remember(query, microresults, calculation) {
+        when {
+            !microresults || calculation != null -> null
+            isUpsParcelNumber(query) -> "UPS $query"
+            else -> directSearchUrl(query)
+        }
+    }
+    val hasLink = linkTitle != null
+    val resultTitle = calculation?.displayTitle(context) ?: linkTitle
     val listState = rememberLazyListState()
     LaunchedEffect(query) { listState.scrollToItem(0) }
     LaunchedEffect(query, apps, groups, hiddenApps, folders, drawerPlacement) { selectedFolder = null }
@@ -401,7 +418,7 @@ internal fun SearchSettingsPreview(
         contentAlignment = Alignment.TopCenter,
     ) {
         val margin = if (window) 8.dp else 0.dp
-        val bottomGap = if (height >= 180.dp) 50.dp else 0.dp
+        val bottomGap = if (height >= SearchPreviewWallpaperCaptionMinHeight) SearchPreviewWallpaperCaptionGap else 0.dp
         Column(
             Modifier.fillMaxWidth().padding(horizontal = margin, vertical = margin)
                 .height((height - bottomGap - margin * 2).coerceAtLeast(0.dp))
@@ -409,20 +426,7 @@ internal fun SearchSettingsPreview(
                 .background(colors.surface),
         ) {
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                AndroidView(
-                    modifier = Modifier.size(width = 32.dp, height = 24.dp),
-                    factory = { ctx ->
-                        ImageView(ctx).apply {
-                            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                            setImageResource(R.drawable.ic_home_app_search)
-                        }
-                    },
-                    update = { image ->
-                        val graphic = image.drawable.mutate() as LayerDrawable
-                        graphic.findDrawableByLayerId(R.id.home_search_dots).setTint(colors.onSurface.toArgb())
-                        graphic.findDrawableByLayerId(R.id.home_search_magnifier).setTint(colors.primary.toArgb())
-                    },
-                )
+                DrawerSearchLogo(DrawerBarLogo.DEFAULT, colors.onSurface, colors.primary)
                 Spacer(Modifier.width(16.dp))
                 val hint = stringResource(R.string.drawer_search_hint)
                 val textColor = colors.onSurface.toArgb()
@@ -430,7 +434,7 @@ internal fun SearchSettingsPreview(
                 AndroidView(
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     factory = { ctx ->
-                        EditText(ctx).apply {
+                        InlineSearchEditText(ctx).apply {
                             background = null
                             setSingleLine(true)
                             textSize = 16f
@@ -458,6 +462,7 @@ internal fun SearchSettingsPreview(
                         field.contentDescription = hint
                         field.setTextColor(textColor)
                         field.setHintTextColor(hintColor)
+                        field.inlineResult = resultTitle?.takeIf { !window && it != query }
                         field.applySearchKeyboardPrivacy(privateKeyboard)
                     },
                 )
@@ -472,7 +477,7 @@ internal fun SearchSettingsPreview(
                 val previewWidth = maxWidth
                 val columns = drawerGrid?.columns(configuration.orientation == Configuration.ORIENTATION_LANDSCAPE)
                     ?: drawerGridColumnCount(with(density) { maxWidth.roundToPx() }, context, drawerLabelStyle, drawerIconPercent / 100f)
-                val shown = if (limitApps && projected.size > columns && projected.any { it is DrawerEntry.App }) {
+                val shown = if (limitApps && (window || query.isNotBlank()) && projected.size > columns && projected.any { it is DrawerEntry.App }) {
                     projected.filterIsInstance<DrawerEntry.App>().take(columns) + projected.filterIsInstance<DrawerEntry.Folder>()
                 } else projected
                 val rows = shown.chunked(columns)
@@ -495,13 +500,25 @@ internal fun SearchSettingsPreview(
                             PreviewShortcut(entry, source, currentSnapshot, { launcherPreferences.shortcutsEnabled && currentAccess() === current && query.isNotBlank() && currentSnapshot?.filter(query)?.any { it === entry } == true }) { launchShortcut(entry) }
                         }
                     }
-                    if (query.isNotBlank() && shortcuts && currentSnapshot != null && currentSnapshot.hostAccess != ShortcutHostAccess.AVAILABLE) {
-                        item { Text(stringResource(R.string.search_shortcuts_unavailable), Modifier.padding(horizontal = 24.dp, vertical = 8.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
-                    }
                     if (calculation != null) {
-                        item { Text("= $calculation", Modifier.padding(horizontal = 24.dp, vertical = 12.dp), color = colors.onSurface, style = MaterialTheme.typography.bodyLarge) }
+                        item {
+                            if (calculation.unit != null) {
+                                AndroidView(
+                                    factory = { SearchConversionView(it) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    update = { it.bind(calculation, colors.onSurface.toArgb()) },
+                                )
+                            } else {
+                                Text(
+                                    "= ${calculation.exact}",
+                                    Modifier.padding(horizontal = 24.dp, vertical = if (height < SearchPreviewWallpaperCaptionMinHeight) SearchPreviewCompactResultPadding else SearchPreviewResultPadding),
+                                    color = colors.onSurface,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                )
+                            }
+                        }
                     }
-                    if (externalActions && current != null && query.isNotBlank()) {
+                    if (hasLink || (externalActions && current != null && query.isNotBlank())) {
                         item {
                             val expectedQuery = query
                             AndroidView(
@@ -509,7 +526,7 @@ internal fun SearchSettingsPreview(
                                 modifier = Modifier.fillMaxWidth(),
                                 update = { container ->
                                     populateSearchExtras(
-                                        container, expectedQuery, external = true, microresultsEnabled = false,
+                                        container, expectedQuery, external = externalActions && current != null, microresultsEnabled = hasLink,
                                         textColor = colors.onSurface.toArgb(), providerCache = providers,
                                         eligibleSerials = { currentAccess()?.let { previewVisibleSerials(it.profiles, drawerPreferences.tabBarPlacement) }.orEmpty() },
                                         currentQuery = { query }, onProvidersInvalidated = {
@@ -517,9 +534,13 @@ internal fun SearchSettingsPreview(
                                             Toast.makeText(context, R.string.feed_media_action_unavailable, Toast.LENGTH_SHORT).show()
                                         },
                                     ) { intent ->
-                                        if (query == expectedQuery && drawerPreferences.externalSearchActions &&
-                                            currentAccess() === current && previewAccessMatches(context, current)
-                                        ) {
+                                        val allowed = if (intent.component == null) {
+                                            microresults && launcherPreferences.microresultsEnabled
+                                        } else {
+                                            drawerPreferences.externalSearchActions && current != null &&
+                                                currentAccess() === current && previewAccessMatches(context, current)
+                                        }
+                                        if (query == expectedQuery && allowed) {
                                             context.startActivity(intent)
                                         } else {
                                             invalidate()
@@ -530,14 +551,17 @@ internal fun SearchSettingsPreview(
                             )
                         }
                     }
-                    if (query.isNotBlank() && current != null && projected.isEmpty() && shortcutEntries.isEmpty() && calculation == null && (!shortcuts || currentSnapshot != null)) {
+                    if (query.isNotBlank() && shortcuts && currentSnapshot != null && currentSnapshot.hostAccess != ShortcutHostAccess.AVAILABLE) {
+                        item { Text(stringResource(R.string.search_shortcuts_unavailable), Modifier.padding(horizontal = 24.dp, vertical = 8.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
+                    }
+                    if (query.isNotBlank() && current != null && projected.isEmpty() && shortcutEntries.isEmpty() && calculation == null && !hasLink && (!shortcuts || currentSnapshot != null)) {
                         item { Text(stringResource(R.string.drawer_no_results), Modifier.padding(horizontal = 24.dp, vertical = 12.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium) }
                     }
                 }
                 }
             }
         }
-        if (!wallpaperActive) {
+        if (!wallpaperActive && height >= SearchPreviewWallpaperCaptionMinHeight) {
             Text(stringResource(R.string.folder_wallpaper_preview_unavailable), Modifier.align(Alignment.BottomStart).background(colors.surfaceVariant, RoundedCornerShape(4.dp)).padding(horizontal = 4.dp, vertical = 2.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
         }
     }

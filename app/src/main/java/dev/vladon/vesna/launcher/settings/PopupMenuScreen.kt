@@ -264,15 +264,23 @@ private fun PopupActionRow(
 }
 
 @Composable
-internal fun PopupMenuPreview(appearance: PopupMenuAppearance, styleKey: Any, modifier: Modifier = Modifier, iconColor: Int? = null) {
+internal fun PopupMenuPreview(
+    appearance: PopupMenuAppearance,
+    styleKey: Any,
+    modifier: Modifier = Modifier,
+    iconColor: Int? = null,
+    previewStyle: SurfaceStyle? = null,
+    palette: LauncherPalette? = null,
+    dark: Boolean? = null,
+) {
     val direction = LocalLayoutDirection.current
-    key(appearance, styleKey, direction, MaterialTheme.colorScheme, iconColor) {
+    key(appearance, styleKey, direction, MaterialTheme.colorScheme, iconColor, previewStyle, palette, dark) {
         AndroidView(
             factory = { viewContext ->
                 FrameLayout(viewContext).apply {
                     tag = "popup-menu-preview"
                     layoutDirection = if (direction == LayoutDirection.Rtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
-                    val card = VesnaPopupMenu(this, appMenu = true).preview(appearance, iconColor)
+                    val card = VesnaPopupMenu(this, appMenu = true).preview(appearance, iconColor, previewStyle, palette, dark)
                     addView(card, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                         (320 * resources.displayMetrics.density).roundToInt(), Gravity.TOP))
                 }

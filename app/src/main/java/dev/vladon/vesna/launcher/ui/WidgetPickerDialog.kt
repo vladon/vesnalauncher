@@ -3,10 +3,11 @@ package dev.vladon.vesna.launcher.ui
 import android.appwidget.AppWidgetProviderInfo
 import android.content.pm.LauncherActivityInfo
 import android.graphics.drawable.Drawable
-import android.icu.text.ListFormatter
+import android.icu.text.Collator
 import android.view.View
 import android.os.Process
 import android.widget.ImageView
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -28,6 +30,8 @@ import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -62,6 +66,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -73,11 +79,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.vladon.vesna.launcher.R
-import dev.vladon.vesna.launcher.settings.LauncherPalette
-import dev.vladon.vesna.launcher.settings.paletteColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -88,20 +94,32 @@ internal data class WidgetCatalogProvider(
     val icon: Lazy<Drawable?>,
     val widgets: List<WidgetPickerEntry>,
     val shortcuts: List<WidgetShortcutEntry> = emptyList(),
-)
+    val localShortcuts: List<LocalShortcutEntry> = emptyList(),
+) {
+    val shortcutCount: Int get() = shortcuts.size + localShortcuts.size
+}
 
 internal data class WidgetPickerEntry(
     val info: AppWidgetProviderInfo,
     val widgetLabel: String,
-    val spanText: String,
-)
+    val spans: Pair<Int, Int>,
+    val description: String? = null,
+) {
+    val spanText: String get() = "${spans.first} × ${spans.second}"
+    val previewWidthDp: Int get() = (spans.first.coerceIn(1, 4) * 80).coerceAtLeast(120)
+}
 
 internal data class WidgetShortcutEntry(val info: LauncherActivityInfo, val label: String, val icon: Lazy<Drawable?>)
 
-/**
- * Case-insensitive label containment over [query] trimmed; the empty query
- * keeps everything. [labels] returns the widget and provider labels (#149).
- */
+private fun String.matchesCatalogQuery(query: String): Boolean {
+    for (start in 0..length - query.length) {
+        if ((start == 0 || !this[start - 1].isLetterOrDigit()) &&
+            startsWith(query, startIndex = start, ignoreCase = true)
+        ) return true
+    }
+    return false
+}
+
 internal fun <T> filterByLabels(
     items: List<T>,
     query: String,
@@ -111,19 +129,31 @@ internal fun <T> filterByLabels(
     if (trimmed.isEmpty()) return items
     return items.filter {
         val (widgetLabel, providerLabel) = labels(it)
-        widgetLabel.contains(trimmed, ignoreCase = true) ||
-            providerLabel.contains(trimmed, ignoreCase = true)
+        widgetLabel.matchesCatalogQuery(trimmed) ||
+            providerLabel.matchesCatalogQuery(trimmed)
     }
 }
 
-internal fun filterWidgetCatalog(providers: List<WidgetCatalogProvider>, query: String): List<WidgetCatalogProvider> {
-    if (query.isBlank()) return providers
+internal fun filterWidgetCatalog(
+    providers: List<WidgetCatalogProvider>,
+    query: String,
+    localProvider: WidgetProviderKey?,
+): List<WidgetCatalogProvider> {
+    fun allowsLocal(provider: WidgetCatalogProvider) = localProvider != null &&
+        provider.userSerial == localProvider.userSerial && provider.packageName == localProvider.packageName
+    if (query.isBlank() && providers.none { it.localShortcuts.isNotEmpty() && !allowsLocal(it) }) return providers
     return providers.mapNotNull { provider ->
         val widgets = filterByLabels(provider.widgets, query) { it.widgetLabel to provider.label }
         val shortcuts = filterByLabels(provider.shortcuts, query) { it.label to provider.label }
-        if (widgets.isEmpty() && shortcuts.isEmpty()) null else provider.copy(widgets = widgets, shortcuts = shortcuts)
+        val local = if (allowsLocal(provider)) {
+            filterByLabels(provider.localShortcuts, query) { it.label to provider.label }
+        } else emptyList()
+        if (widgets.isEmpty() && shortcuts.isEmpty() && local.isEmpty()) null
+        else provider.copy(widgets = widgets, shortcuts = shortcuts, localShortcuts = local)
     }
 }
+
+private val CollapsedCatalogHeight = 94.dp
 
 @Composable
 internal fun WidgetCatalog(
@@ -133,38 +163,39 @@ internal fun WidgetCatalog(
     onPick: (AppWidgetProviderInfo) -> Unit,
     onShortcut: (Long, LauncherActivityInfo) -> Unit,
     selectionEnabled: Boolean = true,
+    onLocalShortcut: ((LocalShortcut, View?) -> Unit)? = null,
     workRecovery: WidgetWorkRecovery? = null,
 ) {
-    val context = LocalContext.current
-    val colors = if (overviewUsesDarkSystemPalette(context)) context.paletteColors(LauncherPalette.SYSTEM).dark else MaterialTheme.colorScheme
-    MaterialTheme(colorScheme = colors) {
-        if (providers == null) {
-            val colors = MaterialTheme.colorScheme
-            Box(
-                Modifier.fillMaxWidth()
-                    .then(if (expanded) Modifier.fillMaxHeight() else Modifier.heightIn(min = 88.dp, max = 88.dp)
-                        .clickable(role = Role.Button, onClick = onExpand))
-                    .clip(RoundedCornerShape(26.dp))
-                    .background(colors.surfaceContainerHighest),
-                contentAlignment = Alignment.Center,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.widget_picker_loading), color = colors.onSurface,
-                        style = MaterialTheme.typography.bodyMedium)
-                }
+    if (providers == null) {
+        val colors = MaterialTheme.colorScheme
+        Box(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                .then(if (expanded) Modifier.fillMaxHeight() else Modifier.height(CollapsedCatalogHeight)
+                    .clickable(role = Role.Button, onClick = onExpand))
+                .clip(RoundedCornerShape(26.dp))
+                .background(colors.surfaceContainerHighest),
+            contentAlignment = Alignment.Center,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.widget_picker_loading), color = colors.onSurface,
+                    style = MaterialTheme.typography.bodyMedium)
             }
-            return@MaterialTheme
         }
-        val personalSerial = remember(context) {
-            context.getSystemService(android.os.UserManager::class.java).getSerialNumberForUser(Process.myUserHandle())
-        }
-        val hasWorkProfile = workRecovery != null || remember(context, providers) {
-            accessibleWidgetProfiles(context).any { it != Process.myUserHandle() }
-        }
-        WidgetCatalogContent(providers, personalSerial, hasWorkProfile, expanded, onExpand, onPick, onShortcut, selectionEnabled, workRecovery)
+        return
     }
+    val context = LocalContext.current
+    val personalSerial = remember(context) {
+        context.getSystemService(android.os.UserManager::class.java).getSerialNumberForUser(Process.myUserHandle())
+    }
+    val hasWorkProfile = workRecovery != null || remember(context, providers) {
+        accessibleWidgetProfiles(context).any { it != Process.myUserHandle() }
+    }
+    WidgetCatalogContent(
+        providers, personalSerial, hasWorkProfile, expanded, onExpand, onPick, onShortcut,
+        selectionEnabled, onLocalShortcut, workRecovery,
+    )
 }
 
 @Composable
@@ -177,6 +208,7 @@ internal fun WidgetCatalogContent(
     onPick: (AppWidgetProviderInfo) -> Unit,
     onShortcut: (Long, LauncherActivityInfo) -> Unit,
     selectionEnabled: Boolean = true,
+    onLocalShortcut: ((LocalShortcut, View?) -> Unit)? = null,
     workRecovery: WidgetWorkRecovery? = null,
 ) {
     var workTab by remember(hasWorkProfile, expanded || workRecovery == null) { mutableStateOf(false) }
@@ -184,20 +216,35 @@ internal fun WidgetCatalogContent(
     var personalQuery by remember(expanded) { mutableStateOf("") }
     var workQuery by remember(expanded) { mutableStateOf("") }
     val query = if (workTab) workQuery else personalQuery
-    var openPackage by remember(query, workTab) { mutableStateOf<WidgetProviderKey?>(null) }
-    val visible = if (recovery != null) emptyList() else remember(providers, query, workTab, personalSerial) {
-        filterWidgetCatalog(filterWidgetProfile(providers, personalSerial, workTab) { it.userSerial }, query)
+    var openPackage by remember(query, workTab) { mutableStateOf<String?>(null) }
+    val packageName = LocalContext.current.packageName
+    val visible = if (recovery != null) emptyList() else remember(providers, query, workTab, personalSerial, packageName, onLocalShortcut != null) {
+        val localProvider = if (!workTab && personalSerial >= 0 && onLocalShortcut != null) {
+            WidgetProviderKey(personalSerial, packageName)
+        } else null
+        filterWidgetCatalog(filterWidgetProfile(providers, personalSerial, workTab) { it.userSerial }, query, localProvider)
     }
     val colors = MaterialTheme.colorScheme
     val searching = query.isNotBlank()
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    fun updateQuery(text: String) {
+        if (workTab) workQuery = text else personalQuery = text
+    }
+    BackHandler(enabled = expanded && query.isNotEmpty()) {
+        focus.clearFocus()
+        updateQuery("")
+    }
 
     Column(Modifier.fillMaxWidth().then(if (expanded) Modifier.fillMaxHeight() else Modifier)) {
         if (expanded) {
-            if (recovery == null) CatalogSearch(query) { if (workTab) workQuery = it else personalQuery = it }
+            if (recovery == null) Box(Modifier.padding(horizontal = 16.dp)) {
+                CatalogSearch(query, ::updateQuery)
+            }
             if (hasWorkProfile && (!searching || recovery != null)) {
                 Spacer(Modifier.height(16.dp))
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp).selectableGroup(),
+                    Modifier.fillMaxWidth().padding(horizontal = 32.dp).selectableGroup(),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     listOf(
@@ -226,20 +273,36 @@ internal fun WidgetCatalogContent(
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-            } else {
-                Spacer(Modifier.height(12.dp))
             }
         }
         if (expanded && workTab && recovery == null) {
             Text(
                 text = stringResource(R.string.widget_picker_work_shortcuts_unavailable),
-                modifier = Modifier.padding(bottom = 8.dp).clip(RoundedCornerShape(8.dp)).background(colors.surfaceContainerHighest).padding(12.dp),
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp).clip(RoundedCornerShape(8.dp)).background(colors.surfaceContainerHighest).padding(12.dp),
                 color = colors.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
-        LazyColumn(
-            modifier = Modifier.fillMaxWidth().then(if (expanded) Modifier.weight(1f) else Modifier.heightIn(min = 88.dp, max = 88.dp)),
+        val listBounds = if (expanded) Modifier.weight(1f) else {
+            // Keep both lines visible above navigation when Android scales text.
+            val rowHeight = with(LocalDensity.current) { maxOf(CollapsedCatalogHeight, 24.dp + 24.sp.toDp() + 20.sp.toDp()) }
+            Modifier.height(rowHeight)
+        }
+        if (recovery == null && visible.isEmpty()) {
+            Box(Modifier.fillMaxWidth().then(listBounds).padding(horizontal = 24.dp), contentAlignment = Alignment.Center) {
+                Text(
+                    stringResource(if (searching) R.string.widget_picker_no_matches else R.string.widget_picker_empty),
+                    color = colors.onSurfaceVariant,
+                    style = MaterialTheme.typography.titleMedium,
+                    textAlign = TextAlign.Center,
+                )
+            }
+            return@Column
+        }
+        CatalogList(
+            state = remember(query, workTab, expanded) { LazyListState() },
+            searchGap = expanded && (!hasWorkProfile || searching),
+            modifier = Modifier.fillMaxWidth().then(listBounds),
         ) {
             if (recovery != null) {
                 item(key = "work-recovery") {
@@ -263,21 +326,18 @@ internal fun WidgetCatalogContent(
                         }
                     }
                 }
-            } else if (visible.isEmpty()) {
-                item(key = "empty") {
-                    Text(stringResource(R.string.widget_picker_empty), Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(colors.surfaceContainerHighest).padding(16.dp), color = colors.onSurface)
-                }
             }
             visible.forEachIndexed { index, provider ->
-                val providerKey = WidgetProviderKey(provider.userSerial, provider.packageName)
+                val providerKey = "provider:${provider.userSerial}:${provider.packageName}:${provider.widgets.isNotEmpty()}"
                 val open = expanded && openPackage == providerKey
-                val outerTop = if (!expanded || index == 0) 26.dp else 2.dp
-                val outerBottom = if (open) 0.dp else if (!expanded || index == visible.lastIndex) 26.dp else 2.dp
-                item(key = "provider:${provider.userSerial}:${provider.packageName}") {
+                val outerTop = if (index == 0) 26.dp else 2.dp
+                val outerBottom = if (open) 0.dp else if (index == visible.lastIndex) 26.dp else 2.dp
+                item(key = providerKey) {
                     ProviderHeader(
                         provider = provider,
                         searching = searching,
                         open = open,
+                        expanded = expanded,
                         modifier = Modifier
                             .padding(top = if (index == 0) 0.dp else 2.dp)
                             .vesnaFocusRing(radius = outerTop)
@@ -287,6 +347,7 @@ internal fun WidgetCatalogContent(
                             ))
                             .background(colors.surfaceContainerHighest),
                         toggle = {
+                            if (searching) keyboard?.hide()
                             if (!expanded) onExpand()
                             openPackage = if (open) null else providerKey
                         },
@@ -295,7 +356,7 @@ internal fun WidgetCatalogContent(
                 if (open) {
                     val childBottom = if (index == visible.lastIndex) 26.dp else 2.dp
                     provider.widgets.forEachIndexed { widgetIndex, entry ->
-                        val lastChild = widgetIndex == provider.widgets.lastIndex && provider.shortcuts.isEmpty()
+                        val lastChild = widgetIndex == provider.widgets.lastIndex && provider.shortcutCount == 0
                         item(key = "widget:${provider.userSerial}:${entry.info.provider.flattenToString()}") {
                             WidgetRow(
                                 entry,
@@ -308,6 +369,19 @@ internal fun WidgetCatalogContent(
                                     ))
                                     .background(colors.surfaceContainerHighest),
                             ) { onPick(entry.info) }
+                        }
+                    }
+                    if (provider.localShortcuts.isNotEmpty() && onLocalShortcut != null) {
+                        val bottom = if (provider.shortcuts.isEmpty()) childBottom else 0.dp
+                        item(key = "local:$providerKey") {
+                            LocalShortcutRow(
+                                entries = provider.localShortcuts,
+                                enabled = selectionEnabled,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(bottomStart = bottom, bottomEnd = bottom))
+                                    .background(colors.surfaceContainerHighest),
+                                onLocalShortcut = onLocalShortcut,
+                            )
                         }
                     }
                     val shortcutRows = provider.shortcuts.chunked(2)
@@ -337,11 +411,40 @@ internal fun WidgetCatalogContent(
     }
 }
 
+@Composable
+private fun CatalogList(
+    modifier: Modifier,
+    state: LazyListState,
+    searchGap: Boolean,
+    content: LazyListScope.() -> Unit,
+) {
+    Box(modifier) {
+        LazyColumn(
+            modifier = Modifier.matchParentSize(),
+            state = state,
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = if (searchGap) 12.dp else 0.dp),
+            content = content,
+        )
+        ListScrollIndicator(
+            state = state,
+            thumb = MaterialTheme.colorScheme.primary,
+            track = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+            thumbHeight = 52.dp,
+            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(8.dp),
+        )
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CatalogSearch(query: String, onQueryChange: (String) -> Unit) {
+internal fun CatalogSearch(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    hint: String = stringResource(R.string.widget_picker_search_hint),
+    placeholder: String = stringResource(R.string.widget_picker_search_placeholder),
+    height: Dp = 48.dp,
+) {
     val colors = MaterialTheme.colorScheme
-    val hint = stringResource(R.string.widget_picker_search_hint)
     val focus = LocalFocusManager.current
     val editorFocus = remember { FocusRequester() }
     var editorFocused by remember { mutableStateOf(false) }
@@ -350,7 +453,7 @@ private fun CatalogSearch(query: String, onQueryChange: (String) -> Unit) {
     BasicTextField(
         value = query,
         onValueChange = onQueryChange,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+        modifier = Modifier.fillMaxWidth().heightIn(min = height)
             .focusRequester(editorFocus)
             .onFocusChanged { editorFocused = it.isFocused }
             .clip(CircleShape)
@@ -363,7 +466,7 @@ private fun CatalogSearch(query: String, onQueryChange: (String) -> Unit) {
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
         decorationBox = { innerTextField ->
-            Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.heightIn(min = height), verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     painterResource(R.drawable.ic_search),
                     contentDescription = null,
@@ -373,7 +476,8 @@ private fun CatalogSearch(query: String, onQueryChange: (String) -> Unit) {
                 Spacer(Modifier.width(8.dp))
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     if (query.isEmpty()) {
-                        Text(hint, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge,
+                        Text(placeholder, color = colors.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodyLarge,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     innerTextField()
@@ -385,7 +489,7 @@ private fun CatalogSearch(query: String, onQueryChange: (String) -> Unit) {
                             if (clearFocused) editorFocus.requestFocus()
                             onQueryChange("")
                         },
-                        modifier = Modifier.onFocusChanged { clearFocused = it.isFocused }
+                        modifier = Modifier.size(48.dp).onFocusChanged { clearFocused = it.isFocused }
                             .then(if (clearFocused && keyboardNavigation) Modifier.border(2.dp, colors.onSurfaceVariant, CircleShape) else Modifier),
                     ) {
                         Icon(
@@ -407,6 +511,7 @@ private fun ProviderHeader(
     provider: WidgetCatalogProvider,
     searching: Boolean,
     open: Boolean,
+    expanded: Boolean,
     modifier: Modifier,
     toggle: () -> Unit,
 ) {
@@ -424,17 +529,23 @@ private fun ProviderHeader(
     ) {
         CatalogImage(icon, Modifier.size(44.dp))
         Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
-            Text(provider.label, color = colors.onSurface, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                provider.label, color = colors.onSurface, style = MaterialTheme.typography.bodyLarge,
+                maxLines = if (expanded && LocalConfiguration.current.fontScale > 1f) 2 else 1, overflow = TextOverflow.Ellipsis,
+            )
             val subtitle = if (searching) {
                 val locale = LocalConfiguration.current.locales[0]
-                remember(provider.widgets, provider.shortcuts, locale) {
-                    ListFormatter.getInstance(locale).format(
-                        provider.widgets.map { it.widgetLabel } + provider.shortcuts.map { it.label }
-                    )
+                remember(provider.widgets, provider.shortcuts, provider.localShortcuts, locale) {
+                    val names = ArrayList<String>(provider.widgets.size + provider.shortcutCount)
+                    provider.widgets.mapTo(names) { it.widgetLabel }
+                    provider.shortcuts.mapTo(names) { it.label }
+                    provider.localShortcuts.mapTo(names) { it.label }
+                    if (names.size > 1) names.sortWith(Collator.getInstance(locale))
+                    names.joinToString(", ")
                 }
             } else {
                 val widgetCount = provider.widgets.size
-                val shortcutCount = provider.shortcuts.size
+                val shortcutCount = provider.shortcutCount
                 val widgets = if (widgetCount > 0) pluralStringResource(R.plurals.widget_picker_count, widgetCount, widgetCount) else null
                 val shortcuts = if (shortcutCount > 0) pluralStringResource(R.plurals.widget_picker_shortcut_count, shortcutCount, shortcutCount) else null
                 if (widgets != null && shortcuts != null) stringResource(R.string.widget_picker_counts, widgets, shortcuts)
@@ -472,12 +583,12 @@ private fun WidgetRow(entry: WidgetPickerEntry, providerIcon: Lazy<Drawable?>, e
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            val maxPreviewWidth = maxWidth.coerceAtMost(304.dp).coerceAtLeast(1.dp)
+            val maxPreviewWidth = maxWidth.coerceAtMost(entry.previewWidthDp.dp).coerceAtLeast(1.dp)
             val imageWidth = preview?.intrinsicWidth ?: 0
             val imageHeight = preview?.intrinsicHeight ?: 0
             val hasSize = isPreview && imageWidth > 0 && imageHeight > 0
             val width = if (hasSize) {
-                minOf(maxPreviewWidth, 304.dp * imageWidth.toFloat() / imageHeight.toFloat())
+                minOf(maxPreviewWidth, 424.dp * imageWidth.toFloat() / imageHeight.toFloat())
             } else if (isPreview) maxPreviewWidth else minOf(maxPreviewWidth, 56.dp)
             val height = if (hasSize) {
                 width * imageHeight.toFloat() / imageWidth.toFloat()
@@ -495,6 +606,15 @@ private fun WidgetRow(entry: WidgetPickerEntry, providerIcon: Lazy<Drawable?>, e
             style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
         Text(entry.spanText, Modifier.fillMaxWidth(), color = colors.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
+        entry.description?.let {
+            Text(
+                it,
+                Modifier.fillMaxWidth(),
+                color = colors.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+                textAlign = TextAlign.Center,
+            )
+        }
     }
 }
 

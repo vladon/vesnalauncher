@@ -45,7 +45,7 @@ internal class LauncherSearchPreferences(context: Context, private val upgradedI
         set(value) = prefs.edit { putBoolean(PRIVATE_KEYBOARD, value) }
 
     companion object {
-        private const val MODE = "launcher_search_mode"
+        internal const val MODE = "launcher_search_mode"
         private const val LIMIT_APPS = "launcher_search_limit_apps_to_one_row"
         const val FOLDERS = "launcher_search_folders_enabled"
         private const val MICRORESULTS = "launcher_search_microresults_enabled"

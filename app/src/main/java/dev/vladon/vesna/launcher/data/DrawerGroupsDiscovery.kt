@@ -10,6 +10,8 @@ import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
 import android.os.Process
 import android.os.UserManager
+import android.provider.Telephony
+import android.telecom.TelecomManager
 import androidx.core.content.IntentCompat
 import dev.vladon.vesna.launcher.apps.AppKey
 import dev.vladon.vesna.launcher.apps.LauncherApp
@@ -18,10 +20,37 @@ import kotlinx.coroutines.delay
 /** A null category is unclassified, not an inferred personal interest. */
 internal fun drawerSmartCategory(category: Int): DrawerSmartCategory? = when (category) {
     ApplicationInfo.CATEGORY_GAME -> DrawerSmartCategory.GAMES
-    ApplicationInfo.CATEGORY_AUDIO, ApplicationInfo.CATEGORY_VIDEO, ApplicationInfo.CATEGORY_IMAGE -> DrawerSmartCategory.ENTERTAINMENT
+    ApplicationInfo.CATEGORY_AUDIO, ApplicationInfo.CATEGORY_VIDEO -> DrawerSmartCategory.ENTERTAINMENT
     ApplicationInfo.CATEGORY_SOCIAL -> DrawerSmartCategory.SOCIAL
     ApplicationInfo.CATEGORY_MAPS -> DrawerSmartCategory.TRAVEL
     else -> null
+}
+
+internal class DrawerCategoryResolver(
+    private val personalSerial: Long?,
+    private val dialerPackage: String?,
+    private val smsPackage: String?,
+) {
+    fun resolve(key: AppKey, category: Int, flags: Int): DrawerSmartCategory? {
+        if (key.userSerial == personalSerial &&
+            (key.packageName == dialerPackage || key.packageName == smsPackage)
+        ) return DrawerSmartCategory.SOCIAL
+        if (category == ApplicationInfo.CATEGORY_SOCIAL && flags and ApplicationInfo.FLAG_HAS_CODE == 0) return null
+        return drawerSmartCategory(category)
+    }
+}
+
+private fun drawerCategoryResolver(context: Context, personalSerial: Long?): DrawerCategoryResolver {
+    val pm = context.packageManager
+    val telecom = if (Build.VERSION.SDK_INT >= 33) PackageManager.FEATURE_TELECOM else PackageManager.FEATURE_TELEPHONY
+    val messaging = if (Build.VERSION.SDK_INT >= 33) PackageManager.FEATURE_TELEPHONY_MESSAGING else PackageManager.FEATURE_TELEPHONY
+    return DrawerCategoryResolver(
+        personalSerial,
+        dialerPackage = if (pm.hasSystemFeature(telecom)) {
+            context.getSystemService(TelecomManager::class.java)?.defaultDialerPackage
+        } else null,
+        smsPackage = if (pm.hasSystemFeature(messaging)) Telephony.Sms.getDefaultSmsPackage(context) else null,
+    )
 }
 
 internal data class DrawerGroupDiscovery(
@@ -381,6 +410,12 @@ internal fun discoverDrawerGroups(
         null
     }
     if (launcher == null || users == null) return DrawerGroupDiscovery(result, false, observed, before.availableSerials)
+    val resolver = try {
+        drawerCategoryResolver(context, before.personalSerial)
+    } catch (_: RuntimeException) {
+        // A failed platform lookup is not evidence that the user cleared their defaults.
+        return DrawerGroupDiscovery(result, false, observed, before.availableSerials)
+    }
     val categories = HashMap<Pair<String, Long>, DrawerSmartCategory?>()
     var complete = true
     for (app in apps) {
@@ -415,7 +450,7 @@ internal fun discoverDrawerGroups(
                     complete = false
                     categories[packageUser] = null
                 } else {
-                    categories[packageUser] = drawerSmartCategory(info.category)
+                    categories[packageUser] = resolver.resolve(key, info.category, info.flags)
                 }
             }
         }

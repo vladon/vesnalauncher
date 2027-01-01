@@ -241,7 +241,7 @@ class PinIconPersistenceTest {
     fun personalSnapshotRoundTripsIconsWithoutWorkOrLegacyData(): Unit = runBlocking {
         val db = open()
         val name = "pin-icon-backup-${UUID.randomUUID()}"
-        val repository = WorkspaceRepository(db.workspaceItemDao(), db, db.folderDao(), context.getSharedPreferences(name, Context.MODE_PRIVATE))
+        val repository = WorkspaceRepository(db.workspaceItemDao(), db, db.folderDao(), context.getSharedPreferences(name, Context.MODE_PRIVATE), personalProfileSerial = { 0L })
         try {
             val dao = db.workspaceItemDao()
             dao.insert(item(0, icon = clock))
@@ -250,7 +250,8 @@ class PinIconPersistenceTest {
             dao.insert(item(4, serial = 10, pkg = "private.work", icon = phone))
             val exported = repository.exportLayout()
             val json = exported.toJson()
-            assertTrue(json.contains("\"version\":9"))
+            assertTrue(json.contains("\"version\":11"))
+            assertTrue(exported.copy(drawerOverrides = null).toJson().contains("\"version\":9"))
             assertFalse(json.contains("private.work"))
             assertFalse(json.contains("\"phone\""))
             assertFalse(json.contains("legacyIntentUri"))
@@ -268,7 +269,10 @@ class PinIconPersistenceTest {
             assertNull(legacyRow.iconOverride)
             assertNull(legacyRow.configuredToken)
             assertEquals(phone, rows.single { it.userSerial == 10L }.iconOverride)
-            val old = json.replace("\"version\":9", "\"version\":8")
+            val old = org.json.JSONObject(json).apply {
+                remove("drawerOverrides")
+                put("version", 8)
+            }.toString()
             assertThrows(LayoutSnapshotException::class.java) { LayoutSnapshot.fromJson(old) }
             val malformed = json.replace("\"clock\"", "\"not-an-icon\"")
             assertThrows(LayoutSnapshotException::class.java) { LayoutSnapshot.fromJson(malformed) }

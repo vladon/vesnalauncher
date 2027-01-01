@@ -173,6 +173,10 @@ class AppIconView @JvmOverloads constructor(
         val uncappedHeight = artwork.height
         var widthLimit = (MeasureSpec.getSize(widthMeasureSpec) - paddingLeft - paddingRight).coerceAtLeast(0)
         if (orientation == HORIZONTAL && MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED && labelView.visibility != GONE) {
+            for (i in 2 until childCount) {
+                val action = getChildAt(i)
+                if (action.visibility != GONE) widthLimit -= action.layoutParams.width.coerceAtLeast(0)
+            }
             val margin = (labelView.layoutParams as MarginLayoutParams).marginStart
             widthLimit = (widthLimit - margin).coerceAtLeast(0)
             if (labelView.visibility == VISIBLE) {
@@ -366,11 +370,18 @@ class AppIconView @JvmOverloads constructor(
     internal fun keepDefaultTileHeight() {
         keepsDefaultHeight = true
         gravity = Gravity.CENTER
+        // Adjacent tiles share one gap between their labels.
+        val inset = (labelGap + 1) / 2
+        setPaddingRelative(inset, paddingTop, inset, paddingBottom)
+        labelView.setPaddingRelative(0, labelView.paddingTop, 0, labelView.paddingBottom)
     }
 
     internal fun useDrawerListRow() {
         val density = resources.displayMetrics.density
         orientation = HORIZONTAL
+        iconView.layoutParams = (iconView.layoutParams as LayoutParams).apply {
+            gravity = Gravity.CENTER_VERTICAL
+        }
         gravity = Gravity.CENTER_VERTICAL or Gravity.START
         minimumHeight = (64 * density + 0.5f).toInt()
         val inset = (16 * density + 0.5f).toInt()
