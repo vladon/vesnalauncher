@@ -3,6 +3,9 @@ package dev.vladon.vesna.launcher.workspace
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import dev.vladon.vesna.launcher.data.GestureTargetStore
+import dev.vladon.vesna.launcher.data.DrawerAppOverrideEntity
+import dev.vladon.vesna.launcher.data.WidgetEntity
+import dev.vladon.vesna.launcher.data.WorkspaceStateEntity
 import dev.vladon.vesna.launcher.data.NovaBackupReader
 import dev.vladon.vesna.launcher.data.NovaBackupImport
 import dev.vladon.vesna.launcher.data.NovaFavoriteRow
@@ -26,6 +29,7 @@ import dev.vladon.vesna.launcher.data.LayoutSnapshot
 import dev.vladon.vesna.launcher.data.LauncherDatabase
 import dev.vladon.vesna.launcher.data.PinSnapshot
 import dev.vladon.vesna.launcher.settings.GestureAction
+import dev.vladon.vesna.launcher.settings.WorkspacePreferences
 import dev.vladon.vesna.launcher.workspace.LayoutRestoreAttempt
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -49,6 +53,8 @@ class LayoutTransferTest {
 
     private lateinit var db: LauncherDatabase
     private lateinit var repo: WorkspaceRepository
+    private val prefsName = "layout-transfer-qa-${java.util.UUID.randomUUID()}"
+    private lateinit var workspace: WorkspacePreferences
     private lateinit var secretName: String
     private lateinit var targetStore: GestureTargetStore
 
@@ -59,10 +65,8 @@ class LayoutTransferTest {
             .addCallback(LauncherDatabase.DEFAULT_PAGE_SEED_CALLBACK)
             .allowMainThreadQueries()
             .build()
-        val prefs = context.getSharedPreferences(
-            "layout-transfer-qa-${java.util.UUID.randomUUID()}",
-            Context.MODE_PRIVATE,
-        )
+        val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+        workspace = WorkspacePreferences(prefs)
         secretName = "layout-targets-${java.util.UUID.randomUUID()}"
         targetStore = GestureTargetStore(context.getSharedPreferences(secretName, Context.MODE_PRIVATE)) { it == 0L }
         repo = WorkspaceRepository(
@@ -75,6 +79,7 @@ class LayoutTransferTest {
     fun tearDown() {
         db.close()
         ApplicationProvider.getApplicationContext<Context>().deleteSharedPreferences(secretName)
+        ApplicationProvider.getApplicationContext<Context>().deleteSharedPreferences(prefsName)
     }
 
     private fun protectedAction(action: FolderAction): String = requireNotNull(targetStore.protect(requireNotNull(action.toFolderActionStorage())))
@@ -1170,6 +1175,85 @@ class LayoutTransferTest {
         assertNull(db.folderDao().getById(folder.id))
         assertTrue(dao.getAll().all { it.restoredPending })
         assertEquals(setOf("workspace", "dock"), dao.getAll().map { it.packageName }.toSet())
+    }
+
+    @Test
+    fun pendingSetupDefersSeedingAndNewAppPlacementUntilFinished() = runBlocking {
+        workspace.initializeDefaults(upgradedInstall = false)
+        workspace.pinNewApps = true
+        val apps = listOf(app("candidate"))
+        assertFalse(repo.seedOrAdopt(apps))
+        repo.pinNewlyInstalledApp(app("new"))
+        assertTrue(db.workspaceItemDao().getAll().isEmpty())
+        assertTrue(repo.canOfferSetup())
+        workspace.finishSetup()
+        assertFalse(repo.canOfferSetup())
+        assertTrue(repo.seedOrAdopt(apps))
+        assertEquals("candidate", db.workspaceItemDao().getAll().single().packageName)
+    }
+
+    @Test
+    fun confirmedFirstRunRestorePreventsAnotherRestoreAndSeedingEvenWhenEmpty() = runBlocking {
+        workspace.initializeDefaults(upgradedInstall = false)
+        val empty = snapshot(dock = emptyList(), pins = emptyList(), seeded = false)
+        repo.applyRestore(empty, firstRun = true)
+        assertSetupBlocked()
+        workspace.finishSetup()
+        assertFalse(repo.seedOrAdopt(listOf(app("candidate"))))
+        assertTrue(db.workspaceItemDao().getAll().isEmpty())
+        assertFalse(repo.isSeeded())
+    }
+
+    @Test
+    fun staleSetupCannotReplaceAnEarlyPinAndThePinIsAdopted() = runBlocking {
+        workspace.initializeDefaults(upgradedInstall = false)
+        assertTrue(repo.canOfferSetup())
+        assertTrue(repo.insertWorkspaceAt(app("early"), cell = 2, pageId = DEFAULT_WORKSPACE_PAGE_ID))
+        assertSetupBlocked()
+        assertFalse(repo.seedOrAdopt(listOf(app("candidate"))))
+        assertTrue(repo.isSeeded())
+        assertEquals("early", db.workspaceItemDao().getAll().single().packageName)
+    }
+
+    @Test
+    fun existingLayoutEditsBlockSetupEvenWithoutPins() = runBlocking {
+        workspace.initializeDefaults(upgradedInstall = false)
+        val folder = db.folderDao().insert(FolderEntity(title = "Tools", cellIndex = 2))
+        assertSetupBlocked()
+        db.folderDao().deleteById(folder)
+        val widget = db.widgetDao().insert(WidgetEntity(appWidgetId = 1, providerPackage = "test",
+            providerClass = "Widget", pageId = DEFAULT_WORKSPACE_PAGE_ID, cellIndex = 0))
+        assertSetupBlocked()
+        db.widgetDao().deleteById(widget)
+        val drawer = db.drawerAppOverrideDao()
+        drawer.put(DrawerAppOverrideEntity("test", "Main", 10L, "Custom", null))
+        assertSetupBlocked()
+        drawer.deleteForUser(10L)
+        assertTrue(repo.canOfferSetup())
+        repo.setDockGeometry(capacity = 4)
+        assertSetupBlocked()
+    }
+
+    @Test
+    fun seededOrInitializedStateAndExtraPagesBlockSetupEvenWhenEmpty() = runBlocking {
+        workspace.initializeDefaults(upgradedInstall = false)
+        val state = db.workspaceStateDao()
+        state.set(WorkspaceStateEntity(seeded = true))
+        assertSetupBlocked()
+        state.set(WorkspaceStateEntity(initialized = true))
+        assertSetupBlocked()
+        state.set(WorkspaceStateEntity())
+        assertTrue(repo.canOfferSetup())
+        requireNotNull(repo.createPage())
+        assertSetupBlocked()
+    }
+
+    private suspend fun assertSetupBlocked() {
+        assertFalse(repo.canOfferSetup())
+        try {
+            repo.applyRestore(snapshot(), firstRun = true)
+            throw AssertionError("Stale setup replaced the layout")
+        } catch (_: LayoutSnapshotException) { }
     }
 
     @Test

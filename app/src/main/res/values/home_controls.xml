@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <item type="id" name="first_run_setup" />
     <dimen name="home_control_target">48dp</dimen>
     <dimen name="home_control_gap">8dp</dimen>
     <dimen name="home_control_gutter">16dp</dimen>

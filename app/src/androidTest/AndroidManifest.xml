@@ -12,6 +12,14 @@
         </intent>
     </queries>
 
+    <instrumentation
+        android:name="androidx.test.runner.AndroidJUnitRunner"
+        android:targetPackage="dev.vladon.vesna.launcher">
+        <meta-data
+            android:name="listener"
+            android:value="dev.vladon.vesna.launcher.HomeFixtureListener" />
+    </instrumentation>
+
     <application>
         <activity
             android:name="dev.vladon.vesna.launcher.ui.DrawerEditFixtureActivity"

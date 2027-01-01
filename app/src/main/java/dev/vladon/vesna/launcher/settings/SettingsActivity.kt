@@ -87,6 +87,7 @@ import dev.vladon.vesna.launcher.workspace.DockPages
 import dev.vladon.vesna.launcher.workspace.FolderPin
 import dev.vladon.vesna.launcher.workspace.GridCanvas
 import dev.vladon.vesna.launcher.workspace.LayoutRestoreAttempt
+import dev.vladon.vesna.launcher.workspace.LayoutRestorePreview
 import dev.vladon.vesna.launcher.workspace.WorkspaceRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -600,29 +601,7 @@ class SettingsActivity : ComponentActivity() {
                         onExportLayout = { uriText -> exportLayout(workspaceRepository, uriText) },
                         onRestoreLayout = { uriText -> openRestore(workspaceRepository, uriText) },
                         onNovaRestoreLayout = { uriText -> openNovaRestore(workspaceRepository, uriText) },
-                        onConfirmRestore = { preview ->
-                            val controller = VesnaApplication.graph(this).controller
-                            var prepared = false
-                            try {
-                                controller.prepareForLayoutRestore()
-                                prepared = true
-                                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                                    val firstPage = workspaceRepository.applyRestore(
-                                        preview.snapshot,
-                                        preview.drawerOverrideProfileSerial,
-                                        preview.drawerOverridesBefore,
-                                    )
-                                    controller.onLayoutRestored(firstPage)
-                                }
-                                true
-                            } catch (e: LayoutSnapshotException) {
-                                false
-                            } catch (e: SQLiteException) {
-                                false
-                            } finally {
-                                if (prepared) controller.finishLayoutRestore()
-                            }
-                        },
+                        onConfirmRestore = { preview -> confirmLayoutRestore(preview) },
                         onResetSettings = ::resetSettings,
                         drawerLayoutMode = drawerLayoutMode,
                         onDrawerLayoutModeSelected = ::changeDrawerLayoutMode,
@@ -1094,13 +1073,28 @@ class SettingsActivity : ComponentActivity() {
         false
     }
 
-    /**
-     * Reads and validates a snapshot file for the restore preview. Any parse
-     * or validation failure maps to a rejection; the layout stays untouched
-     * until the previewed confirmation.
-     */
-    private suspend fun openRestore(repository: WorkspaceRepository, uriText: String): LayoutRestoreAttempt = try {
-        val snapshot = LayoutBackupReader.readJson { contentResolver.openInputStream(Uri.parse(uriText)) }
+}
+
+internal suspend fun Context.openRestore(repository: WorkspaceRepository, uriText: String): LayoutRestoreAttempt =
+    readLayoutRestore(repository, uriText, nova = false)
+
+internal suspend fun Context.openNovaRestore(repository: WorkspaceRepository, uriText: String): LayoutRestoreAttempt =
+    readLayoutRestore(repository, uriText, nova = true)
+
+private suspend fun Context.readLayoutRestore(
+    repository: WorkspaceRepository,
+    uriText: String,
+    nova: Boolean,
+): LayoutRestoreAttempt = withContext(Dispatchers.IO) {
+    try {
+        val open = { contentResolver.openInputStream(Uri.parse(uriText)) }
+        val snapshot = if (nova) {
+            NovaBackupReader.read(cacheDir, open = open).withLauncherComponents { pkg ->
+                packageManager.getLaunchIntentForPackage(pkg)?.component?.className
+            }
+        } else {
+            LayoutBackupReader.readJson(open = open)
+        }
         LayoutRestoreAttempt.Ready(
             repository.restorePreview(snapshot) { pkg ->
                 packageManager.getLaunchIntentForPackage(pkg) != null
@@ -1113,24 +1107,36 @@ class SettingsActivity : ComponentActivity() {
     } catch (e: Exception) {
         LayoutRestoreAttempt.Rejected()
     }
+}
 
-    /**
-     * Reads a Nova Launcher backup and maps it to a Vesna snapshot for the same
-     * previewed restore confirmation (#284). Rejections leave the layout untouched.
-     */
-    private suspend fun openNovaRestore(repository: WorkspaceRepository, uriText: String): LayoutRestoreAttempt = try {
-        val snapshot = NovaBackupReader.read(cacheDir) { contentResolver.openInputStream(Uri.parse(uriText)) }.withLauncherComponents { pkg -> packageManager.getLaunchIntentForPackage(pkg)?.component?.className }
-        LayoutRestoreAttempt.Ready(
-            repository.restorePreview(snapshot) { pkg ->
-                packageManager.getLaunchIntentForPackage(pkg) != null
+internal suspend fun Context.confirmLayoutRestore(
+    preview: LayoutRestorePreview,
+    firstRun: Boolean = false,
+): Boolean {
+    val graph = VesnaApplication.graph(this)
+    val controller = graph.controller
+    var prepared = false
+    return try {
+        controller.prepareForLayoutRestore()
+        prepared = true
+        withContext(kotlinx.coroutines.NonCancellable) {
+            val firstPage = withContext(Dispatchers.IO) {
+                graph.workspaceRepository.applyRestore(
+                    preview.snapshot,
+                    preview.drawerOverrideProfileSerial,
+                    preview.drawerOverridesBefore,
+                    firstRun = firstRun,
+                )
             }
-        )
+            controller.onLayoutRestored(firstPage)
+        }
+        true
     } catch (e: LayoutSnapshotException) {
-        LayoutRestoreAttempt.Rejected(e.message)
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        LayoutRestoreAttempt.Rejected()
+        false
+    } catch (e: SQLiteException) {
+        false
+    } finally {
+        if (prepared) controller.finishLayoutRestore()
     }
 }
 

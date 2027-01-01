@@ -157,6 +157,7 @@ import dev.vladon.vesna.launcher.settings.DrawerOpening
 import dev.vladon.vesna.launcher.settings.EXTRA_CARDS_FROM_SETTINGS
 import dev.vladon.vesna.launcher.settings.EXTRA_FEED_OVERFLOW_ORIGIN
 import dev.vladon.vesna.launcher.settings.FeedPreferences
+import dev.vladon.vesna.launcher.settings.FirstRunSetup
 import dev.vladon.vesna.launcher.settings.PopupMenuPreferences
 import dev.vladon.vesna.launcher.settings.HomeOrientation
 import dev.vladon.vesna.launcher.settings.GestureAction
@@ -1804,6 +1805,27 @@ class HomeActivity : ComponentActivity() {
                 }
             }
         }
+        if (workspacePreferences.setupPending) showFirstRunSetup()
+    }
+
+    private fun showFirstRunSetup() {
+        val host = ComposeView(this).apply { id = R.id.first_run_setup }
+        host.setContent {
+            VesnaTheme(dark = appliedThemeMode.isDark(isSystemInDarkTheme()), palette = palette) {
+                FirstRunSetup(workspacePreferences, drawerPreferences, appearance) {
+                    workspacePreferences.finishSetup()
+                    (host.parent as? ViewGroup)?.removeView(host)
+                    if (appearance.iconShape != iconShape) {
+                        requestThemeRecreation()
+                    } else {
+                        drawer.layoutMode = drawerPreferences.layoutMode
+                        controller.refreshCatalogue()
+                        maybeShowGestureHint()
+                    }
+                }
+            }
+        }
+        dragLayer.addView(host, 0, 0)
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
@@ -2422,7 +2444,7 @@ class HomeActivity : ComponentActivity() {
     private var gestureHintShown = false
 
     private fun maybeShowGestureHint() {
-        if (gestureHintShown) return
+        if (gestureHintShown || workspacePreferences.setupPending) return
         val prefs = getSharedPreferences("vesna_launcher", MODE_PRIVATE)
         if (prefs.getBoolean("gesture_hint_shown", false)) return
         gestureHintShown = true
@@ -2753,7 +2775,7 @@ class HomeActivity : ComponentActivity() {
         }
         if (fromSystemHome) {
             drawer.closeForHome()
-            if (repeatHome) dispatchHomeButton(drawerWasOpen)
+            if (repeatHome && !workspacePreferences.setupPending) dispatchHomeButton(drawerWasOpen)
         } else {
             drawer.close()
         }

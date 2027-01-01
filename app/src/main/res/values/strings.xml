@@ -1,6 +1,13 @@
 <resources>
     <string name="app_name">Vesna Launcher</string>
 
+    <string name="setup_title">Set up Vesna</string>
+    <string name="setup_skip">Skip setup</string>
+    <string name="setup_detail">Choose how your Home screen looks. You can change these options later in Settings.</string>
+    <string name="setup_start">Open Home</string>
+    <string name="setup_backup">Start from a backup</string>
+    <string name="setup_backup_detail">Preview a layout before restoring it with the choices above.</string>
+
     <!-- Default launcher prompt -->
     <string name="menu_set_default_home">Set as default launcher</string>
     <string name="settings_default_launcher">Default launcher</string>

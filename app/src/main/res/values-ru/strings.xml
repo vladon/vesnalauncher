@@ -1,6 +1,13 @@
 <resources>
     <string name="app_name">Vesna Launcher</string>
 
+    <string name="setup_title">Настройка Vesna</string>
+    <string name="setup_skip">Пропустить</string>
+    <string name="setup_detail">Выберите, как будет выглядеть главный экран. Позже эти параметры можно изменить в настройках.</string>
+    <string name="setup_start">На главный экран</string>
+    <string name="setup_backup">Из резервной копии</string>
+    <string name="setup_backup_detail">Перед восстановлением вы увидите макет. При восстановлении применятся и выбранные выше настройки.</string>
+
     <!-- Выбор лаунчера по умолчанию -->
     <string name="menu_set_default_home">Установить основным лаунчером</string>
     <string name="settings_default_launcher">Лаунчер по умолчанию</string>

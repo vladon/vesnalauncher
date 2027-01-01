@@ -503,22 +503,41 @@ class WorkspaceRepository(
         db.withTransaction { readWorkspaceState().seeded }
     }
 
+    private suspend fun hasWorkspaceContent(): Boolean =
+        dao.getAll().isNotEmpty() || folderDao.getAll().isNotEmpty() || widgetDao.count() != 0
+
+    internal suspend fun canOfferSetup(): Boolean = mutationMutex.withLock {
+        db.withTransaction { setupStillAvailable() }
+    }
+
+    /** Caller holds the mutation mutex and the same transaction as any restore. */
+    private suspend fun setupStillAvailable(): Boolean {
+        if (!workspacePreferences.setupPending) return false
+        val state = stateDao.get()
+        if (state != null && state != WorkspaceStateEntity()) return false
+        val page = db.workspacePageDao().getAll().singleOrNull() ?: return false
+        // Fresh Room databases have one default page and no saved grid row.
+        return page.id == DEFAULT_WORKSPACE_PAGE_ID && page.rank == 0 && gridDao.get() == null &&
+            !hasWorkspaceContent() && db.drawerAppOverrideDao().getAll().isEmpty()
+    }
+
     /**
-     * Seeds a fresh install with [items], or adopts a pre-existing layout without
+     * Seeds a fresh install with [apps], or adopts a pre-existing layout without
      * touching it. The emptiness check runs under [mutationMutex] together with
      * both outcomes, so a pin placed before the first seed completes can neither
      * be wiped by a racing seed nor adopted-as-is without the flag: the layout it
      * creates is kept and marked as seeded. Returns true when the layout was
-     * seeded, false when an existing layout was adopted.
+     * seeded, false when already initialized, adopted or awaiting setup.
      */
     suspend fun seedOrAdopt(apps: List<LauncherApp>): Boolean = mutationMutex.withLock {
         db.withTransaction {
             val state = readWorkspaceState()
             if (state.initialized) return@withTransaction false
-            if (dao.getAll().isNotEmpty() || folderDao.getAll().isNotEmpty() || db.widgetDao().count() != 0) {
+            if (state.seeded || hasWorkspaceContent()) {
                 stateDao.set(state.copy(seeded = true, initialized = true))
                 return@withTransaction false
             }
+            if (workspacePreferences.setupPending) return@withTransaction false
             val firstPageId = db.workspacePageDao().getAll().first().id
             val geometry = readDockGrid()
             dao.insertAll(SeedPlanner.plan(apps, geometry.toGrid(), geometry.dockCapacity).map {
@@ -933,7 +952,7 @@ class WorkspaceRepository(
     }
 
     private fun allowsAutomaticPlacement(): Boolean =
-        workspacePreferences.pinNewApps && !workspacePreferences.layoutLocked
+        !workspacePreferences.setupPending && workspacePreferences.pinNewApps && !workspacePreferences.layoutLocked
 
     private suspend fun insertWorkspaceApp(app: LauncherApp, cell: Int, pageId: Long) {
         dao.insert(pinEntity(app.key, Container.WORKSPACE, cell, pageId = pageId, publisherLabel = actionPinLabel(app)))
@@ -2223,12 +2242,14 @@ class WorkspaceRepository(
         snapshot: LayoutSnapshot,
         expectedDrawerProfileSerial: Long? = null,
         expectedDrawerOverrides: List<DrawerAppOverrideEntity>? = null,
+        firstRun: Boolean = false,
     ): Long = mutationMutex.withLock {
         withContext(NonCancellable) {
             ACTIVE_RESTORES.incrementAndGet()
             val firstRestoredPage = try {
                 val personalSerial = restoreSerial(snapshot)
                 db.withTransaction {
+                    if (firstRun && !setupStillAvailable()) throw LayoutSnapshotException("Workspace changed during setup")
                     val drawerSerial = personalSerial.takeIf { snapshot.drawerOverrides != null }
                     if (expectedDrawerProfileSerial != null && drawerSerial != expectedDrawerProfileSerial) {
                         throw LayoutSnapshotException("Personal profile changed")

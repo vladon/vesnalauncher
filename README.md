@@ -19,10 +19,17 @@
 
 ## Install
 
-Download the signed APK from [GitHub Releases](https://github.com/vladon/vesnalauncher/releases/latest),
-install it, and choose **Vesna Launcher** as your default Home app in Android
-Settings. See the [latest release](https://github.com/vladon/vesnalauncher/releases/latest)
-for download details and release notes.
+Download and install the signed APK from [GitHub Releases](https://github.com/vladon/vesnalauncher/releases/latest).
+Open Vesna to try it without changing your default Home app. To make it
+your default, choose **Vesna Launcher** in Android’s Home app settings.
+
+On a fresh install, choose where the Home search bar goes, how the app
+drawer scrolls and which shape to use for adaptive icons. **Open Home**
+applies your choices. **Skip setup** or Back keeps the defaults. You can
+also preview a Vesna layout or Nova backup. Confirming restores the layout
+and applies your choices; cancelling returns to setup. These options remain
+available in Settings. Updates don’t restart setup.
+
 The Android package name is `dev.vladon.vesna.launcher`.
 
 ## Features
