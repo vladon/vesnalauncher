@@ -227,7 +227,7 @@ product/privacy decision for condition-triggered content, including location
 and manual fallback. Contact opt-in and [notification badges](#adr-notif-1-notification-dot-badges-and-privacy)
 are separate decisions.
 
-**Daily hours for named cards (0.4.151).** Each card can have a local
+**Daily hours for named cards (0.4.152).** Each card can have a local
 start and end time, including overnight hours. Outside that window the
 card leaves the Feed and its search results. Its pinned actions also
 disappear from app search, but the app and the Cards editor remain
