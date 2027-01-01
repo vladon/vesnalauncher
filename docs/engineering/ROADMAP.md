@@ -6,6 +6,47 @@ No new feature is scheduled. The [backlog](BACKLOG.md) owns item status and
 scope; the [traceability matrix](REQUIREMENTS_TRACEABILITY.md) links behavior
 to evidence. A shipped feature does not imply full research conformance.
 
+## Next verification
+
+**Recommended: check drawer edits across a signed upgrade and file restore.**
+On an Android 15 emulator with Personal and Work copies of the same app,
+give each a different drawer name and icon in v0.4.151. Upgrade to v0.4.152
+and check both copies and their Home pins after restart. Then use
+[Export layout and Restore layout](BACKLOG.md#eng-106-backuprestore-policy):
+
+- **Format 10:** Export from v0.4.150 with a folder’s **Jump to page**
+  action pointing to an existing page. Other layouts can produce older
+  formats. Restoring this file should leave both profiles’ drawer edits intact.
+- **Format 11:** Export from v0.4.152 and confirm the file contains only
+  Personal drawer edits. Change both profiles’ edits, then restore. Only
+  Personal edits should revert. Repeat with an empty list of drawer edits:
+  only Personal edits should clear.
+
+This checks user-selected files, not Android device transfer.
+
+## Recent release verification
+
+- [v0.4.151](https://github.com/vladon/vesnalauncher/releases/tag/v0.4.151)
+  added per-profile drawer names and icons, a movable Home search widget
+  and shortcut placement from the widget picker. The [final PR #320 run](https://github.com/vladon/vesnalauncher/pull/320#issuecomment-8284500059)
+  passed 238 targeted tests on an Android 15 emulator. It did not use a real
+  managed profile or return a pending shortcut result across an APK upgrade.
+- **v0.4.152** was the first release with daily hours for named Feed cards.
+  [PR #322](https://github.com/vladon/vesnalauncher/pull/322) passed 13 unit
+  tests and 66 Android 15 emulator tests. With a search open, an overnight
+  card appeared at 21:00 and disappeared at 09:00. Changing time zones
+  refreshed the results. Outside those hours, Home and drawer search kept
+  the app and edit control but hid the card’s actions. Editor checks covered
+  Light and Dark, keyboard navigation, Russian at 200% text and RTL.
+
+**Signed upgrades to v0.4.152.** After the [version update](https://github.com/vladon/vesnalauncher/pull/323),
+the [release workflow](https://github.com/vladon/vesnalauncher/actions/runs/53167135144)
+verified the APK signature and reproducibility. Separate in-place upgrades
+from v0.4.150 and v0.4.151 on an API 35 emulator kept Vesna as default Home
+and preserved each existing card with Clock and Camera, editable and visible
+all day. A new 09:00–17:00 schedule survived restart and hid the card at
+17:00. Local evidence: `EVI-FEED-DAILY-HOURS-151/integration-320`.
+
 ## Deferred verification
 
 - **Paired-device transfer** remains unverified and does not block other
@@ -104,7 +145,7 @@ The phone had one Android user and no bound Vesna widgets.
 
 | Area | Decision or prerequisite |
 | --- | --- |
-| [ENG-105: condition-triggered cards](BACKLOG.md#eng-105-cards-surface) | Named Feed cards support optional daily hours as of 0.4.152. Location, a manual alternative and privacy limits still require a decision. |
+| [ENG-105: other card triggers](BACKLOG.md#eng-105-cards-surface) | Before adding location-based cards, decide what location data is needed, when it can be used and how the feature works without location access. |
 | [ENG-106: backup and reset](BACKLOG.md#eng-106-backuprestore-policy) | Review the separate [transfer snapshot proposal](../adr/0002-backup-and-privacy.md) before changing Android backup policy. A whole-launcher wipe would need separate scope, confirmation and recovery rules. Neither decision blocks the existing file export. |
 | [ENG-107: research](BACKLOG.md#eng-107-research-matrix-fix-ups-research-branch-not-trunk) | Compare the [original handoff](RESEARCH_HANDOFF.md#known-weaknesses-in-the-research-matrix) with the [later matrix](https://github.com/vladon/vesnalauncher/blob/abfaf600207e7addf1a0e265383904acd2b45f17/docs/clean-room/COVERAGE_MATRIX.md) before adopting a requirement. Resolve ambiguous IDs or missing scenarios on the research branch, then pin the evidence and agree on acceptance criteria. |
 
@@ -121,6 +162,7 @@ Update the backlog and traceability matrix with each change.
 | ENG-102 · Widgets | [Host lifecycle](verification/VESNA-QA-WIDGET-HOST-MECHANISM.md), [placement](verification/VESNA-QA-WIDGET-PLACEMENT.md), [removal with Undo](verification/VESNA-QA-WIDGET-REMOVAL.md) and [recovery for widgets with unverified ownership](https://github.com/vladon/vesnalauncher/pull/301). |
 | ENG-103 · Folders | [Drag-in and vertical scrolling](verification/VESNA-QA-ENG-103.md) remain available. [Folder pages](https://github.com/vladon/vesnalauncher/pull/288) now default to [horizontal scrolling unless configured otherwise](../../app/src/main/java/dev/vladon/vesna/launcher/settings/FolderPreferences.kt), with [RTL ordering](https://github.com/vladon/vesnalauncher/pull/297). |
 | ENG-104 · Settings | [Navigation and direct links](verification/VESNA-QA-SETTINGS-NAVIGATION.md), [Settings search](verification/VESNA-QA-SETTINGS-SEARCH.md) and [gesture bindings](verification/VESNA-QA-GESTURE-BINDINGS.md). In 0.4.149, [Reset settings](../../app/src/androidTest/java/dev/vladon/vesna/launcher/settings/SettingsResetTest.kt) restores preferences without removing the layout or saved content. |
+| ENG-105 · Feed | [Named cards](BACKLOG.md#eng-105-cards-surface) support app and shortcut actions and [optional daily hours](#recent-release-verification). Calendar and media use separate permissions and do not follow these schedules. |
 | ENG-106 · Layout portability | [File export and restore](verification/VESNA-QA-BACKUP-EXPORT.md), [Nova layout import](https://github.com/vladon/vesnalauncher/pull/287) and [restore safeguards for Work pins and widgets](https://github.com/vladon/vesnalauncher/pull/307). Android has separate [backup and transfer rules](../../app/src/main/res/xml/data_extraction_rules.xml). |
 | Appearance and notifications | [Icon pack switching](https://github.com/vladon/vesnalauncher/pull/292), [notification dots](verification/VESNA-QA-BADGE-DOTS.md) and [customization](https://github.com/vladon/vesnalauncher/pull/308). Vesna remains the default palette; System is optional. |
 | Search and Work profiles | [Typo-tolerant app search and large-text layouts](https://github.com/vladon/vesnalauncher/pull/310) in 0.4.146, then Work recovery in the drawer (0.4.147) and Android 15+ widget picker (0.4.148). |

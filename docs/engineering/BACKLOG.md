@@ -13,7 +13,7 @@ Status vocabulary: **proposed** (defined, not yet approved for implementation),
 Listing an item here implies no approval and no product/privacy decision; gates
 are named explicitly.
 
-**Planning snapshot — 2026-12-14, [v0.4.150](https://github.com/vladon/vesnalauncher/releases/tag/v0.4.150).**
+**Planning snapshot — 2027-01-01, [v0.4.152](https://github.com/vladon/vesnalauncher/releases/tag/v0.4.152).**
 No new feature is scheduled for the next release.
 The [engineering items](#engineering-work-items) and [candidate register](#candidate-register)
 separate shipped work from unresolved scope. Dated QA records and issue
@@ -175,7 +175,9 @@ remove the unavailable widget.
   in 0.4.113. Undo retains the binding until removal is final.
 - [#149](https://github.com/vladon/vesnalauncher/issues/149) records the
   searchable provider catalog (0.4.114) and move, resize and drag
-  (0.4.116–0.4.123). For Work recovery in the picker, see CAND-207 below.
+  (0.4.116–0.4.123). In 0.4.151 the [picker](https://github.com/vladon/vesnalauncher/pull/320)
+  added a movable search widget and Home shortcuts for launcher actions, app
+  screens, apps and folders. For Work recovery, see CAND-207 below.
 - The [platform probe](verification/VESNA-QA-WIDGET-PLATFORM.md) covered
   binding denial and orphan cleanup. The [ADR follow-up](../adr/0004-widget-host-lifecycle.md#legacy-widget-identity-decision)
   records targeted API 26/35 binding, configuration and migration checks.
@@ -223,7 +225,7 @@ Feed supports [named cards with app and shortcut actions](../../app/src/main/jav
 a [Calendar card](../../app/src/main/java/dev/vladon/vesna/launcher/ui/FeedCalendarCard.kt)
 with calendar permission and a [media card](../../app/src/main/java/dev/vladon/vesna/launcher/ui/FeedMediaCard.kt)
 with explicit consent and notification access. None of these settles the
-product/privacy decision for condition-triggered content, including location
+privacy decision for triggers beyond daily hours, including location
 and manual fallback. Contact opt-in and [notification badges](#adr-notif-1-notification-dot-badges-and-privacy)
 are separate decisions.
 
@@ -233,7 +235,7 @@ card leaves the Feed and its search results. Its pinned actions also
 disappear from app search, but the app and the Cards editor remain
 available. Existing cards stay visible all day. This does not schedule
 Calendar or media, change shortcut ownership, request location or run
-background jobs.
+background jobs. See [schedule and upgrade checks](ROADMAP.md#recent-release-verification).
 
 ### ENG-106: Backup/restore policy
 
@@ -249,7 +251,11 @@ distinguish three scopes:
   [Nova import](https://github.com/vladon/vesnalauncher/issues/284) reuses the
   restore flow. [#307](https://github.com/vladon/vesnalauncher/pull/307)
   preserves compatible destination work pins and widgets and rejects unsafe
-  restores. There is no launcher-managed cloud backup.
+  restores. Since [0.4.151](https://github.com/vladon/vesnalauncher/pull/320),
+  format 11 also replaces Personal drawer names and icons, even when the
+  list is empty. Work drawer edits stay on the device. Format 10 leaves
+  both profiles’ drawer edits untouched. See the [proposed signed check](ROADMAP.md#next-verification).
+  There is no launcher-managed cloud backup.
 - **Android backup and transfer** may include the database, settings and
   saved-layout artwork. Revision 1 ([#295](https://github.com/vladon/vesnalauncher/issues/295))
   added the icon cache to the allowlist. API 35 local transport restored
