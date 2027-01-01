@@ -63,6 +63,8 @@ import dev.vladon.vesna.launcher.settings.DrawerPreferences
 import dev.vladon.vesna.launcher.settings.FeedPreferences
 import dev.vladon.vesna.launcher.settings.LauncherSearchPreferences
 import dev.vladon.vesna.launcher.settings.MIN_STYLE_TEXT_CONTRAST
+import java.time.DayOfWeek
+import java.time.ZonedDateTime
 import dev.vladon.vesna.launcher.settings.MIN_STYLE_TEXT_TONE_DIFFERENCE
 import dev.vladon.vesna.launcher.settings.StyleSurface
 import dev.vladon.vesna.launcher.settings.SurfaceStylePreferences
@@ -213,7 +215,7 @@ internal class FeedView(
     private val activeQuery: String get() = if (stylePreferences.feedSearchEnabled) query.text.toString() else ""
     private val hasSearchQuery: Boolean get() = stylePreferences.feedSearchEnabled && query.text.isNotBlank()
     private var cards = store.load()
-    private var cardMinute = currentCardMinute()
+    private var cardTime = currentCardTime()
     private var appsByKey = emptyMap<AppKey, LauncherApp>()
     private var hiddenApps = emptySet<AppKey>()
     private var appSearch = AppSearch(emptyList())
@@ -469,6 +471,7 @@ internal class FeedView(
         card.hours?.let {
             putInt("startMinute", it.start)
             putInt("endMinute", it.end)
+            putIntArray("scheduledDays", it.days.map(DayOfWeek::getValue).toIntArray())
         }
     }
 
@@ -477,7 +480,12 @@ internal class FeedView(
         state.getString("name").orEmpty(),
         state.getParcelableArrayList<Bundle>("actions").orEmpty().map(::keyFromState),
         state.getBundle("featured")?.let(::keyFromState),
-        FeedCardHours.fromMinutes(state.getInt("startMinute", -1), state.getInt("endMinute", -1)),
+        FeedCardHours.fromMinutes(
+            state.getInt("startMinute", -1),
+            state.getInt("endMinute", -1),
+            state.getIntArray("scheduledDays")?.asSequence()?.mapNotNull { runCatching { DayOfWeek.of(it) }.getOrNull() }?.toSet()
+                ?: DayOfWeek.entries.toSet(),
+        ),
     )
 
     internal fun saveFeedState(): Bundle = Bundle().apply {
@@ -667,11 +675,10 @@ internal class FeedView(
 
     internal fun refreshCardHours() {
         if (detached || !feedResumed || editing || managing || mediaSettings) return
-        val previous = cardMinute
-        cardMinute = currentCardMinute()
-        if (previous == cardMinute) return
-        val needle = searchKey(activeQuery)
-        if (cards.any { it.visibleAt(previous) != it.visibleAt(cardMinute) && it.matches(needle) }) {
+        val previous = cardTime
+        cardTime = currentCardTime()
+        if (previous == cardTime) return
+        if (searchKey(activeQuery).isEmpty() && cards.any { it.visibleAt(previous) != it.visibleAt(cardTime) }) {
             renderResultsPreservingFocus()
         }
     }
@@ -688,7 +695,7 @@ internal class FeedView(
             managing -> refreshManagerPreservingFocus()
             !mediaSettings -> {
                 val needle = searchKey(activeQuery)
-                fun visibleCards(items: List<FeedCard>) = items.withIndex().filter { it.value.visibleAt(cardMinute) && it.value.matches(needle) }
+                fun visibleCards(items: List<FeedCard>) = items.withIndex().filter { cardVisibleForQuery(it.value, needle, cardTime) }
                 if (visibleCards(previous) != visibleCards(saved)) {
                     renderResultsPreservingFocus()
                 }
@@ -767,7 +774,7 @@ internal class FeedView(
                 }
             } else if (!managing && !mediaSettings) {
                 val needle = searchKey(activeQuery)
-                if (cards.any { it.visibleAt(cardMinute) && it.matches(needle) }) renderResultsPreservingFocus()
+                if (cards.any { cardVisibleForQuery(it, needle, cardTime) }) renderResultsPreservingFocus()
             }
         }
     }
@@ -1123,7 +1130,7 @@ internal class FeedView(
         searchExtras = null
         (mediaCard.parent as? android.view.ViewGroup)?.removeView(mediaCard)
         (calendarCard.parent as? android.view.ViewGroup)?.removeView(calendarCard)
-        cardMinute = currentCardMinute()
+        cardTime = currentCardTime()
         val rawQuery = activeQuery
         val needle = searchKey(rawQuery)
         if (needle.isEmpty()) {
@@ -1157,7 +1164,7 @@ internal class FeedView(
             }, margins(before = 6, after = 12))
             results.addView(mediaCard, margins(before = 8))
             results.addView(calendarCard, margins(before = 8))
-            cards.forEachIndexed { index, card -> if (card.visibleAt(cardMinute)) addResultCard(index, card) }
+            cards.forEachIndexed { index, card -> if (card.visibleAt(cardTime)) addResultCard(index, card) }
             results.addView(button(context.getString(R.string.feed_add_card), SURFACE, ACCENT) { editCard(null) }.feedPaint(FeedPaint.ADD),
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(48)).apply {
                     gravity = Gravity.CENTER_HORIZONTAL
@@ -1190,7 +1197,7 @@ internal class FeedView(
             matched = true
         }
         cards.forEachIndexed { index, card ->
-            if (card.visibleAt(cardMinute) && card.matches(needle)) {
+            if (cardVisibleForQuery(card, needle, cardTime)) {
                 addResultCard(index, card)
                 matched = true
             }
@@ -1208,6 +1215,9 @@ internal class FeedView(
         restoreResultFocus()
     }
 
+    private fun cardVisibleForQuery(card: FeedCard, needle: String, time: ZonedDateTime) =
+        card.matches(needle) && (needle.isNotEmpty() || card.visibleAt(time))
+
     private fun cardPanel() = column().apply {
         background = rounded(SURFACE, 16)
         setPaddingRelative(dp(12), dp(4), dp(12), dp(8))
@@ -1215,7 +1225,7 @@ internal class FeedView(
 
     private fun activeResult(panel: LinearLayout, card: FeedCard) =
         !detached && feedResumed && !editing && !managing && !mediaSettings &&
-            panel.parent === results && card.visibleAt(currentCardMinute())
+            panel.parent === results && cardVisibleForQuery(card, searchKey(activeQuery), currentCardTime())
 
     private fun addResultCard(index: Int, card: FeedCard) {
         val panel = cardPanel()

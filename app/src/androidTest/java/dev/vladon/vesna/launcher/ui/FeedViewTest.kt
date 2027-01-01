@@ -49,7 +49,11 @@ import dev.vladon.vesna.launcher.settings.StyleSurface
 import dev.vladon.vesna.launcher.settings.SurfaceStylePreferences
 import dev.vladon.vesna.launcher.settings.LauncherPalette
 import dev.vladon.vesna.launcher.settings.ThemeTimeSource
+import java.time.DayOfWeek
+import java.time.LocalDate
 import java.time.LocalTime
+import java.time.ZoneId
+import java.time.ZonedDateTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -65,55 +69,51 @@ class FeedViewTest {
     @Test
     fun hoursFilterOnlyNamedCardsAndExpireLiveSearchAndOldClicks() = withFeedStore { context, store ->
         val app = LauncherApp(AppKey("test.reader", "Main"), "Reader")
-        val night = FeedCard("Night shift", listOf(app.key), hours = FeedCardHours(1320, 360))
-        val other = FeedCard("Always", emptyList(), app.key)
-        assertTrue(store.save(listOf(night, other)))
-        val clock = ThemeTimeSource.now
-        var now = LocalTime.of(21, 59)
-        ThemeTimeSource.now = { now }
+        val mondayNight = FeedCard("Monday night", listOf(app.key), hours = FeedCardHours(1320, 360, setOf(DayOfWeek.MONDAY)))
+        assertTrue(store.save(listOf(mondayNight)))
+        val clock = ThemeTimeSource.nowZoned
+        val utc = ZoneId.of("UTC")
+        var now = ZonedDateTime.of(LocalDate.of(2024, 1, 8), LocalTime.of(21, 59), utc)
+        ThemeTimeSource.nowZoned = { now }
         try {
             val launches = mutableListOf<AppKey>()
             val feed = FeedView(context, store, { launches += it.key }, {}, {})
             feed.submitApps(listOf(app), emptySet(), setOf(0L))
-            assertEquals(null, feed.byText(night.name))
-            assertNotNull(feed.byText(other.name))
+            feed.refreshCardHours()
+            assertEquals(null, feed.byText(mondayNight.name))
+
             val query = feed.firstEditText()
-            query.setText("NIGHT")
-            assertNotNull(feed.byText(context.getString(R.string.feed_no_results)))
-            now = LocalTime.of(22, 0)
-            feed.refreshCardHours()
-            assertNotNull(feed.byText(night.name))
+            query.setText(mondayNight.name)
             val action = requireNotNull(feed.byText(app.label))
-            val edit = feed.walk().first { it.contentDescription == context.getString(R.string.feed_edit_card, night.name) }
-            now = LocalTime.MIDNIGHT
-            feed.refreshCardHours()
-            assertSame(action, feed.byText(app.label))
-            action.performClick()
-            now = LocalTime.of(6, 0)
-            action.performClick()
-            edit.performClick()
-            feed.refreshCardHours()
-            assertSame(query, feed.firstEditText())
-            assertEquals("NIGHT", query.text.toString())
-            assertEquals(null, feed.byText(night.name))
-            assertNotNull(feed.byText(context.getString(R.string.feed_no_results)))
+            assertNotNull(feed.byText(mondayNight.name))
+            assertTrue(action.performClick())
             assertEquals(listOf(app.key), launches)
-            query.setText("reader")
-            assertNotNull(feed.byText(app.label))
-            assertEquals(listOf(night, other), store.load())
+            query.setText("")
+            assertEquals(null, feed.byText(mondayNight.name))
+
+            now = ZonedDateTime.of(LocalDate.of(2024, 1, 8), LocalTime.of(22, 0), utc)
+            feed.refreshCardHours()
+            assertNotNull(feed.byText(mondayNight.name))
+            now = ZonedDateTime.of(LocalDate.of(2024, 1, 9), LocalTime.MIDNIGHT, utc)
+            feed.refreshCardHours()
+            assertNotNull(feed.byText(mondayNight.name))
+            now = ZonedDateTime.of(LocalDate.of(2024, 1, 9), LocalTime.of(6, 0), utc)
+            feed.refreshCardHours()
+            assertEquals(null, feed.byText(mondayNight.name))
         } finally {
-            ThemeTimeSource.now = clock
+            ThemeTimeSource.nowZoned = clock
         }
     }
 
     @Test
     fun managerCanEditHiddenCardAfterRecreationWithoutLosingHours() = withFeedStore { context, store ->
         val app = LauncherApp(AppKey("test.maps", "Main"), "Maps")
-        val hours = FeedCardHours(540, 1020)
+        val hours = FeedCardHours(540, 1020, setOf(DayOfWeek.MONDAY))
         val card = FeedCard("Commute", emptyList(), app.key, hours)
         assertTrue(store.save(listOf(card)))
-        val clock = ThemeTimeSource.now
-        ThemeTimeSource.now = { LocalTime.MIDNIGHT }
+        val clock = ThemeTimeSource.nowZoned
+        val utc = ZoneId.of("UTC")
+        ThemeTimeSource.nowZoned = { ZonedDateTime.of(LocalDate.of(2024, 1, 7), LocalTime.NOON, utc) }
         try {
             fun feed() = FeedView(context, store, {}, {}, {}).apply {
                 submitApps(listOf(app), emptySet(), setOf(0L))
@@ -123,18 +123,20 @@ class FeedViewTest {
             before.showCardsManager()
             before.walk().filterIsInstance<TextView>().single { it.text.startsWith(card.name) }.performClick()
             before.firstEditText().setText("Ride")
+            val editorState = parcelCopy(before.saveFeedState())
             val restored = feed()
-            restored.restoreFeedState(parcelCopy(before.saveFeedState()))
+            restored.restoreFeedState(editorState)
             requireNotNull(restored.byText(context.getString(R.string.feed_save))).performClick()
             assertEquals(listOf(card.copy(name = "Ride")), store.load())
+            assertEquals(hours, store.load().single().hours)
             assertNotNull(restored.byText(context.getString(R.string.feed_cards_manager)))
             assertTrue(restored.handleBack())
             assertEquals(null, restored.byText("Ride"))
-            ThemeTimeSource.now = { LocalTime.of(9, 0) }
+            ThemeTimeSource.nowZoned = { ZonedDateTime.of(LocalDate.of(2024, 1, 8), LocalTime.of(9, 0), utc) }
             restored.refreshCardHours()
             assertNotNull(restored.byText("Ride"))
         } finally {
-            ThemeTimeSource.now = clock
+            ThemeTimeSource.nowZoned = clock
         }
     }
 

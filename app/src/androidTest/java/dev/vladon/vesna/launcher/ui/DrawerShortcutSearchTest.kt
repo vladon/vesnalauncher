@@ -53,7 +53,11 @@ import dev.vladon.vesna.launcher.settings.LauncherSearchPreferences
 import dev.vladon.vesna.launcher.settings.SettingsActivity
 import dev.vladon.vesna.launcher.settings.ThemeTimeSource
 import java.io.File
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.ZoneId
 import java.time.LocalTime
+import java.time.ZonedDateTime
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -208,19 +212,44 @@ class DrawerShortcutSearchTest {
         val other = app("other", "Other")
         platform = FakePlatform(serial)
         open(LauncherSearchMode.IMMERSIVE, listOf(owner, maps, other))
-        val clock = ThemeTimeSource.now
+        val utc = ZoneId.of("UTC")
+        var now = ZonedDateTime.of(LocalDate.of(2024, 1, 7), LocalTime.of(9, 0), utc)
+        val zonedClock = ThemeTimeSource.nowZoned
         try {
-            ThemeTimeSource.now = { LocalTime.of(9, 0) }
+            ThemeTimeSource.nowZoned = { now }
             onDrawer { view ->
                 val store = FeedCards(view.context.getSharedPreferences("feed_cards", Context.MODE_PRIVATE))
                 assertTrue(store.save(listOf(
-                    FeedCard("Plans", listOf(maps.key), owner.key, FeedCardHours(540, 600)),
+                    FeedCard("Plans", listOf(maps.key), owner.key, FeedCardHours(540, 600, setOf(DayOfWeek.MONDAY))),
                     FeedCard("Duplicate", listOf(other.key), owner.key),
                 )))
                 view.onEditAppCard = { error("An action must not edit its card") }
                 view.closeOnLaunch = { false }
                 view.openSearch()
                 view.findViewById<EditText>(R.id.drawer_search).setText(owner.label)
+                view.refreshCardHours()
+                assertTrue("Monday-only actions stay hidden on Sunday", actions(view).isEmpty())
+                view.findViewById<EditText>(R.id.drawer_search).setText("Plans")
+            }
+            val heading = context.getString(R.string.feed_card_result_label, "Plans")
+            assertTrue(until {
+                var ready = false
+                onDrawer { view ->
+                    ready = actions(view).map { button -> button.text.toString() } == listOf(owner.label, maps.label) &&
+                        view.descendants.filterIsInstance<TextView>().any { it.text.toString() == heading }
+                }
+                ready
+            })
+            onDrawer { view ->
+                actions(view).single { it.text.toString() == maps.label }.performClick()
+                view.findViewById<EditText>(R.id.drawer_search).setText(owner.label)
+            }
+            onDrawer { view ->
+                now = ZonedDateTime.of(LocalDate.of(2024, 1, 8), LocalTime.of(8, 59), utc)
+                view.refreshCardHours()
+                assertTrue("Action stays hidden before its scheduled start", actions(view).isEmpty())
+                now = ZonedDateTime.of(LocalDate.of(2024, 1, 8), LocalTime.of(9, 0), utc)
+                view.refreshCardHours()
             }
             fun mapsShown() = until {
                 var shown = false
@@ -230,24 +259,46 @@ class DrawerShortcutSearchTest {
             assertTrue(mapsShown())
             onDrawer { view ->
                 val button = actions(view).single()
-                ThemeTimeSource.now = { LocalTime.of(9, 59) }
+                now = ZonedDateTime.of(LocalDate.of(2024, 1, 8), LocalTime.of(9, 59), utc)
                 view.refreshCardHours()
                 assertTrue(button === actions(view).single())
-                ThemeTimeSource.now = { LocalTime.of(10, 0) }
+                now = ZonedDateTime.of(LocalDate.of(2024, 1, 8), LocalTime.of(10, 0), utc)
                 button.performClick()
-                assertTrue(launchedApps.isEmpty())
+                assertEquals(listOf(maps.key), launchedApps)
                 view.refreshCardHours()
                 assertTrue("A duplicate must not take over", actions(view).isEmpty())
                 assertEquals(owner.label, view.findViewById<EditText>(R.id.drawer_search).text.toString())
-                ThemeTimeSource.now = { LocalTime.of(9, 0) }
+                now = ZonedDateTime.of(LocalDate.of(2024, 1, 8), LocalTime.of(9, 0), utc)
                 view.refreshCardHours()
             }
             assertTrue(mapsShown())
             onDrawer { actions(it).single().performClick() }
-            assertEquals(listOf(maps.key), launchedApps)
+            assertEquals(listOf(maps.key, maps.key), launchedApps)
         } finally {
-            ThemeTimeSource.now = clock
+            ThemeTimeSource.nowZoned = zonedClock
         }
+    }
+
+    @Test
+    fun hiddenOnlyMatchingCardDoesNotSuppressUniqueAppQuickLaunch() {
+        val owner = app("owner", "Planner")
+        val hidden = app("hidden", "Secret")
+        platform = FakePlatform(serial)
+        open(LauncherSearchMode.IMMERSIVE, listOf(owner, hidden), setOf(hidden.key))
+        onDrawer { view ->
+            val store = FeedCards(view.context.getSharedPreferences("feed_cards", Context.MODE_PRIVATE))
+            assertTrue(store.save(listOf(FeedCard(owner.label, listOf(hidden.key), hidden.key))))
+            view.openSearch()
+            val field = view.findViewById<EditText>(R.id.drawer_search)
+            field.setText(owner.label)
+        }
+        assertTrue(until {
+            var ready = false
+            onDrawer { view -> ready = entries(view).any { it is DrawerEntry.App && it.app.key == owner.key } }
+            ready
+        })
+        onDrawer { view -> typeEnter(view) }
+        assertEquals(listOf(owner.key), launchedApps)
     }
 
     @Test
