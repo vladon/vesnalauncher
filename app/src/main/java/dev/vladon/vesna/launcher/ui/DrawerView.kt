@@ -629,6 +629,8 @@ class DrawerView @JvmOverloads constructor(
     private var shortcutIconDensity = 0
     private var shortcutEpoch = 0L
     private var filterEpoch = 0L
+    private var scheduledActionCard: FeedCard? = null
+    private var cardActionsInHours = false
     private var renderedQuery: String? = null
     private var renderedScope: String? = null
     private var renderedSearch: Boolean? = null
@@ -1336,6 +1338,7 @@ class DrawerView @JvmOverloads constructor(
             return
         }
         filterEpoch++
+        scheduledActionCard = null
         val query = searchField.text?.toString().orEmpty()
         val queryChanged = renderedQuery != query || renderedScope != selectedTabId ||
             renderedSearch != isSearchOpen || renderedWindow != isWindowSearchOpen
@@ -1918,6 +1921,7 @@ class DrawerView @JvmOverloads constructor(
         shortcutUsage = null
         clearShortcutChips()
         filterEpoch++
+        scheduledActionCard = null
         providerCache.invalidate()
         searchActionsView.removeAllViews()
         searchActionsView.isVisible = false
@@ -2035,10 +2039,21 @@ class DrawerView @JvmOverloads constructor(
         if (image.tag === row && shortcutStillCurrent(row)) image.setImageDrawable(icon)
     }
 
+    internal fun refreshCardHours() {
+        val card = scheduledActionCard ?: return
+        if (!isOpen || obscuredByFeed || !hasWindowFocus()) return
+        if (card.visibleAt(currentCardMinute()) != cardActionsInHours) applyFilter(resetScroll = false)
+    }
+
     private fun addCardActions(featured: AppKey, snapshot: ShortcutSearchSnapshot?) {
         if (!isOpen || obscuredByFeed || !hasWindowFocus() || privacyRefreshPending || profileAccessPending) return
         val card = frequentApps.load().firstOrNull { it.featured == featured } ?: return
         if (card.actions.isEmpty()) return
+        if (card.hours != null) {
+            scheduledActionCard = card
+            cardActionsInHours = card.visibleAt(currentCardMinute())
+            if (!cardActionsInHours) return
+        }
         val epoch = filterEpoch
         val profiles = visibleProfileSerials()
         val tab = when (selectedTabId) {
@@ -2070,6 +2085,7 @@ class DrawerView @JvmOverloads constructor(
                 setTextColor(surfaceStyling.supportingTextColor)
                 setOnClickListener {
                     if (!isShown || !isOpen || obscuredByFeed || !hasWindowFocus() || epoch != filterEpoch ||
+                        !card.visibleAt(currentCardMinute()) ||
                         drawerGroups !== groupsStore.state.value || !isProfileCurrent(featured.userSerial) ||
                         !canUseApp(app) || frequentApps.load().firstOrNull { it.featured == featured } != card) return@setOnClickListener
                     if (shortcut == null) launchApp(app)

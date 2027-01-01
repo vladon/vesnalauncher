@@ -48,6 +48,8 @@ import dev.vladon.vesna.launcher.settings.StyleColorRole
 import dev.vladon.vesna.launcher.settings.StyleSurface
 import dev.vladon.vesna.launcher.settings.SurfaceStylePreferences
 import dev.vladon.vesna.launcher.settings.LauncherPalette
+import dev.vladon.vesna.launcher.settings.ThemeTimeSource
+import java.time.LocalTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -60,6 +62,82 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class FeedViewTest {
+    @Test
+    fun hoursFilterOnlyNamedCardsAndExpireLiveSearchAndOldClicks() = withFeedStore { context, store ->
+        val app = LauncherApp(AppKey("test.reader", "Main"), "Reader")
+        val night = FeedCard("Night shift", listOf(app.key), hours = FeedCardHours(1320, 360))
+        val other = FeedCard("Always", emptyList(), app.key)
+        assertTrue(store.save(listOf(night, other)))
+        val clock = ThemeTimeSource.now
+        var now = LocalTime.of(21, 59)
+        ThemeTimeSource.now = { now }
+        try {
+            val launches = mutableListOf<AppKey>()
+            val feed = FeedView(context, store, { launches += it.key }, {}, {})
+            feed.submitApps(listOf(app), emptySet(), setOf(0L))
+            assertEquals(null, feed.byText(night.name))
+            assertNotNull(feed.byText(other.name))
+            val query = feed.firstEditText()
+            query.setText("NIGHT")
+            assertNotNull(feed.byText(context.getString(R.string.feed_no_results)))
+            now = LocalTime.of(22, 0)
+            feed.refreshCardHours()
+            assertNotNull(feed.byText(night.name))
+            val action = requireNotNull(feed.byText(app.label))
+            val edit = feed.walk().first { it.contentDescription == context.getString(R.string.feed_edit_card, night.name) }
+            now = LocalTime.MIDNIGHT
+            feed.refreshCardHours()
+            assertSame(action, feed.byText(app.label))
+            action.performClick()
+            now = LocalTime.of(6, 0)
+            action.performClick()
+            edit.performClick()
+            feed.refreshCardHours()
+            assertSame(query, feed.firstEditText())
+            assertEquals("NIGHT", query.text.toString())
+            assertEquals(null, feed.byText(night.name))
+            assertNotNull(feed.byText(context.getString(R.string.feed_no_results)))
+            assertEquals(listOf(app.key), launches)
+            query.setText("reader")
+            assertNotNull(feed.byText(app.label))
+            assertEquals(listOf(night, other), store.load())
+        } finally {
+            ThemeTimeSource.now = clock
+        }
+    }
+
+    @Test
+    fun managerCanEditHiddenCardAfterRecreationWithoutLosingHours() = withFeedStore { context, store ->
+        val app = LauncherApp(AppKey("test.maps", "Main"), "Maps")
+        val hours = FeedCardHours(540, 1020)
+        val card = FeedCard("Commute", emptyList(), app.key, hours)
+        assertTrue(store.save(listOf(card)))
+        val clock = ThemeTimeSource.now
+        ThemeTimeSource.now = { LocalTime.MIDNIGHT }
+        try {
+            fun feed() = FeedView(context, store, {}, {}, {}).apply {
+                submitApps(listOf(app), emptySet(), setOf(0L))
+            }
+            val before = feed()
+            assertEquals(null, before.byText(card.name))
+            before.showCardsManager()
+            before.walk().filterIsInstance<TextView>().single { it.text.startsWith(card.name) }.performClick()
+            before.firstEditText().setText("Ride")
+            val restored = feed()
+            restored.restoreFeedState(parcelCopy(before.saveFeedState()))
+            requireNotNull(restored.byText(context.getString(R.string.feed_save))).performClick()
+            assertEquals(listOf(card.copy(name = "Ride")), store.load())
+            assertNotNull(restored.byText(context.getString(R.string.feed_cards_manager)))
+            assertTrue(restored.handleBack())
+            assertEquals(null, restored.byText("Ride"))
+            ThemeTimeSource.now = { LocalTime.of(9, 0) }
+            restored.refreshCardHours()
+            assertNotNull(restored.byText("Ride"))
+        } finally {
+            ThemeTimeSource.now = clock
+        }
+    }
+
     @Test
     fun cardNameSearchResolvesSavedProfileActionAndEditsPersist() = withFeedStore { context, store ->
         val personal = LauncherApp(AppKey("test.maps", "Maps"), "Maps")
@@ -167,7 +245,7 @@ class FeedViewTest {
         val personal = LauncherApp(AppKey("test.maps", "Main"), "Personal maps")
         val work = LauncherApp(personal.key.copy(userSerial = 12), "Work maps")
         val other = FeedCard("Personal", listOf(work.key), personal.key)
-        val match = FeedCard("Commute", listOf(personal.key), work.key)
+        val match = FeedCard("Commute", listOf(personal.key), work.key, FeedCardHours(1320, 360))
         store.save(listOf(other, match))
         val before = FeedView(context, store, {}, {}, {})
         before.submitApps(listOf(personal, work), emptySet(), setOf(0L, 12L))
@@ -190,7 +268,7 @@ class FeedViewTest {
         assertFalse(restored.handleBack())
 
         restored.showCardsManager()
-        assertTrue(requireNotNull(restored.byText("Office trip")).performClick())
+        assertTrue(requireNotNull(restored.byText("Office trip\n${requireNotNull(match.hours).summary(context)}")).performClick())
         assertTrue(restored.handleBack())
         assertNotNull(restored.byText(context.getString(R.string.feed_cards_manager)))
         assertEquals(1, closed)

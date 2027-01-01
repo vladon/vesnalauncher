@@ -1943,6 +1943,8 @@ class HomeActivity : ComponentActivity() {
     }
 
     internal fun onThemeTimeChanged() {
+        feed?.refreshCardHours()
+        drawer.refreshCardHours()
         autoLocation.update(appearance.themeMode == ThemeMode.AUTO && appearance.locationEnhancement)
         if (appearance.themeMode != themeMode || appearance.resolveTheme().nightOverride != appliedThemeMode.nightOverride) {
             requestThemeRecreation()

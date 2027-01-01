@@ -8,6 +8,14 @@
     <string name="feed_add_card">Добавить карточку</string>
     <string name="feed_card_details">Настройки карточки</string>
     <string name="feed_card_name">Название карточки</string>
+    <string name="feed_hours_title">Ежедневное расписание</string>
+    <string name="feed_hours_start">Показывать с</string>
+    <string name="feed_hours_end">Скрывать в</string>
+    <string name="feed_hours_equal">Выберите разное время начала и окончания.</string>
+    <string name="feed_hours_range">%1$s – %2$s</string>
+    <string name="feed_hours_overnight">%1$s – %2$s (на следующий день)</string>
+    <string name="feed_hours_edit">Изменить время: %1$s</string>
+    <string name="feed_hours_detail">Время местное. Скрытую карточку можно изменить в разделе «Настройки → Карточки».</string>
     <string name="feed_card_preview">Предпросмотр карточки</string>
     <string name="feed_actions">Действия</string>
     <string name="feed_actions_detail">В карточке можно закрепить до 6 приложений или ярлыков.</string>
@@ -20,6 +28,7 @@
     <string name="feed_confirm_delete">Удалить карточку «%1$s»?</string>
     <string name="feed_unavailable_app">Приложение недоступно (%1$s)</string>
     <string name="feed_back">Вернуться в ленту</string>
+    <string name="feed_back_to_cards">Вернуться к карточкам</string>
     <string name="feed_cards_manager">Карточки</string>
     <string name="feed_featured">Главное содержимое</string>
     <string name="feed_featured_detail">Выберите приложение или ярлык для карточки (необязательно).</string>

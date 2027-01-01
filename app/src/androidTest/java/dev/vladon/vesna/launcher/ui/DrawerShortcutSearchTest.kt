@@ -51,7 +51,9 @@ import dev.vladon.vesna.launcher.settings.DrawerTabBarPlacement
 import dev.vladon.vesna.launcher.settings.LauncherSearchMode
 import dev.vladon.vesna.launcher.settings.LauncherSearchPreferences
 import dev.vladon.vesna.launcher.settings.SettingsActivity
+import dev.vladon.vesna.launcher.settings.ThemeTimeSource
 import java.io.File
+import java.time.LocalTime
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -180,8 +182,6 @@ class DrawerShortcutSearchTest {
             view.openSearch()
             view.findViewById<EditText>(R.id.drawer_search).setText(owner.label)
         }
-        fun actions(view: DrawerView) = view.findViewById<ViewGroup>(R.id.drawer_search_actions)
-            ?.descendants?.filterIsInstance<android.widget.Button>()?.filter { it.isShown }?.toList().orEmpty()
         assertTrue("Only the visible app and the live shortcut are offered in saved order", until {
             var ready = false
             onDrawer { ready = actions(it).map { button -> button.text.toString() } == listOf("Maps", "Publisher: Directions") }
@@ -198,6 +198,55 @@ class DrawerShortcutSearchTest {
             buttons.forEach { it.performClick() }
             assertEquals(listOf(maps.key), launchedApps)
             assertEquals(listOf(shortcut.key), platform.starts.toList())
+        }
+    }
+
+    @Test
+    fun savedCardHoursRefreshOnlyAtBoundariesAndRejectExpiredClicks() {
+        val owner = app("owner", "Planner")
+        val maps = app("maps", "Maps")
+        val other = app("other", "Other")
+        platform = FakePlatform(serial)
+        open(LauncherSearchMode.IMMERSIVE, listOf(owner, maps, other))
+        val clock = ThemeTimeSource.now
+        try {
+            ThemeTimeSource.now = { LocalTime.of(9, 0) }
+            onDrawer { view ->
+                val store = FeedCards(view.context.getSharedPreferences("feed_cards", Context.MODE_PRIVATE))
+                assertTrue(store.save(listOf(
+                    FeedCard("Plans", listOf(maps.key), owner.key, FeedCardHours(540, 600)),
+                    FeedCard("Duplicate", listOf(other.key), owner.key),
+                )))
+                view.onEditAppCard = { error("An action must not edit its card") }
+                view.closeOnLaunch = { false }
+                view.openSearch()
+                view.findViewById<EditText>(R.id.drawer_search).setText(owner.label)
+            }
+            fun mapsShown() = until {
+                var shown = false
+                onDrawer { shown = actions(it).singleOrNull()?.text?.toString() == maps.label }
+                shown
+            }
+            assertTrue(mapsShown())
+            onDrawer { view ->
+                val button = actions(view).single()
+                ThemeTimeSource.now = { LocalTime.of(9, 59) }
+                view.refreshCardHours()
+                assertTrue(button === actions(view).single())
+                ThemeTimeSource.now = { LocalTime.of(10, 0) }
+                button.performClick()
+                assertTrue(launchedApps.isEmpty())
+                view.refreshCardHours()
+                assertTrue("A duplicate must not take over", actions(view).isEmpty())
+                assertEquals(owner.label, view.findViewById<EditText>(R.id.drawer_search).text.toString())
+                ThemeTimeSource.now = { LocalTime.of(9, 0) }
+                view.refreshCardHours()
+            }
+            assertTrue(mapsShown())
+            onDrawer { actions(it).single().performClick() }
+            assertEquals(listOf(maps.key), launchedApps)
+        } finally {
+            ThemeTimeSource.now = clock
         }
     }
 
@@ -1628,6 +1677,8 @@ class DrawerShortcutSearchTest {
     }
 
     private fun onDrawer(block: (DrawerView) -> Unit) = requireNotNull(scenario).onActivity { block(drawer) }
+    private fun actions(view: DrawerView) = view.findViewById<ViewGroup>(R.id.drawer_search_actions)
+        ?.descendants?.filterIsInstance<android.widget.Button>()?.filter { it.isShown }?.toList().orEmpty()
     private fun entries(view: DrawerView): List<DrawerEntry> =
         (view.findViewById<RecyclerView>(R.id.drawer_list).adapter as DrawerAppsAdapter).currentList
     private fun calendar(view: DrawerView): FeedCalendarCard? {
