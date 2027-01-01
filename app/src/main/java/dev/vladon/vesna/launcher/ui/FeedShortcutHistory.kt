@@ -5,6 +5,8 @@ import android.util.AtomicFile
 import android.util.Log
 import dev.vladon.vesna.launcher.apps.AppKey
 import dev.vladon.vesna.launcher.platform.ShortcutSearchKey
+import dev.vladon.vesna.launcher.platform.ShortcutSearchEntry
+import dev.vladon.vesna.launcher.platform.ShortcutSearchSnapshot
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -14,6 +16,16 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
+
+internal fun ShortcutSearchSnapshot.frequentShortcuts(
+    usage: Map<ShortcutSearchKey, SearchUsage>,
+    limit: Int,
+    eligible: (ShortcutSearchEntry.AndroidShortcut) -> Boolean,
+) = entries.filterIsInstance<ShortcutSearchEntry.AndroidShortcut>()
+    .filter { (usage[it.key]?.count ?: 0) > 0 && eligible(it) }
+    .sortedWith(compareByDescending<ShortcutSearchEntry.AndroidShortcut> { usage[it.key]?.count ?: 0 }
+        .thenByDescending { usage[it.key]?.last ?: 0 })
+    .take(limit)
 
 /** Shortcut identities and usage stay in no-backup storage, separate from saved feed cards. */
 internal class FeedShortcutHistory internal constructor(private val file: File) {

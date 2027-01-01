@@ -17,10 +17,14 @@ import java.io.IOException
 import java.util.Base64
 import java.lang.ref.WeakReference
 import dev.vladon.vesna.launcher.workspace.GridCanvas
+import dev.vladon.vesna.launcher.workspace.SearchWidgetProvider
 import dev.vladon.vesna.launcher.workspace.ShortcutDragSource
 import dev.vladon.vesna.launcher.workspace.DockOrdering
 import dev.vladon.vesna.launcher.settings.AutoThemeLocation
 import dev.vladon.vesna.launcher.data.PinIconOverride
+import dev.vladon.vesna.launcher.data.DRAWER_LABEL_MAX_CHARS
+import dev.vladon.vesna.launcher.data.DrawerAppOverrideEntity
+import dev.vladon.vesna.launcher.data.PIN_ICON_MAX_TOTAL_CHARS
 import dev.vladon.vesna.launcher.data.DrawerProfileAccess
 import dev.vladon.vesna.launcher.data.drawerProfileAccess
 import dev.vladon.vesna.launcher.data.pollLegacyProfileAccess
@@ -53,6 +57,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.provider.Settings
 import android.os.Handler
 import android.os.Looper
@@ -77,7 +82,6 @@ import android.graphics.Bitmap
 import android.graphics.Rect
 import android.graphics.Canvas
 import android.graphics.drawable.DrawableWrapper
-import android.graphics.drawable.LayerDrawable
 import android.hardware.display.DisplayManager
 import android.view.Surface
 import android.widget.LinearLayout
@@ -113,6 +117,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -126,6 +131,7 @@ import androidx.core.view.isVisible
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
+import androidx.room.withTransaction
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -146,6 +152,9 @@ import dev.vladon.vesna.launcher.settings.CustomIconShape
 import dev.vladon.vesna.launcher.settings.DockBackgroundStyle
 import dev.vladon.vesna.launcher.settings.DockPreferences
 import dev.vladon.vesna.launcher.settings.DrawerPreferences
+import dev.vladon.vesna.launcher.settings.DrawerTabBarPlacement
+import dev.vladon.vesna.launcher.settings.DrawerOpening
+import dev.vladon.vesna.launcher.settings.EXTRA_CARDS_FROM_SETTINGS
 import dev.vladon.vesna.launcher.settings.EXTRA_FEED_OVERFLOW_ORIGIN
 import dev.vladon.vesna.launcher.settings.FeedPreferences
 import dev.vladon.vesna.launcher.settings.PopupMenuPreferences
@@ -154,9 +163,12 @@ import dev.vladon.vesna.launcher.settings.GestureAction
 import dev.vladon.vesna.launcher.settings.GestureBinding
 import dev.vladon.vesna.launcher.settings.GestureId
 import dev.vladon.vesna.launcher.settings.HomeSearchBarPlacement
+import dev.vladon.vesna.launcher.settings.launchHomeGoogleSearch
 import dev.vladon.vesna.launcher.settings.LabelFont
 import dev.vladon.vesna.launcher.settings.LabelFontScale
 import dev.vladon.vesna.launcher.settings.PageTransition
+import dev.vladon.vesna.launcher.settings.PageTarget
+import dev.vladon.vesna.launcher.platform.canPinScreen
 import dev.vladon.vesna.launcher.settings.IconShapeMode
 import dev.vladon.vesna.launcher.settings.LauncherPalette
 import dev.vladon.vesna.launcher.settings.ResolvedPalette
@@ -170,6 +182,7 @@ import dev.vladon.vesna.launcher.settings.WallpaperScroll
 import dev.vladon.vesna.launcher.workspace.AppActionPinResult
 import dev.vladon.vesna.launcher.workspace.WorkspaceItem
 import dev.vladon.vesna.launcher.workspace.CellContent
+import dev.vladon.vesna.launcher.workspace.ConfiguredShortcutAnchor
 import dev.vladon.vesna.launcher.workspace.Container
 import dev.vladon.vesna.launcher.workspace.DockEntry
 import dev.vladon.vesna.launcher.workspace.DockIdentity
@@ -204,6 +217,8 @@ import kotlin.math.abs
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collectLatest
 import dev.vladon.vesna.launcher.notifications.NotificationBadges
 import dev.vladon.vesna.launcher.notifications.addBadgeNotifications
 import kotlinx.coroutines.launch
@@ -222,6 +237,15 @@ private const val DRAG_PAGE_DWELL_MS = 650L
 internal const val LANDSCAPE_SEARCH_SURFACE_INSET_DP = 2
 internal const val LANDSCAPE_SEARCH_INNER_GAP_DP = 31
 internal const val LANDSCAPE_SEARCH_OUTER_GAP_DP = 39
+private class DrawerEditRevoked : IllegalStateException()
+
+internal fun LauncherApp.withDrawerLabel(context: Context, customLabel: String?): LauncherApp {
+    if (customLabel == null) return this
+    // In the unedited catalogue only legacy Other profile entries carry a canonical label.
+    val visible = if (canonicalLabel == null) customLabel
+        else context.getString(R.string.drawer_other_profile_app_label, customLabel)
+    return withVisibleLabel(visible)
+}
 
 internal data class PagePrivacySnapshot(val bitmap: Bitmap, val sensitive: Boolean)
 
@@ -578,10 +602,13 @@ internal fun performGestureHaptic(
     binding: GestureBinding,
     preferences: WorkspacePreferences,
 ) {
-    if (gesture == GestureId.SWIPE_DOWN && !binding.isTarget &&
-        binding.action == GestureAction.EXPAND_NOTIFICATIONS &&
-        preferences.swipeDownNotificationsHapticEnabled
-    ) {
+    val enabled = when (gesture) {
+        GestureId.SWIPE_DOWN -> binding.action == GestureAction.EXPAND_NOTIFICATIONS &&
+            preferences.swipeDownNotificationsHapticEnabled
+        GestureId.SWIPE_UP -> binding.action == GestureAction.OPEN_DRAWER && preferences.drawerSwipeHaptic
+        else -> false
+    }
+    if (!binding.isTarget && enabled) {
         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
     }
 }
@@ -636,6 +663,7 @@ class HomeActivity : ComponentActivity() {
     private lateinit var drawer: DrawerView
     private var feed: FeedView? = null
     private var feedReturnFocus: View? = null
+    private var cardsSettingsQuery: String? = null
     private data class PendingHomeFeed(val pageId: Long, val pageEpoch: Long, val mainPageId: Long?, val mainPageOnly: Boolean, val binding: GestureBinding, val eligibleProfiles: Set<Long>)
     private var pendingHomeFeed: PendingHomeFeed? = null
     private var homeImeVisible = false
@@ -651,6 +679,7 @@ class HomeActivity : ComponentActivity() {
     private lateinit var nextPage: View
     private lateinit var pageIndicator: WorkspacePageIndicator
     private lateinit var pageDecoration: WorkspacePageIndicatorOverlay
+    private lateinit var drawerSwipeIndicator: View
     private val wallpaperManager by lazy { getSystemService(WallpaperManager::class.java) }
     private val widgetHostManager get() = VesnaApplication.graph(this).widgetHostManager
     private val widgetProvidersChanged: () -> Unit = {
@@ -687,7 +716,10 @@ class HomeActivity : ComponentActivity() {
         val exactX: Float? = null,
         val exactY: Float? = null,
         val popupSource: ShortcutDragSource? = null,
-    )
+        val drawerShortcut: Boolean = false,
+    ) {
+        val systemDrag get() = popupSource != null || drawerShortcut
+    }
 
     /** [wholeFolder] marks a closed folder dragged as a unit, which may also append a page. */
     private inner class EdgePageDrag(val homePin: DragSource? = null, val wholeFolder: Boolean = false) {
@@ -702,6 +734,7 @@ class HomeActivity : ComponentActivity() {
     private var edgePageDrag: EdgePageDrag? = null
 
     private var dragSource: DragSource? = null
+    private var catalogShortcutDragging = false
     private var draggedDockFolder: Folder? = null
     private var dockFolderDragEpoch: Long? = null
     private var folderAppearanceRefreshPending = false
@@ -722,6 +755,7 @@ class HomeActivity : ComponentActivity() {
 
     /** The catalogue the drawer currently shows (fast at start, fully decoded right after). */
     private var drawerCatalogue: List<LauncherApp> = emptyList()
+    private var drawerOverrideRows: List<DrawerAppOverrideEntity>? = null
     private var homeResumed = false
     private var legacyProfileWatch: Job? = null
     private var watchedLegacySerials: Set<Long> = emptySet()
@@ -735,6 +769,8 @@ class HomeActivity : ComponentActivity() {
     private var homeEditOverview: HomeEditOverview? = null
     private var pendingPageMenu: Job? = null
     private var folderDialog: FolderDialog? = null
+    private var dockPageEpoch = 0L
+    private var folderPickerPageRevision = 0L
     private data class FolderMemberDrag(val folderId: Long, val pinId: Long, val pageId: Long?, val epoch: Long, val folder: Folder)
 
     private var folderMemberDrag: FolderMemberDrag? = null
@@ -828,7 +864,24 @@ class HomeActivity : ComponentActivity() {
         }
     }
 
-    private data class PickerSource(val key: AppKey, val pinId: Long, val pageId: Long, val cell: Int?)
+    private data class FolderPickerSource(
+        val folder: Folder,
+        val dialog: FolderDialog,
+        val dockPageEpoch: Long?,
+        val pageRevision: Long,
+        val lockGeneration: Long,
+        val profileRevision: Int,
+    )
+    private data class PickerSource(
+        val app: LauncherApp,
+        val pinId: Long?,
+        val pageId: Long,
+        val cell: Int?,
+        val drawerActionEpoch: Long? = null,
+        val pageEpoch: Long? = null,
+        val folder: FolderPickerSource? = null,
+        val dockSlot: Int? = null,
+    )
 
     private class HomeUiState : ViewModel() {
         @Volatile var activeHome: WeakReference<HomeActivity>? = null
@@ -841,7 +894,8 @@ class HomeActivity : ComponentActivity() {
         var openFolderId: Long? = null
         var folderRename: FolderRenameDraft? = null
         var focusedMemberId: Long? = null
-        var rename: HomeRename? = null
+        @Volatile var rename: HomeRename? = null
+        @Volatile var drawerEditOpen = false
         var pinIconLoadJob: Job? = null
         var folderEdit: FolderEditState? = null
         var folderAppSelection: FolderAppSelection? = null
@@ -858,8 +912,8 @@ class HomeActivity : ComponentActivity() {
     private var restoredHomeRename: Bundle? = null
     private var folderEditHost: ComposeView? = null
     private var folderProfileRevision by mutableStateOf(0)
-    private var folderAppPickerHost: ComposeView? = null
-    private var folderSelectionPending: Job? = null
+    private var appPickerHost: ComposeView? = null
+    private var appPickerPending: Job? = null
     private var snackbarJob: Job? = null
     private var dockRepairNoticeJob: Job? = null
     private val homeSnackbar by lazy { createHomeSnackbar() }
@@ -943,9 +997,17 @@ class HomeActivity : ComponentActivity() {
         if (key == null || key == WorkspacePreferences.WIDGET_CORNER_RADIUS) applyWidgetCornerRadius()
         if (key == WorkspacePreferences.LAYOUT_LOCKED) applyWorkspaceLock()
         if (key == WorkspacePreferences.SEARCH_BAR_PLACEMENT) applySearchBarPlacement()
+        if ((key == null || key == SurfaceStylePreferences.HOME_SEARCH_APPEARANCE || key == SurfaceStylePreferences.HOME_SEARCH_OPTIONS ||
+                key == WorkspacePreferences.HOME_SEARCH_BAR_ACTIONS || key == WorkspacePreferences.SEARCH_BAR_ASSISTANT_ENABLED ||
+                key == WorkspacePreferences.HOME_SEARCH_GOOGLE_INTERFACE) &&
+            ::dockArea.isInitialized
+        ) applyHomeSearchAppearance()
         if (key == null || key == "dock_visible") applyDockVisibility()
         if (key == null || key.startsWith(DockPreferences.BACKGROUND_KEY_PREFIX) || key == AppearancePreferences.THEME_MODE || key == AppearancePreferences.PALETTE || key == AppearancePreferences.PALETTE_CUSTOM_SEED) applyDockBackground()
         if (key == WorkspacePreferences.PAGE_INDICATOR) applyPageIndicatorStyle()
+        if (key == null || key == WorkspacePreferences.DRAWER_SWIPE_INDICATOR ||
+            key == WorkspacePreferences.DRAWER_OPENS_BY_SWIPE || key == GestureId.SWIPE_UP.preferenceKey
+        ) updateWorkspaceBottom()
         if ((key == null || key == FeedPreferences.SHOW_BEFORE_FIRST_PAGE) && renderedState.pageIds.isNotEmpty()) {
             val appendAfter = renderedState.newPagePreviewAfter
             val position = if (appendAfter == null) renderedState.pageIds.indexOf(renderedState.activePageId)
@@ -959,6 +1021,7 @@ class HomeActivity : ComponentActivity() {
         if (key == null || key.startsWith("drawer_label")) drawer.labelStyle = drawerPreferences.labelStyle
         if (key == null || key == DrawerPreferences.GRID) drawer.gridConfiguration = drawerPreferences.grid
         if (key == null || key == DrawerPreferences.FOLDERS_FIRST) drawer.foldersFirst = drawerPreferences.foldersFirst
+        if (key == null || key == DrawerPreferences.TAB_BAR_PLACEMENT) drawer.tabBarPlacement = drawerPreferences.tabBarPlacement
         if (key == null || key == DrawerPreferences.WORK_APPS_IN_OWN_TAB) {
             val enabled = drawerPreferences.workAppsInOwnTab
             if (drawer.workAppsInOwnTab != enabled) {
@@ -1053,8 +1116,23 @@ class HomeActivity : ComponentActivity() {
     private var widgetResizeAccessGeneration = 0L
     private var widgetResizeOutsideTouch = false
 
-    private val configuredShortcutRequest = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
-        val pending = homeUiState.pendingConfiguredShortcut ?: return@registerForActivityResult
+    private val configuredShortcutRequest = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
+        receiveConfiguredShortcut(it, direct = false)
+    }
+    private val directShortcutRequest = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        receiveConfiguredShortcut(it, direct = true)
+    }
+
+    // AndroidX restores pending results by launcher registration order.
+    private val searchCalendarPermissionRequest = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!FeedCalendarConsent(this, CalendarConsentScope.SEARCH).onPermissionResult(granted)) {
+            Toast.makeText(this, R.string.feed_calendar_unavailable, Toast.LENGTH_SHORT).show()
+        }
+        if (::drawer.isInitialized) drawer.refreshSearchCalendar()
+    }
+
+    private fun receiveConfiguredShortcut(result: androidx.activity.result.ActivityResult, direct: Boolean) {
+        val pending = homeUiState.pendingConfiguredShortcut?.takeIf { it.direct == direct } ?: return
         homeUiState.pendingConfiguredShortcut = null
         val data = result.data
         if (result.resultCode == RESULT_OK && data != null) finishConfiguredShortcut(pending, data)
@@ -1209,15 +1287,34 @@ class HomeActivity : ComponentActivity() {
         applySystemBarAppearance(drawerOpened = false)
         if (intent.action == "dev.vladon.vesna.launcher.action.MANAGE_CARDS") {
             intent.action = null
-            window.decorView.post { openCardsManager() }
+            val fromSettings = intent.getStringExtra(EXTRA_CARDS_FROM_SETTINGS)
+            window.decorView.post { openCardsManager(fromSettings) }
+        } else if (intent.component?.className == DRAWER_SHORTCUT && savedInstanceState == null &&
+            intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0
+        ) {
+            window.decorView.post { openDrawer() }
+        } else if (intent.action == SearchWidgetProvider.ACTION_SEARCH && savedInstanceState == null &&
+            intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0
+        ) {
+            window.decorView.post { openWidgetSearch() }
         }
 
         dragLayer = findViewById(R.id.launcher_root)
         workspace = findViewById(R.id.workspace)
         dock = findViewById(R.id.dock)
         drawer = findViewById(R.id.drawer)
+        drawer.onConnectCalendar = { searchCalendarPermissionRequest.launch(android.Manifest.permission.READ_CALENDAR) }
+        drawer.onEditAppCard = { app ->
+            if (feed == null && app.key !in hiddenDrawerApps && drawer.isProfileCurrent(app.key.userSerial)) {
+                openFeed(force = true, showKeyboard = false)
+                if (feed?.editAppCard(app) != true) closeFeed()
+            }
+        }
         homeContent = findViewById(R.id.home_content)
-        drawer.isHomeOwnedWindow = { activePopup != null || renameHost != null || folderDialog != null || folderEditHost != null || folderAppPickerHost != null }
+        drawer.isHomeOwnedWindow = {
+            activePopup != null || appWidgetPicker != null || homeEditOverview != null || renameHost != null ||
+                folderDialog != null || folderEditHost != null || appPickerHost != null
+        }
         dockArea = findViewById(R.id.home_dock_area)
         LiveHomeIconGeometry.attach(this)
         workspace.viewTreeObserver.addOnGlobalLayoutListener(homeIconGeometryLayoutListener)
@@ -1244,6 +1341,7 @@ class HomeActivity : ComponentActivity() {
         nextPage = findViewById(R.id.workspace_next_page)
         pageIndicator = findViewById(R.id.workspace_page_indicator)
         pageDecoration = findViewById(R.id.workspace_page_decoration)
+        drawerSwipeIndicator = findViewById(R.id.drawer_swipe_indicator)
         workspace.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
             if (oldRight > oldLeft && oldBottom > oldTop &&
                 (left != oldLeft || top != oldTop || right != oldRight || bottom != oldBottom)
@@ -1318,14 +1416,7 @@ class HomeActivity : ComponentActivity() {
             if (effectiveLayoutLocked()) showLockedWorkspaceSnackbar()
             else showLauncherMenu()
         }
-        workspace.onSwipeUp = swipeUp@{
-            if (ViewCompat.getRootWindowInsets(workspace)?.isVisible(WindowInsetsCompat.Type.ime()) == true) return@swipeUp
-            if (workspacePreferences.gestureBindingValue(GestureId.SWIPE_UP).isAssigned) {
-                handleGesture(GestureId.SWIPE_UP)
-            } else if (workspacePreferences.drawerOpensBySwipe) {
-                openDrawer()
-            }
-        }
+        workspace.onSwipeUp = { handleGesture(GestureId.SWIPE_UP) }
         workspace.canOpenFeed = { feedPreferences.edgeSwipe && canOpenFeed() }
         workspace.canOpenFeedBeforeFirstPage = { feedPreferences.showBeforeFirstPage && renderedState.pageIds.firstOrNull() == renderedState.activePageId && canOpenFeed() }
         workspace.onOpenFeed = { openFeed() }
@@ -1428,6 +1519,10 @@ class HomeActivity : ComponentActivity() {
         dock.onAppClick = { launchApp(it) }
         dock.onAppSwipe = { slot, pin, down -> launchDockPinSwipe(slot, pin, down) }
         dock.onAppOptions = { pin, anchor -> showDockItemMenu(anchor, pin.app, pin.id) }
+        dock.onPageChanged = {
+            dockPageEpoch++
+            if (appWidgetPickerSource?.folder?.dockPageEpoch != null) appWidgetPicker?.dismiss()
+        }
         dock.onFolderClick = ::activateFolder
         dock.onFolderSwipe = ::swipeFolder
         dock.onFolderOptions = { folder, anchor -> showFolderMenu(folder, anchor) }
@@ -1483,11 +1578,17 @@ class HomeActivity : ComponentActivity() {
         drawer.onAppClick = { launchApp(it) }
         drawer.onSearchAction = ::launchSearchAction
         drawer.closeOnLaunch = { drawerPreferences.closeOnLaunch }
-        drawer.onItemOptions = { app, anchor -> showDrawerItemMenu(anchor, app, renderedState.activePageId) }
+        drawer.onExternalLaunch = ::relockAfterLaunch
+        drawer.onItemOptions = { app, anchor -> showDrawerItemMenu(anchor, app, renderedState.activePageId, touchHold = false) }
         drawer.onWorkProfileSerialChanged = ::bindWorkProfileActions
         workspace.setVisibleProfiles(emptySet())
         dock.setVisibleProfiles(emptySet())
-        drawer.onDrawerActionsInvalidated = { if (drawer.isOpen) activePopup?.dismiss() }
+        drawer.onDrawerActionsInvalidated = {
+            if (drawer.isOpen) activePopup?.dismiss()
+            appWidgetPickerSource?.takeIf { it.drawerActionEpoch != null }?.let { source ->
+                if (!pickerSourceCurrent(source)) appWidgetPicker?.dismiss()
+            }
+        }
         drawer.onProfileVisibilityInvalidated = {
             cancelPageTransitionsForLayout()
             workspace.cancelDrag()
@@ -1495,8 +1596,8 @@ class HomeActivity : ComponentActivity() {
             homeEditOverview?.dismiss()
             activePopup?.dismiss()
             dismissFolderEdit()
-            dismissFolderAppPicker()
-            if (appWidgetPickerSource?.key?.userSerial?.let { !folderPickerProfileAvailable(it) } == true) appWidgetPicker?.dismiss()
+            dismissAppPicker()
+            if (appWidgetPickerSource?.app?.key?.userSerial?.let { !folderPickerProfileAvailable(it) } == true) appWidgetPicker?.dismiss()
             pendingHomeFeed = null
             cancelDrawerGesture()
             folderProfileRevision++
@@ -1507,7 +1608,8 @@ class HomeActivity : ComponentActivity() {
         }
         drawer.onItemDragStarted = drawerDragStart@{ app, _ ->
             if (!pageGestureIsCurrent(controller.workspacePageEpoch)) return@drawerDragStart
-            val source = DragSource(app, Container.WORKSPACE, -1, renderedState.activePageId, fromDrawer = true, pageEpoch = controller.workspacePageEpoch)
+            val canonical = drawerCatalogue.firstOrNull { it.key == app.key } ?: return@drawerDragStart
+            val source = DragSource(canonical, Container.WORKSPACE, -1, renderedState.activePageId, fromDrawer = true, pageEpoch = controller.workspacePageEpoch)
             dragSource = source
             if (renderedState.grid.subgrid && renderedState.pageIds.isNotEmpty()) {
                 edgePageDrag = EdgePageDrag(homePin = source)
@@ -1528,11 +1630,12 @@ class HomeActivity : ComponentActivity() {
             val visibleProfiles = if (drawer.profileAccessPending) emptySet() else eligible
             workspace.setVisibleProfiles(visibleProfiles)
             dock.setVisibleProfiles(visibleProfiles)
+            restoreHomeShortcut(renderedState)
             feed?.submitApps(drawerCatalogue, hiddenDrawerApps, visibleProfiles)
             updateLegacyProfileWatch()
             folderProfileRevision++
             if (homeResumed) {
-                if (!drawer.profileAccessPending && homeUiState.rename?.key?.userSerial?.let { it !in eligible } == true) {
+                if (!drawer.profileAccessPending && homeUiState.rename?.drawerTarget == null && homeUiState.rename?.key?.userSerial?.let { it !in eligible } == true) {
                     dismissHomeRename(force = true)
                 }
                 renderFolderUi(renderedState)
@@ -1542,10 +1645,11 @@ class HomeActivity : ComponentActivity() {
                 }) controller.refreshCatalogue()
         }
 
-        dragLayer.isDragActive = { dragSource != null || workspace.isDragging }
-        dragLayer.isDrawerHoldArmed = { dragSource?.fromDrawer == true && dragSource?.popupSource == null }
+        dragLayer.setOnDragListener(drawerShortcutListener)
+        dragLayer.isDragActive = { dragSource != null || workspace.isDragging || catalogShortcutDragging }
+        dragLayer.isDrawerHoldArmed = { dragSource?.fromDrawer == true && dragSource?.systemDrag != true }
         dragLayer.cancelSystemDragOnTouch = {
-            if (dragSource?.popupSource != null) {
+            if (dragSource?.systemDrag == true || catalogShortcutDragging) {
                 onRootDragCancelled()
                 true
             } else false
@@ -1609,6 +1713,7 @@ class HomeActivity : ComponentActivity() {
         savedInstanceState?.getBundle(FEED_OPEN_STATE)?.let {
             window.setSoftInputMode((window.attributes.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_STATE.inv()) or WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
             openFeed(force = true, showKeyboard = false)
+            setCardsReturn(savedInstanceState.getString(EXTRA_CARDS_FROM_SETTINGS))
             feed?.restoreFeedState(it)
             val id = savedInstanceState.getInt(FEED_RETURN_FOCUS_STATE, View.NO_ID)
             if (id != View.NO_ID) findViewById<View>(id)?.let { view -> feedReturnFocus = view }
@@ -1632,10 +1737,38 @@ class HomeActivity : ComponentActivity() {
                 launch { homeUiState.pendingWidgetEditor.collect { tryStartPendingWidgetEditor() } }
                 launch { controller.workspacePageVisuals.collect { pageDragSession?.validatePages(controller.currentWorkspacePageVisuals) } }
                 launch {
-                    // The drawer shows the fully decoded catalogue; since #283 the
-                    // workspace state carries decoded artwork too, so workspace
-                    // tiles may rebind when only artwork changes.
-                    controller.drawerApps.collect { updateAppCatalogue(it) }
+                    val graph = VesnaApplication.graph(this@HomeActivity)
+                    val artwork = PinIconArtwork(applicationContext)
+                    var lastApps: List<LauncherApp>? = null
+                    var lastRevision: Long? = null
+                    combine(controller.drawerApps, graph.database.drawerAppOverrideDao().observeAll(),
+                        graph.packageChangeMonitor.revision) { apps, rows, revision -> Triple(apps, rows, revision) }
+                        .collectLatest { (apps, rows, revision) ->
+                            drawerOverrideRows = rows
+                            if (lastApps != apps) {
+                                lastApps = apps
+                                updateAppCatalogue(apps)
+                            }
+                            if (homeResumed) renderFolderUi(renderedState)
+                            if (lastRevision != revision) {
+                                artwork.clear()
+                                lastRevision = revision
+                            }
+                            val byKey = rows.associateBy { AppKey(it.packageName, it.className, it.userSerial) }
+                            val projected = withContext(Dispatchers.IO) {
+                                buildMap {
+                                    for (app in apps) {
+                                        currentCoroutineContext().ensureActive()
+                                        if (app.key.shortcutId != null || app.key.legacyId != null) continue
+                                        val row = byKey[app.key] ?: continue
+                                        val icon = row.iconOverride?.let { artwork.resolve(it, app.key.userSerial) }
+                                        val labeled = app.withDrawerLabel(this@HomeActivity, row.customLabel)
+                                        put(app.key, if (icon == null) labeled else labeled.copy(icon = icon))
+                                    }
+                                }
+                            }
+                            if (controller.drawerApps.value == apps) drawer.submitAppOverrides(apps, projected)
+                        }
                 }
                 launch {
                     val revision = VesnaApplication.graph(this@HomeActivity).packageChangeMonitor.revision
@@ -1713,12 +1846,13 @@ class HomeActivity : ComponentActivity() {
         outState.putString(WIDGET_PHASE_STATE, pending?.phase?.name)
         feed?.let { overlay ->
             outState.putBundle(FEED_OPEN_STATE, overlay.saveFeedState())
+            outState.putString(EXTRA_CARDS_FROM_SETTINGS, cardsSettingsQuery)
             feedReturnFocus?.id?.takeIf { it != View.NO_ID }?.let { outState.putInt(FEED_RETURN_FOCUS_STATE, it) }
         }
         homeUiState.dockPage = dock.currentPage
         drawer.saveResultViewport(outState)
         homeUiState.drawerAppFocus = drawer.focusedAppKey()
-        homeUiState.shortcutFocus = focusedHomeShortcut()
+        homeUiState.shortcutFocus = pendingShortcutFocus ?: focusedHomeShortcut()
         folderDialog?.let { homeUiState.focusedMemberId = it.focusedMemberId() }
     }
 
@@ -1976,6 +2110,7 @@ class HomeActivity : ComponentActivity() {
         onRootDragCancelled()
         clearEdgeDrag()
         applyHomeLayout(newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE)
+        applyHomeSurfaceStyle()
         applyDockBackground()
         ViewCompat.requestApplyInsets(findViewById(R.id.launcher_root))
         workspace.doOnPreDraw { applyWallpaperOffset() }
@@ -2003,16 +2138,7 @@ class HomeActivity : ComponentActivity() {
         bar.orientation = if (landscape) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
         if (landscape) {
             bar.layoutParams = LinearLayout.LayoutParams(dpHome(48), ViewGroup.LayoutParams.MATCH_PARENT)
-            action.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-            action.setPadding(0, 0, 0, 0)
-            icon.layoutParams = FrameLayout.LayoutParams(requireNotNull(portraitSearchIconParams)).apply {
-                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                leftMargin = 0
-                rightMargin = 0
-                marginStart = 0
-                marginEnd = 0
-                topMargin = dpHome(12)
-            }
+            configureLandscapeHomeSearchBar(bar)
         } else {
             bar.layoutParams = LinearLayout.LayoutParams(requireNotNull(portraitSearchBarParams))
             action.layoutParams = LinearLayout.LayoutParams(requireNotNull(portraitSearchActionParams))
@@ -2022,20 +2148,8 @@ class HomeActivity : ComponentActivity() {
             )
             icon.layoutParams = FrameLayout.LayoutParams(requireNotNull(portraitSearchIconParams))
         }
-        val background = bar.background.mutate() as LayerDrawable
-        val inset = if (landscape) dpHome(LANDSCAPE_SEARCH_SURFACE_INSET_DP) else 0
-        if (background.getLayerInsetLeft(0) != inset || background.getLayerInsetRight(0) != inset) {
-            val bounds = background.bounds
-            val left = bounds.left
-            val top = bounds.top
-            val right = bounds.right
-            val bottom = bounds.bottom
-            background.setLayerInset(0, inset, 0, inset, 0)
-            // LayerDrawable.setLayerInset only updates metadata; refresh existing bounds immediately.
-            background.setBounds(0, 0, 0, 0)
-            background.setBounds(left, top, right, bottom)
-            bar.invalidate()
-        }
+        applyHomeSearchSurfaceInset(bar, landscape)
+        applyHomeSearchAppearance()
         updateSystemBarInsetsForHome()
         applySearchBarPlacement()
     }
@@ -2113,6 +2227,10 @@ class HomeActivity : ComponentActivity() {
         showSnackbar(R.string.workspace_session_unlocked, null)
     }
 
+    private fun relockAfterLaunch() {
+        if (sessionUnlocked && workspacePreferences.autoRelock) relockWorkspaceForSession()
+    }
+
     /** #177: relocks after an app launch or the display turning off. */
     private fun relockWorkspaceForSession() {
         if (!sessionUnlocked) return
@@ -2152,14 +2270,30 @@ class HomeActivity : ComponentActivity() {
         val referenceBackground = homeLabelReferenceBackground(style.surface)
         workspace.applyWallpaperLabelColor(style.text, style.minimumTextContrast, style.minimumTextToneDifference, referenceBackground)
         dock.applyWallpaperLabelColor(style.text, style.minimumTextContrast, style.minimumTextToneDifference, referenceBackground)
+        applyHomeSearchAppearance()
+    }
+
+    private fun applyHomeSearchAppearance() {
+        val appearance = surfaceStyle.homeSearchAppearance
+        dockArea.clipChildren = !appearance.shadow
         val bar = searchBar ?: return
-        applyHomeSearchBarStyle(bar, surfaceStyle.getSearchBar(StyleSurface.HOME_SEARCH))
+        bindHomeBarActions(bar, workspacePreferences.homeSearchBarActions, ::relockAfterLaunch, ::openDrawer)
+        bar.findViewById<View>(R.id.home_search_action).contentDescription = getString(
+            if (workspacePreferences.homeSearchGoogleInterface) R.string.home_search_google_action else R.string.search_bar_hint
+        )
+        applyHomeSearchBarStyle(bar, surfaceStyle.getSearchBar(StyleSurface.HOME_SEARCH), appearance, options = surfaceStyle.homeSearchOptions)
     }
 
     private fun setupDockBackground() {
+        val dark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val overviewScrim = appliedPaletteColors.scheme(dark).scrim.copy(alpha = 0.32f).toArgb()
         dockBackground = DockBackgroundDrawable(dockBackgroundStyle, dockBackgroundDefaultColor(this, appearance.themeMode, appearance.palette))
         homeContent.background = object : DrawableWrapper(dockBackground) {
             override fun draw(canvas: Canvas) {
+                if (homeEditOverview != null) {
+                    canvas.drawColor(overviewScrim)
+                    return
+                }
                 if (!dockBackgroundStyle.enabled || dock.visibility != View.VISIBLE) return
                 val behindNavigation = dockBackgroundStyle.drawBehindNavigationBar
                 val horizontalPadding = if (dockBackgroundStyle.padding) dpHome(workspace.workspacePaddingHorizontalDp) else 0
@@ -2190,7 +2324,11 @@ class HomeActivity : ComponentActivity() {
         val bar = layoutInflater.inflate(R.layout.view_home_search_bar, dockArea, false) as LinearLayout
         val action = bar.findViewById<View>(R.id.home_search_action)
         val icon = bar.findViewById<View>(R.id.home_search_icon)
-        action.setOnClickListener { openDrawerWithSearch() }
+        action.setOnClickListener {
+            if (workspacePreferences.homeSearchGoogleInterface) {
+                if (launchHomeGoogleSearch(this)) relockAfterLaunch()
+            } else openDrawerWithSearch()
+        }
         portraitSearchBarParams = LinearLayout.LayoutParams(bar.layoutParams as LinearLayout.LayoutParams)
         portraitSearchActionParams = LinearLayout.LayoutParams(action.layoutParams as LinearLayout.LayoutParams)
         portraitSearchIconParams = FrameLayout.LayoutParams(icon.layoutParams as FrameLayout.LayoutParams)
@@ -2264,6 +2402,13 @@ class HomeActivity : ComponentActivity() {
         }
     }
 
+    private fun openWidgetSearch() {
+        if (feed != null || homeEditOverview != null || workspace.isWidgetResizing ||
+            drawer.isHomeOwnedWindow?.invoke() == true || controller.workspacePageGestureState.value.restoreInProgress
+        ) return
+        openDrawerWithSearch()
+    }
+
     /** #186: opens the drawer with the search field focused. */
     private fun openDrawerWithSearch() {
         if (dragSource == null && !workspace.isDragging && edgePageDrag == null && !renderedState.isDragPagePreview) {
@@ -2294,12 +2439,17 @@ class HomeActivity : ComponentActivity() {
         // The gestures never fire over an open dialog, popup, folder or drag session.
         if (dragSource != null || workspace.isDragging || edgePageDrag != null ||
             folderDialog != null || activePopup != null || folderEditHost != null ||
-            renameHost != null || folderAppPickerHost != null || backCallback.isEnabled ||
+            renameHost != null || appPickerHost != null || backCallback.isEnabled ||
             pageDragSession != null || renderedState.isDragPagePreview ||
             controller.workspacePageGestureState.value.restoreInProgress ||
             ViewCompat.getRootWindowInsets(workspace)?.isVisible(WindowInsetsCompat.Type.ime()) == true
         ) return
-        val binding = workspacePreferences.gestureBindingValue(gesture)
+        val assigned = workspacePreferences.gestureBindingValue(gesture)
+        val binding = if (gesture == GestureId.SWIPE_UP && !assigned.isAssigned &&
+            workspacePreferences.drawerOpensBySwipe
+        ) {
+            GestureBinding(GestureAction.OPEN_DRAWER)
+        } else assigned
         performGestureHaptic(workspace, gesture, binding, workspacePreferences)
         performGestureBinding(binding)
     }
@@ -2328,7 +2478,7 @@ class HomeActivity : ComponentActivity() {
         when (action) {
             dev.vladon.vesna.launcher.settings.GestureAction.OPEN_DRAWER -> drawer.open()
             dev.vladon.vesna.launcher.settings.GestureAction.OPEN_SEARCH -> openDrawerWithSearch()
-            dev.vladon.vesna.launcher.settings.GestureAction.OPEN_ASSISTANT -> launchHomeAssistant(this)
+            dev.vladon.vesna.launcher.settings.GestureAction.OPEN_ASSISTANT -> if (launchHomeAssistant(this)) relockAfterLaunch()
             GestureAction.OPEN_FEED -> openFeed()
             dev.vladon.vesna.launcher.settings.GestureAction.OPEN_SETTINGS ->
                 startActivity(Intent(this, dev.vladon.vesna.launcher.settings.SettingsActivity::class.java))
@@ -2364,16 +2514,9 @@ class HomeActivity : ComponentActivity() {
         }
     }
 
-    /**
-     * CAND-202 (R-GESTURE-100.5): the Home-button binding. The first press of
-     * the Home button returns to the main home page (unless the binding is
-     * scoped «only on the main page» and the main page is already active, or
-     * the binding is NONE - plain HOME), and a press on the main page runs
-     * the bound action.
-     */
-    private fun dispatchHomeButton(fromSystemHome: Boolean) {
+    private fun dispatchHomeButton(drawerWasOpen: Boolean) {
         val binding = workspacePreferences.homeButtonBindingValue()
-        if (!binding.isAssigned) return
+        if (!binding.isAssigned || (drawerWasOpen && binding.action == GestureAction.OPEN_SEARCH)) return
         if (binding.action == GestureAction.JUMP_TO_PAGE) {
             binding.pageTarget?.let { target ->
                 controller.selectWorkspacePage(target, workspacePreferences.homeButtonMainPageOnly)
@@ -2521,7 +2664,7 @@ class HomeActivity : ComponentActivity() {
             cancelDrawerGesture()
             dismissHomeRename(force = true)
             dismissFolderEdit()
-            dismissFolderAppPicker()
+            dismissAppPicker()
         }
         folderDialog?.layoutLocked = locked
         emptyHint.setText(if (locked) R.string.workspace_layout_locked else R.string.workspace_empty_hint)
@@ -2539,6 +2682,7 @@ class HomeActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        if (homeUiState.folderAppSelection == null) dismissAppPicker()
         pendingHomeFeed = null
         cancelPageTransitionsForLayout()
         onRootDragCancelled()
@@ -2562,19 +2706,34 @@ class HomeActivity : ComponentActivity() {
 
     override fun onUserInteraction() {
         pendingHomeFeed = null
+        pendingShortcutFocus = null
         super.onUserInteraction()
     }
 
     override fun onNewIntent(intent: Intent) {
+        if (homeUiState.folderAppSelection == null) dismissAppPicker()
         pendingHomeFeed = null
         cancelDrawerGesture()
         super.onNewIntent(intent)
+        if (intent.component?.className == DRAWER_SHORTCUT) {
+            closeFeed()
+            dismissFolderDialog()
+            openDrawer()
+            return
+        }
+        if (intent.action == SearchWidgetProvider.ACTION_SEARCH) {
+            openWidgetSearch()
+            return
+        }
         if (intent.action == "dev.vladon.vesna.launcher.action.MANAGE_CARDS") {
             intent.action = null
-            openCardsManager()
+            openCardsManager(intent.getStringExtra(EXTRA_CARDS_FROM_SETTINGS))
             return
         }
         val fromSystemHome = intent.hasCategory(Intent.CATEGORY_HOME)
+        // Android pauses even the foreground launcher before delivering a repeat Home.
+        val repeatHome = fromSystemHome && (homeResumed || hasWindowFocus())
+        val drawerWasOpen = drawer.isOpen
         if (fromSystemHome || intent.hasCategory(Intent.CATEGORY_LAUNCHER)) {
             closeFeed()
             homeEditOverview?.dismiss()
@@ -2587,12 +2746,12 @@ class HomeActivity : ComponentActivity() {
             activePopup?.dismiss()
             dismissHomeRename()
             dismissFolderEdit()
-            dismissFolderAppPicker()
+            dismissAppPicker()
             dismissFolderDialog()
         }
         if (fromSystemHome) {
             drawer.closeForHome()
-            dispatchHomeButton(true)
+            if (repeatHome) dispatchHomeButton(drawerWasOpen)
         } else {
             drawer.close()
         }
@@ -2627,6 +2786,16 @@ class HomeActivity : ComponentActivity() {
         folderDialog?.showAppNames = visible
     }
 
+    // Rotation reloads Drawables without moving the pins the picker was opened over.
+    private fun sameCatalogOccupants(before: Map<Int, CellContent>, after: Map<Int, CellContent>): Boolean =
+        before.size == after.size && after.all { (index, cell) ->
+            val old = before[index]
+            if (old is CellContent.App && cell is CellContent.App) {
+                old.pinId == cell.pinId && old.app.key == cell.app.key &&
+                    old.exactX == cell.exactX && old.exactY == cell.exactY
+            } else old == cell
+        }
+
     private fun render(state: LauncherUiState) {
         pageDragSession?.validatePages(controller.currentWorkspacePageVisuals)
         val pageSession = pageDragSession
@@ -2655,11 +2824,17 @@ class HomeActivity : ComponentActivity() {
         }
         val previous = renderedState
         val gridChanged = state.grid != previous.grid
-        if (gridChanged || state.activePageId != previous.activePageId ||
-            state.workspaceCells != previous.workspaceCells ||
+        val geometryChanged = gridChanged || state.activePageId != previous.activePageId ||
             state.reservedWorkspaceCellsMask != previous.reservedWorkspaceCellsMask
-        ) clearSubgridPreview()
+        val cellsChanged = state.workspaceCells != previous.workspaceCells
+        if (geometryChanged || cellsChanged) {
+            clearSubgridPreview()
+            if (homeUiState.folderAppSelection == null && (appPickerHost != null || appPickerPending != null) &&
+                (geometryChanged || !sameCatalogOccupants(previous.workspaceCells, state.workspaceCells))
+            ) dismissAppPicker()
+        }
         if (state.activePageId != previous.activePageId) {
+            folderPickerPageRevision++
             if (!state.isDragPagePreview) pendingHomeFeed = null
             workspace.endWidgetResize()
             if (state.isDragPagePreview && state.activePageId == edgePageDrag?.requestedPage) {
@@ -2670,7 +2845,7 @@ class HomeActivity : ComponentActivity() {
                 workspace.cancelDrag()
                 onRootDragCancelled()
                 if (previous.pageIds.isNotEmpty()) {
-                    if (renameHost != null) dismissHomeRename()
+                    if (renameHost != null && homeUiState.rename?.drawerTarget == null) dismissHomeRename()
                     dismissFolderEdit()
                 }
                 if (!state.isDragPagePreview && !previous.isDragPagePreview &&
@@ -2689,7 +2864,7 @@ class HomeActivity : ComponentActivity() {
             activePopup?.dismiss()
             pendingPageMenu?.cancel()
             if (previous.pageIds.isNotEmpty()) {
-                dismissHomeRename()
+                if (homeUiState.rename?.drawerTarget == null && restoredHomeRename?.getBoolean("drawer") != true) dismissHomeRename()
                 dismissFolderEdit()
             }
             folderDialog?.dismiss()
@@ -2704,7 +2879,7 @@ class HomeActivity : ComponentActivity() {
         }
         workspace.reservedCellsMask = state.reservedWorkspaceCellsMask
         // A geometry-only change rebinds the same cells so the grid still resizes.
-        if (gridChanged || state.workspaceCells != previous.workspaceCells) {
+        if (gridChanged || cellsChanged) {
             pageDragSession?.observeLiveSensitivity()
             workspace.bind(state.grid, state.workspaceCells, state.isDragPagePreview, state.folderContents)
         } else if (state.folderContents != previous.folderContents) {
@@ -2788,7 +2963,7 @@ class HomeActivity : ComponentActivity() {
 
     internal fun updateAppCatalogue(apps: List<LauncherApp>) {
         val source = dragSource
-        if (source?.fromDrawer == true && source.popupSource == null && apps.none { it.key == source.app.key }) {
+        if (source?.fromDrawer == true && !source.systemDrag && apps.none { it.key == source.app.key }) {
             // The root may already own the touch stream; losing a drawer tile
             // cannot cancel that stream on its own.
             onRootDragCancelled()
@@ -2800,7 +2975,7 @@ class HomeActivity : ComponentActivity() {
     }
 
     private fun focusedHomeShortcut(): ShortcutFocus? {
-        if (drawer.isOpen || folderDialog != null || renameHost != null || folderEditHost != null || folderAppPickerHost != null) return null
+        if (drawer.isOpen || folderDialog != null || renameHost != null || folderEditHost != null || appPickerHost != null) return null
         val state = renderedState
         val cell = workspace.focusedChild?.tag as? Int
         if (cell != null) {
@@ -2817,7 +2992,8 @@ class HomeActivity : ComponentActivity() {
 
     private fun restoreHomeShortcut(state: LauncherUiState) {
         val focus = pendingShortcutFocus ?: return
-        if (state.pageIds.isEmpty()) return
+        // Profile validation temporarily replaces dock pins with placeholders and hides workspace tiles.
+        if (state.pageIds.isEmpty() || !state.catalogueReady || !hasWindowFocus() || drawer.profileAccessPending) return
         pendingShortcutFocus = null
         requestHomeShortcutFocus(focus)
     }
@@ -2852,7 +3028,7 @@ class HomeActivity : ComponentActivity() {
     private fun requestHomeShortcutFocus(focus: ShortcutFocus) {
         // On recreation or dialog dismissal, wait for the underlying Home layout.
         homeContent.doOnPreDraw {
-            if (drawer.isOpen || folderDialog != null || renameHost != null || folderEditHost != null || folderAppPickerHost != null) {
+            if (drawer.isOpen || folderDialog != null || renameHost != null || folderEditHost != null || appPickerHost != null) {
                 return@doOnPreDraw
             }
             val current = renderedState
@@ -2887,7 +3063,7 @@ class HomeActivity : ComponentActivity() {
             val serials = mutableSetOf<Long>()
             fun add(serial: Long) { if (serial in legacy) serials.add(serial) }
             if (drawer.isOpen || feed != null || homeEditOverview != null || pageDragSession != null ||
-                folderEditHost != null || folderAppPickerHost != null || renameHost != null
+                folderEditHost != null || appPickerHost != null || renameHost != null
             ) {
                 drawerCatalogue.forEach { add(it.key.userSerial) }
             } else {
@@ -2947,7 +3123,7 @@ class HomeActivity : ComponentActivity() {
             folderDialog == null &&
             renameHost == null &&
             folderEditHost == null &&
-            folderAppPickerHost == null
+            appPickerHost == null
 
     private fun openFeed(force: Boolean = false, showKeyboard: Boolean = true) {
         if (!force && !canOpenFeed()) return
@@ -3004,9 +3180,11 @@ class HomeActivity : ComponentActivity() {
             onConnectCalendar = { calendarPermissionRequest.launch(android.Manifest.permission.READ_CALENDAR) },
         )
         feed = overlay
+        overlay.onAppCardEditorClosed = { if (feed === overlay) closeFeed() }
         homeUiState.activeFeed = WeakReference(overlay)
         overlay.setSaveInProgress(homeUiState.feedSaveInProgress)
         drawer.obscuredByFeed = true
+        overlay.translationZ = drawer.elevation
         root.addView(
             overlay,
             FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
@@ -3018,16 +3196,37 @@ class HomeActivity : ComponentActivity() {
         if (showKeyboard) overlay.showKeyboardOnInitialOpen()
     }
 
-    private fun openCardsManager() {
+    private fun openCardsManager(settingsQuery: String?) {
         pendingHomeFeed = null
         if (feed == null) openFeed(force = true, showKeyboard = false)
+        setCardsReturn(settingsQuery)
         feed?.showCardsManager()
+    }
+
+    private fun setCardsReturn(query: String?) {
+        cardsSettingsQuery = query
+        feed?.onCardsManagerClosed = if (query != null) ::returnFromCardsToSettings else null
+    }
+
+    private fun returnFromCardsToSettings() {
+        val query = cardsSettingsQuery
+        closeFeed()
+        // Reusing a singleTask Home can clear Settings above it.
+        if (isTaskRoot) {
+            startActivity(
+                Intent(this, dev.vladon.vesna.launcher.settings.SettingsActivity::class.java)
+                    .putExtra(EXTRA_CARDS_FROM_SETTINGS, query),
+            )
+        } else {
+            finish()
+        }
     }
 
     private fun closeFeed() {
         val overlay = feed ?: return
         if (homeUiState.activeFeed?.get() === overlay) homeUiState.activeFeed = null
         feed = null
+        cardsSettingsQuery = null
         updateLegacyProfileWatch()
         overlay.hideKeyboard()
         findViewById<LauncherDragLayer>(R.id.launcher_root).removeView(overlay)
@@ -3041,6 +3240,9 @@ class HomeActivity : ComponentActivity() {
     }
 
     private fun onDrawerOpenedChanged(opened: Boolean) {
+        if (!opened) homeUiState.drawerEditOpen = false
+        if (!opened && homeUiState.rename?.drawerTarget != null && homeUiState.rename?.editor?.saving != true &&
+            homeUiState.rename?.drawerGroups?.saving != true) dismissHomeRename()
         if (opened) pendingHomeFeed = null
         if (opened) pageDecoration.hideNow()
         // A drag hides the drawer itself, but Back should still cancel it.
@@ -3078,7 +3280,7 @@ class HomeActivity : ComponentActivity() {
 
     private fun showPageDecoration(from: Int, to: Int, progress: Float, count: Int) {
         if (!drawer.isOpen && feed == null && homeEditOverview == null &&
-            folderDialog == null && renameHost == null && folderEditHost == null && folderAppPickerHost == null
+            folderDialog == null && renameHost == null && folderEditHost == null && appPickerHost == null
         ) {
             pageDecoration.showProgress(from, to, progress, count)
         }
@@ -3091,6 +3293,7 @@ class HomeActivity : ComponentActivity() {
     }
 
     private fun cancelWorkspaceGesturesForRestore() {
+        if (homeUiState.folderAppSelection == null) dismissAppPicker()
         cancelPageTransitionsForLayout()
         clearEdgeDrag()
         workspace.cancelDrag()
@@ -3678,8 +3881,9 @@ class HomeActivity : ComponentActivity() {
             backCallback.isEnabled = true
         }
         updateEdgeDwell(drag, x, y)
-        val rootX = x + workspace.left
-        val rootY = y + workspace.top
+        val workspaceBounds = boundsInRoot(workspace)
+        val rootX = x + workspaceBounds.left
+        val rootY = y + workspaceBounds.top
         if (dock.isVisible && withinDockDropBounds(rootX, rootY)) {
             clearSubgridPreview()
             dock.showGlobalSlotHighlight(dockDropColumn(rootX, rootY))
@@ -3700,8 +3904,9 @@ class HomeActivity : ComponentActivity() {
         val sourcePage = folder.pageId ?: return
         val drag = edgePageDrag ?: return
         if (!pageGestureIsCurrent(drag.epoch)) { clearEdgeDrag(); return }
-        val rootX = x + workspace.left
-        val rootY = y + workspace.top
+        val workspaceBounds = boundsInRoot(workspace)
+        val rootX = x + workspaceBounds.left
+        val rootY = y + workspaceBounds.top
         if (!cancelled && drag.requestedPage == null && !renderedState.isDragPagePreview && !layoutLocked &&
             dock.isVisible && withinDockDropBounds(rootX, rootY)
         ) {
@@ -3976,7 +4181,7 @@ class HomeActivity : ComponentActivity() {
         requestSubgridAppPreview(source, x - bounds.left, y - bounds.top)
         finishSubgridPreview(onRejected = {
             if (edge != null && edgePageDrag === edge) clearEdgeDrag()
-            if (source.popupSource != null && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            if (source.systemDrag && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                 showMessage(LauncherMessage.SHORTCUT_UNAVAILABLE)
             }
         }) { request, token ->
@@ -3984,7 +4189,7 @@ class HomeActivity : ComponentActivity() {
             val destination = request.state.activePageId
             val position = request.position
             val move: suspend () -> Boolean = move@{
-                if (source.popupSource != null && (effectiveLayoutLocked() ||
+                if (source.systemDrag && (effectiveLayoutLocked() ||
                     !folderPickerProfileAvailable(source.app.key.userSerial) ||
                     !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
                 ) {
@@ -4005,7 +4210,7 @@ class HomeActivity : ComponentActivity() {
                     else -> return@move false
                 }
                 val group = request.group
-                when (val target = group?.second) {
+                val placed = when (val target = group?.second) {
                     is CellContent.App -> {
                         val targetId = target.pinId ?: return@move false
                         controller.createFolderAtPosition(
@@ -4042,6 +4247,8 @@ class HomeActivity : ComponentActivity() {
                         else -> false
                     }
                 }
+                if (placed && source.drawerShortcut) workspacePreferences.drawerOpening = DrawerOpening.ICON
+                placed
             }
             if (edge?.requestedPage != null) {
                 submitEdgeDrop(edge, destination, move)
@@ -4062,7 +4269,7 @@ class HomeActivity : ComponentActivity() {
             return
         }
         dock.showSlotHighlight(null)
-        if (renderedState.grid.subgrid || source.popupSource != null) {
+        if (renderedState.grid.subgrid || source.systemDrag) {
             val bounds = boundsInRoot(workspace)
             requestSubgridAppPreview(source, x - bounds.left, y - bounds.top)
             return
@@ -4110,7 +4317,7 @@ class HomeActivity : ComponentActivity() {
 
         if (!moved) {
             when {
-                source.fromDrawer -> showDrawerItemMenu(anchor, app, source.pageId)
+                source.fromDrawer -> showDrawerItemMenu(anchor, app, source.pageId, touchHold = true)
                 container == Container.WORKSPACE -> showWorkspaceItemMenu(anchor, app, source.fromCell, source.pageId, source.pinId)
                 else -> showDockItemMenu(anchor, app, source.dockPinId)
             }
@@ -4123,7 +4330,7 @@ class HomeActivity : ComponentActivity() {
     /** Root-driven drag release (drawer sources; the drawer closes mid-gesture). */
     private fun onRootDragReleased(x: Float, y: Float) {
         val source = dragSource
-        if (source?.popupSource != null) {
+        if (source?.systemDrag == true) {
             onRootDragCancelled()
             return
         }
@@ -4151,11 +4358,12 @@ class HomeActivity : ComponentActivity() {
     }
 
     private fun cancelDrawerGesture() {
-        if (dragSource?.fromDrawer == true) onRootDragCancelled()
+        if (dragSource?.fromDrawer == true || catalogShortcutDragging) onRootDragCancelled()
     }
 
     private fun onRootDragCancelled() {
-        if (dragSource?.fromDrawer == true && dragSource?.popupSource == null) drawer.transferHeldDrawerAppToRoot()
+        catalogShortcutDragging = false
+        if (dragSource?.fromDrawer == true && dragSource?.systemDrag != true) drawer.transferHeldDrawerAppToRoot()
         if (edgePageDrag?.homePin != null && edgePageDrag?.submitting == false) clearEdgeDrag()
         clearSubgridPreview()
         dragSource = null
@@ -4293,8 +4501,9 @@ class HomeActivity : ComponentActivity() {
         val x = rawX - workspaceScreenLocation[0]
         val y = rawY - workspaceScreenLocation[1]
         edgePageDrag?.let { updateEdgeDwell(it, x, y) }
-        val rootX = x + workspace.left
-        val rootY = y + workspace.top
+        val workspaceBounds = boundsInRoot(workspace)
+        val rootX = x + workspaceBounds.left
+        val rootY = y + workspaceBounds.top
         if (edgePageDrag?.requestedPage == null && dock.isVisible && withinDockDropBounds(rootX, rootY)) {
             workspace.showDropHighlight(null)
             clearSubgridPreview()
@@ -4328,8 +4537,9 @@ class HomeActivity : ComponentActivity() {
         if (!pageGestureIsCurrent(source.epoch) || edgePageDrag?.let { !pageGestureIsCurrent(it.epoch) } == true) { clearFolderMemberDrag(); return false }
         val dialog = folderDialog
         workspace.getLocationOnScreen(workspaceScreenLocation)
-        val rootX = rawX - workspaceScreenLocation[0] + workspace.left
-        val rootY = rawY - workspaceScreenLocation[1] + workspace.top
+        val workspaceBounds = boundsInRoot(workspace)
+        val rootX = rawX - workspaceScreenLocation[0] + workspaceBounds.left
+        val rootY = rawY - workspaceScreenLocation[1] + workspaceBounds.top
         if (!cancelled && dialog != null && !layoutLocked && edgePageDrag?.requestedPage == null &&
             dock.isVisible && withinDockDropBounds(rootX, rootY)
         ) {
@@ -4341,7 +4551,8 @@ class HomeActivity : ComponentActivity() {
             val slot = DockPages.globalSlot(dock.currentPage, localColumn, dock.capacity)
             val expected = DockPlacementExpectation(slot, renderedState.dock.slots[slot], dock.capacity, dock.pageCount)
             val tile = dock.getChildAt(localColumn)
-            val axis = if (dock.landscapeRail) rootY - dockArea.top - dock.top else rootX - dockArea.left - dock.left
+            val dockBounds = boundsInRoot(dock)
+            val axis = if (dock.landscapeRail) rootY - dockBounds.top else rootX - dockBounds.left
             val start = if (dock.landscapeRail) tile?.top else tile?.left
             val length = if (dock.landscapeRail) tile?.height else tile?.width
             val group = renderedState.dock.entryAt(slot) != null && tile != null && tile.isVisible && start != null && length != null &&
@@ -4468,6 +4679,7 @@ class HomeActivity : ComponentActivity() {
             onMemberReordered = ::reorderFolderMember,
             onAppInfo = { if (drawer.isProfileCurrent(it.key.userSerial)) controller.openAppInfo(it) },
             onAddAppActions = { popup, app -> addPopupAppActions(popup, app, fromDrawer = false) },
+            onPrepareItemMenu = { pin, anchor, show -> prepareFolderItemMenu(folder, pin, anchor, show) },
             onRemoveFromFolder = { pinId ->
                 val member = renderedState.folderContents[folder.id].orEmpty().firstOrNull { it.id == pinId }
                 if (member != null && drawer.isProfileCurrent(member.app.key.userSerial)) {
@@ -4487,6 +4699,7 @@ class HomeActivity : ComponentActivity() {
             },
             onShowPopup = ::showPopup,
             onDismissed = {
+                if (appWidgetPickerSource?.folder?.dialog === folderDialog) appWidgetPicker?.dismiss()
                 clearFolderMemberDrag()
                 snackbarJob?.cancel()
                 folderDialog = null
@@ -4581,6 +4794,42 @@ class HomeActivity : ComponentActivity() {
     private fun restorePendingHomeRename(state: LauncherUiState) {
         val bundle = restoredHomeRename ?: return
         if (drawer.profileAccessPending || !state.catalogueReady) return
+        if (bundle.getBoolean("drawer")) {
+            val rows = drawerOverrideRows ?: return
+            val key = HomeRename.key(bundle.getBundle("key")) ?: run {
+                restoredHomeRename = null
+                cleanupPinIconStages(this, null)
+                return
+            }
+            if (!folderPickerProfileAvailable(key.userSerial)) return
+            val app = drawerCatalogue.firstOrNull { it.key == key } ?: return
+            val target = popupAppActions.target(key) ?: return
+            val restored = HomeRename.fromBundle(bundle, app, homeUiState.folderRenameAccess.generation.get(), target, controller.workspacePageEpoch)
+            restoredHomeRename = null
+            if (restored == null || layoutLocked || !drawer.isOpen) {
+                cleanupPinIconStages(this, null)
+                return
+            }
+            val row = rows.firstOrNull { it.packageName == key.packageName && it.className == key.className && it.userSerial == key.userSerial }
+            if (row != restored.drawerOriginal) {
+                restored.editor.saveFailed = true
+                restored.drawerConflict = true
+            }
+            homeUiState.drawerEditOpen = true
+            homeUiState.rename = restored
+            val encoded = restored.iconOverride
+            if (encoded != null) {
+                homeUiState.viewModelScope.launch {
+                    val icon = withContext(Dispatchers.IO) { PinIconArtwork(applicationContext).resolve(encoded, key.userSerial) }
+                    val owner = homeUiState.activeHome?.get()
+                    if (homeUiState.rename === restored && restored.iconOverride == encoded &&
+                        owner != null && owner.drawerEditCurrent(restored)) {
+                        restored.previewIcon = icon ?: app.icon
+                    }
+                }
+            }
+            return
+        }
         restoredHomeRename = null
         val id = bundle.getLong("id")
         val cell = bundle.getInt("cell")
@@ -4678,19 +4927,32 @@ class HomeActivity : ComponentActivity() {
             else if (renameHost == null) showFolderRename(draft)
         }
         homeUiState.rename?.let { rename ->
-            // Keep the editor only while its captured placement still contains the pin.
-            val present = !layoutLocked && folderPickerProfileAvailable(rename.key.userSerial) &&
-                renamePinPresent(state, rename, checkOriginalValues = !rename.editor.saving)
-            when {
-                !present -> dismissHomeRename(force = true)
-                rename.expectedGestures == null -> restorePinGestureSnapshot(rename)
-                renameHost == null -> showHomeRename(rename)
+            if (rename.drawerTarget != null) {
+                if (!drawer.isOpen) {
+                    if (!rename.editor.saving && rename.drawerGroups?.saving != true) dismissHomeRename()
+                } else if (!folderPickerProfileAvailable(rename.key.userSerial)) {
+                    renameHost?.let { host -> renameHost = null; homeContent.removeView(host) }
+                } else {
+                    if (!drawerEditCurrent(rename)) {
+                        rename.editor.saveFailed = true
+                        if (controller.workspacePageEpoch != rename.drawerEpoch) rename.drawerConflict = true
+                    }
+                    if (renameHost == null) showHomeRename(rename)
+                }
+            } else {
+                val present = !layoutLocked && folderPickerProfileAvailable(rename.key.userSerial) &&
+                    renamePinPresent(state, rename, checkOriginalValues = !rename.editor.saving)
+                when {
+                    !present -> dismissHomeRename(force = true)
+                    rename.expectedGestures == null -> restorePinGestureSnapshot(rename)
+                    renameHost == null -> showHomeRename(rename)
+                }
             }
         }
         homeUiState.folderAppSelection?.let { selection ->
             if (editableFolder(selection.target, state) == null) {
-                dismissFolderAppPicker()
-            } else if (folderAppPickerHost == null) {
+                dismissAppPicker()
+            } else if (appPickerHost == null) {
                 showFolderAppPicker(selection)
             }
         }
@@ -4758,7 +5020,7 @@ class HomeActivity : ComponentActivity() {
                 !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
             ) return@schedulePageMenu
             dismissHomeRename()
-            dismissFolderAppPicker()
+            dismissAppPicker()
             dismissFolderEdit()
             val edit = FolderEditState(current, restoreFocus, homeUiState.folderRenameAccess.generation.get()).apply { captureGestures(gestures) }
             homeUiState.folderEdit = edit
@@ -4918,7 +5180,33 @@ class HomeActivity : ComponentActivity() {
         }
     }
 
+    private fun drawerEditCurrent(rename: HomeRename): Boolean {
+        val target = rename.drawerTarget ?: return false
+        val access = homeUiState.folderRenameAccess
+        return homeUiState.rename === rename && homeUiState.drawerEditOpen && rename.key.shortcutId == null && rename.key.legacyId == null &&
+            !controller.workspaceRestoreInProgress && controller.workspacePageEpoch == rename.drawerEpoch &&
+            access.allowed.get() && access.generation.get() == rename.lockGeneration &&
+            !effectiveLayoutLocked() && drawer.isOpen && folderPickerProfileAvailable(rename.key.userSerial) &&
+            drawer.isProfileCurrent(rename.key.userSerial) &&
+            controller.drawerApps.value.any { it.key == rename.key } && popupAppActions.isCurrent(target)
+    }
+
+    private fun drawerEditMayPersist(rename: HomeRename): Boolean {
+        val target = rename.drawerTarget ?: return false
+        val access = homeUiState.folderRenameAccess
+        if (homeUiState.rename !== rename || !homeUiState.drawerEditOpen || !access.allowed.get() || access.generation.get() != rename.lockGeneration ||
+            controller.workspaceRestoreInProgress || controller.workspacePageEpoch != rename.drawerEpoch ||
+            rename.key.shortcutId != null || rename.key.legacyId != null ||
+            (workspacePreferences.layoutLocked && (!access.sessionUnlocked.get() || access.powerManager?.isInteractive != true)) ||
+            controller.drawerApps.value.none { it.key == rename.key }
+        ) return false
+        val lifecycle = homeUiState.activeHome?.get()?.drawer?.profileLifecycle ?: drawer.profileLifecycle
+        val profiles = lifecycle.mask(drawerProfileAccess(applicationContext, setOf(rename.key.userSerial)))
+        return rename.key.userSerial in profiles.availableSerials && popupAppActions.isCurrent(target)
+    }
+
     private fun pinIconCurrent(rename: HomeRename): Boolean {
+        if (rename.drawerTarget != null) return drawerEditCurrent(rename)
         val access = homeUiState.folderRenameAccess
         if (homeUiState.rename !== rename || effectiveLayoutLocked() || !access.allowed.get() ||
             access.generation.get() != rename.lockGeneration || !folderPickerProfileAvailable(rename.key.userSerial)
@@ -4946,7 +5234,12 @@ class HomeActivity : ComponentActivity() {
             return
         }
         if (!pinIconCurrent(rename)) {
-            dismissHomeRename()
+            if (rename.drawerTarget != null) {
+                rename.imageUri = uri?.toString()
+                rename.iconStage = if (uri == null) "theme" else "loading"
+            } else {
+                dismissHomeRename()
+            }
             return
         }
         if (uri == null) {
@@ -4974,7 +5267,7 @@ class HomeActivity : ComponentActivity() {
                 }
                 if (pinIconStageFile(context, stageId).exists()) decodeStagedPinIcon(context, stageId) else null
             }
-            if (homeUiState.rename !== rename) {
+            if (homeUiState.rename !== rename || rename.stageId != stageId) {
                 bitmap?.recycle()
                 deletePinIconStage(context, stageId)
                 return@launch
@@ -4996,6 +5289,7 @@ class HomeActivity : ComponentActivity() {
         homeUiState.pinIconLoadJob?.cancel()
         homeUiState.pinIconLoadJob = null
         deletePinIconStage(this, rename.stageId)
+        rename.stageId = java.util.UUID.randomUUID().toString()
         rename.imageUri = null
         rename.cropBitmap = null
         rename.iconStage = "document"
@@ -5038,6 +5332,7 @@ class HomeActivity : ComponentActivity() {
             Toast.makeText(this, R.string.pin_icon_unavailable, Toast.LENGTH_SHORT).show()
             return
         }
+        if (!pinIconCurrent(rename)) return
         rename.iconOverride = encoded
         rename.previewIcon = badged
         rename.iconStage = null
@@ -5129,6 +5424,9 @@ class HomeActivity : ComponentActivity() {
     }
 
     private fun showHomeRename(rename: HomeRename) {
+        if (rename.drawerTarget != null && rename.drawerGroups == null) {
+            rename.drawerGroups = drawerGroupDraft(this, drawer.groupsStore.state.value, rename.key)
+        }
         pageDecoration.hideNow()
         val host = ComposeView(this)
         renameHost = host
@@ -5139,10 +5437,14 @@ class HomeActivity : ComponentActivity() {
                 val profileRevision = folderProfileRevision
                 val availableApps = remember(apps, profileRevision) { apps.filter { folderPickerProfileAvailable(it.key.userSerial) } }
                 val supportsSwipe = rename.key.shortcutId == null && rename.key.legacyId == null
+                val groups by drawer.groupsStore.state.collectAsState()
+                val draft = rename.drawerGroups
                 if (supportsSwipe) {
                     AppShortcutEditDialog(
                         app = rename.preview.copy(icon = rename.previewIcon),
                         editor = rename.editor,
+                        systemBars = homeSystemBars,
+                        coveredWindow = { if (rename.folderId != null) folderDialog?.memberWindow ?: window else window },
                         apps = availableApps,
                         up = rename.swipeTarget,
                         down = rename.swipeDownTarget,
@@ -5150,12 +5452,26 @@ class HomeActivity : ComponentActivity() {
                         downUnavailable = rename.downUnavailable,
                         onClearUp = { rename.selectSwipe(false, null) },
                         onClearDown = { rename.selectSwipe(true, null) },
-                        onPickIcon = { rename.iconStage = "theme" },
+                        onPickIcon = { if (rename.drawerGroups?.saving != true) rename.iconStage = "theme" },
                         onPickUp = { rename.pickerShowApps = false; rename.pickerDown = false },
                         onPickDown = { rename.pickerShowApps = false; rename.pickerDown = true },
-                        onDismiss = { if (!rename.editor.saving) { dismissHomeRename(); focusRenamedPin(rename) } },
-                        onSave = { title -> commitPinRename(rename, title) },
-                        onReset = { commitPinRename(rename, null) },
+                        onDismiss = { if (!rename.editor.saving && rename.drawerGroups?.saving != true) { dismissHomeRename(); focusRenamedPin(rename) } },
+                        onSave = { title -> if (rename.drawerTarget != null) commitDrawerRename(rename, title) else commitPinRename(rename, title) },
+                        onReset = { if (rename.drawerTarget != null) commitDrawerRename(rename, null) else commitPinRename(rename, null) },
+                        showSwipe = rename.drawerTarget == null,
+                        saveErrorRes = if (rename.drawerTarget != null && rename.drawerConflict) R.string.drawer_edit_conflict else R.string.rename_save_retry,
+                        groupEditor = draft?.let {
+                            DrawerAppGroupEditor(
+                                draft, groups, drawer.tabBarPlacement != DrawerTabBarPlacement.NONE,
+                                rename.key.userSerial != drawer.workProfileUserSerial || (drawer.tabBarPlacement != DrawerTabBarPlacement.NONE && !drawer.workAppsInOwnTab),
+                                onApply = { applyDrawerGroups(rename, draft) },
+                                onReload = {
+                                    if (!draft.saving && !rename.editor.saving && drawerEditCurrent(rename)) {
+                                        rename.drawerGroups = drawerGroupDraft(this@HomeActivity, drawer.groupsStore.state.value, rename.key)
+                                    }
+                                },
+                            )
+                        },
                     )
                 } else {
                     VesnaRenameDialog(
@@ -5240,7 +5556,9 @@ class HomeActivity : ComponentActivity() {
                 onCancel = {
                     homeUiState.pinIconLoadJob?.cancel()
                     homeUiState.pinIconLoadJob = null
-                    deletePinIconStage(this, rename.stageId)
+                    val oldStageId = rename.stageId
+                    rename.stageId = java.util.UUID.randomUUID().toString()
+                    deletePinIconStage(this, oldStageId)
                     rename.imageUri = null
                     rename.cropBitmap = null
                     rename.iconStage = "theme"
@@ -5251,10 +5569,11 @@ class HomeActivity : ComponentActivity() {
     }
 
     private fun dismissHomeRename(force: Boolean = false) {
-        if (!force && homeUiState.rename?.editor?.saving == true) return
+        if (!force && (homeUiState.rename?.editor?.saving == true || homeUiState.rename?.drawerGroups?.saving == true)) return
         homeUiState.pinIconLoadJob?.cancel()
         homeUiState.pinIconLoadJob = null
         val old = homeUiState.rename
+        if (old?.drawerTarget != null) homeUiState.drawerEditOpen = false
         homeUiState.rename = null
         homeUiState.folderRename = null
         if (old != null) deletePinIconStage(this, old.stageId)
@@ -5287,12 +5606,12 @@ class HomeActivity : ComponentActivity() {
             ShortcutFocus.WorkspaceFolder(folder.pageId, folder.cellIndex, folder.id)
         }
         if (editableFolder(target, renderedState) == null) return
-        folderSelectionPending?.cancel()
+        appPickerPending?.cancel()
         val access = homeUiState.folderRenameAccess
         val generation = access.generation.get()
-        folderSelectionPending = lifecycleScope.launch {
+        appPickerPending = lifecycleScope.launch {
             val snapshot = controller.folderSelectionSnapshot(folder, access, generation)
-            folderSelectionPending = null
+            appPickerPending = null
             if (snapshot == null || editableFolder(target, renderedState) == null ||
                 !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
             ) return@launch
@@ -5302,11 +5621,150 @@ class HomeActivity : ComponentActivity() {
         }
     }
 
-    private fun showFolderAppPicker(selection: FolderAppSelection) {
+    private fun beginCatalogShortcut(kind: LocalShortcut, view: View?, pageId: Long, epoch: Long) {
+        if (catalogShortcutDragging || dragSource != null || edgePageDrag != null || appPickerHost != null) return
+        val access = homeUiState.folderRenameAccess
+        val generation = access.generation.get()
+        val grid = renderedState.grid
+        val pageRevision = folderPickerPageRevision
+        fun current(): Boolean = homeResumed && pageGestureIsCurrent(epoch) &&
+            access.permits(generation, workspacePreferences.layoutLocked) && pageRevision == folderPickerPageRevision &&
+            renderedState.activePageId == pageId && renderedState.grid == grid && !renderedState.isDragPagePreview &&
+            !drawer.isOpen && !drawer.profileAccessPending
+        fun free(cell: Int) = workspace.contentAt(cell) == null && !workspace.isCellReserved(cell)
+        fun open(anchor: Int) {
+            appPickerPending = lifecycleScope.launch {
+                val repository = VesnaApplication.graph(this@HomeActivity).workspaceRepository
+                val token = repository.catalogPlacementToken(pageId, anchor, access, generation)
+                appPickerPending = null
+                if (!current()) return@launch
+                if (token == null || token.grid != grid || !free(anchor)) {
+                    showMessage(LauncherMessage.SHORTCUT_UNAVAILABLE)
+                    return@launch
+                }
+                showCatalogShortcutPicker(kind, epoch, generation, anchor, token)
+            }
+        }
+        if (!current()) return
+        if (view == null) {
+            val empty = (0 until grid.capacity).firstOrNull(::free)
+            if (empty == null) {
+                showMessage(LauncherMessage.WORKSPACE_FULL)
+                return
+            }
+            homeEditOverview?.dismiss()
+            open(empty)
+            return
+        }
+        fun target(event: DragEvent): Int? {
+            if (!current() || withinDockDropBounds(event.x, event.y) && dock.isVisible) return null
+            val bounds = boundsInRoot(workspace)
+            return workspace.cellAtLocal(event.x - bounds.left, event.y - bounds.top)?.takeIf(::free)
+        }
+        catalogShortcutDragging = true
+        val started = startHomeShortcutDrag(
+            view, { catalogShortcutDragging }, { workspace.showDropHighlight(target(it)) },
+        ) { event, nonce ->
+            val anchor = if (event.matchesShortcut(nonce)) target(event) else null
+            onRootDragCancelled()
+            if (anchor != null) open(anchor)
+            anchor != null
+        }
+        if (started) {
+            // Detaching the source window inside Compose's long-press callback cancels its own gesture.
+            homeEditOverview?.let { overview -> workspace.post { overview.dismiss() } }
+        } else {
+            showMessage(LauncherMessage.SHORTCUT_UNAVAILABLE)
+        }
+    }
+
+    private fun showCatalogShortcutPicker(
+        kind: LocalShortcut,
+        epoch: Long,
+        generation: Long,
+        anchor: Int,
+        token: SubgridLayoutToken,
+    ) {
+        val graph = VesnaApplication.graph(this)
+        val host = newAppPickerHost()
+        host.setContent {
+            val revision = graph.packageChangeMonitor.revision.collectAsState().value
+            fun commit(keys: List<AppKey>, asFolder: Boolean, jumpTarget: PageTarget? = null) {
+                if (appPickerHost !== host) return
+                dismissAppPicker()
+                if (!homeResumed || !pageGestureIsCurrent(epoch) || renderedState.activePageId != token.pageId ||
+                    keys.any { !folderPickerProfileAvailable(it.userSerial) }
+                ) return
+                lifecycleScope.launch {
+                    val placed = controller.commitWorkspaceGesture(epoch) {
+                        controller.placeCatalogSelection(
+                            keys, asFolder, anchor, token, homeUiState.folderRenameAccess, generation,
+                            available = { key ->
+                                (kind == LocalShortcut.ACTION || graph.packageChangeMonitor.revision.value == revision) && when (kind) {
+                                    LocalShortcut.APPS -> controller.gestureAppAvailable(key)
+                                    LocalShortcut.ACTIVITY -> canPinActivity(key)
+                                    LocalShortcut.ACTION -> graph.discovery.isActivityAvailable(key)
+                                }
+                            },
+                            jumpTarget = jumpTarget,
+                        )
+                    }
+                    if (!placed && homeResumed) showMessage(LauncherMessage.SHORTCUT_UNAVAILABLE)
+                }
+            }
+            VesnaTheme(dark = appliedThemeMode.isDark(isSystemInDarkTheme()), palette = palette) {
+                val apps = if (kind == LocalShortcut.APPS) {
+                    val catalogue by controller.drawerApps.collectAsState()
+                    val profiles = folderProfileRevision
+                    remember(catalogue, profiles) {
+                        catalogue.filter {
+                            it.key.shortcutId == null && it.key.legacyId == null && it.key !in hiddenDrawerApps &&
+                                folderPickerProfileAvailable(it.key.userSerial)
+                        }
+                    }
+                } else emptyList()
+                LauncherShortcutPicker(
+                    kind, apps, revision,
+                    onAction = { action, target ->
+                        val pin = launcherActionPin(action, target)
+                        if (pin != null) {
+                            commit(listOf(pin.key), false, target)
+                        } else if (appPickerHost === host) {
+                            dismissAppPicker()
+                            showMessage(LauncherMessage.SHORTCUT_UNAVAILABLE)
+                        }
+                    },
+                    onActivity = { commit(listOf(it), false) },
+                    onApps = { keys, folder -> commit(keys, folder) },
+                    onDismiss = { if (appPickerHost === host) dismissAppPicker() },
+                )
+            }
+        }
+        homeContent.addView(host, 0, 0)
+    }
+
+    private fun canPinActivity(key: AppKey): Boolean {
+        val user = Process.myUserHandle()
+        return try {
+            shortcutConfigProfileAccessible(this, user) && userManager.getSerialNumberForUser(user) == key.userSerial &&
+                canPinScreen(packageManager.getActivityInfo(ComponentName(key.packageName, key.className), 0))
+        } catch (_: PackageManager.NameNotFoundException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        }
+    }
+
+    private fun newAppPickerHost(): ComposeView {
         pageDecoration.hideNow()
         val host = ComposeView(this)
-        folderAppPickerHost = host
+        appPickerHost = host
         updateLegacyProfileWatch()
+        return host
+    }
+
+    private fun showFolderAppPicker(selection: FolderAppSelection) {
+        val host = newAppPickerHost()
         host.setContent {
             VesnaTheme(dark = appliedThemeMode.isDark(isSystemInDarkTheme()), palette = palette) {
                 val catalogue by controller.drawerApps.collectAsState()
@@ -5322,7 +5780,7 @@ class HomeActivity : ComponentActivity() {
                         val selected = selection.selected.value
                         selection.selected.value = if (key in selected) selected - key else selected + key
                     },
-                    onDismiss = { dismissFolderAppPicker(restoreFocus = true) },
+                    onDismiss = { dismissAppPicker(restoreFocus = true) },
                     onSave = save@{
                         if (homeUiState.folderAppSelection !== selection) return@save
                         val folder = editableFolder(selection.target, renderedState)
@@ -5331,7 +5789,7 @@ class HomeActivity : ComponentActivity() {
                         val addedKeys = selected - selection.initial
                         val ordered = apps.mapNotNull { it.key.takeIf(addedKeys::contains) }
                         val added = ordered + (addedKeys - ordered.toSet())
-                        dismissFolderAppPicker(restoreFocus = true)
+                        dismissAppPicker(restoreFocus = true)
                         if (folder == null) {
                             showSnackbar(R.string.folder_add_apps_unavailable, null)
                         } else if (removed.isNotEmpty() || added.isNotEmpty()) {
@@ -5346,13 +5804,13 @@ class HomeActivity : ComponentActivity() {
         homeContent.addView(host, 0, 0)
     }
 
-    private fun dismissFolderAppPicker(restoreFocus: Boolean = false) {
-        folderSelectionPending?.cancel()
-        folderSelectionPending = null
+    private fun dismissAppPicker(restoreFocus: Boolean = false) {
+        appPickerPending?.cancel()
+        appPickerPending = null
         val selection = homeUiState.folderAppSelection
         homeUiState.folderAppSelection = null
-        val host = folderAppPickerHost ?: return
-        folderAppPickerHost = null
+        val host = appPickerHost ?: return
+        appPickerHost = null
         updateLegacyProfileWatch()
         homeContent.removeView(host)
         if (restoreFocus && selection?.restoreKeyboardFocus == true) requestHomeShortcutFocus(selection.target)
@@ -5432,6 +5890,42 @@ class HomeActivity : ComponentActivity() {
         }
     }
 
+    private fun promptDrawerAppEdit(app: LauncherApp, actionEpoch: Long) {
+        if (app.key.shortcutId != null || app.key.legacyId != null || effectiveLayoutLocked()) return
+        schedulePageMenu {
+            val restoreEpoch = controller.workspacePageEpoch
+            if (!pageGestureIsCurrent(restoreEpoch)) return@schedulePageMenu
+            if (!drawer.isDrawerActionCurrent(app, actionEpoch) || effectiveLayoutLocked()) return@schedulePageMenu
+            val dao = VesnaApplication.graph(this@HomeActivity).database.drawerAppOverrideDao()
+            val loaded = withContext(Dispatchers.IO) {
+                val target = popupAppActions.target(app.key) ?: return@withContext null
+                val row = dao.get(app.key.packageName, app.key.className, app.key.userSerial)
+                val icon = row?.iconOverride?.let { PinIconArtwork(applicationContext).resolve(it, app.key.userSerial) }
+                Triple(target, row, icon)
+            } ?: return@schedulePageMenu
+            if (!pageGestureIsCurrent(restoreEpoch) || !drawer.isDrawerActionCurrent(app, actionEpoch) || effectiveLayoutLocked() ||
+                !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) || !popupAppActions.isCurrent(loaded.first)) return@schedulePageMenu
+            val latest = withContext(Dispatchers.IO) { dao.get(app.key.packageName, app.key.className, app.key.userSerial) }
+            val canonical = drawerCatalogue.firstOrNull { it.key == app.key } ?: return@schedulePageMenu
+            if (!pageGestureIsCurrent(restoreEpoch) || latest != loaded.second || !drawer.isDrawerActionCurrent(app, actionEpoch) ||
+                effectiveLayoutLocked() || !popupAppActions.isCurrent(loaded.first)) return@schedulePageMenu
+            val label = latest?.customLabel ?: canonical.publisherLabel
+            val preview = canonical.withDrawerLabel(this@HomeActivity, latest?.customLabel).copy(icon = loaded.third ?: canonical.icon)
+            dismissHomeRename()
+            val rename = HomeRename(
+                pinId = -1, cell = -1, pageId = null, key = canonical.key, preview = preview,
+                savedLabel = label, editor = RenameEditorState(label, selectAll = false),
+                originalTarget = null, originalDownTarget = null,
+                lockGeneration = homeUiState.folderRenameAccess.generation.get(),
+                originalIcon = latest?.iconOverride, drawerTarget = loaded.first, drawerOriginal = latest,
+                drawerEpoch = restoreEpoch,
+            )
+            homeUiState.drawerEditOpen = true
+            homeUiState.rename = rename
+            showHomeRename(rename)
+        }
+    }
+
     /**
      * Opens the label editor of a Home pin (an ordinary app pin or a saved
      * action pin). The stable pin ID is resolved first; the captured page and
@@ -5497,6 +5991,144 @@ class HomeActivity : ComponentActivity() {
                 homeUiState.folderRenameAccess.generation.get()).apply { captureGestures(gestures) }
             homeUiState.rename = rename
             showHomeRename(rename)
+        }
+    }
+
+    private fun commitDrawerRename(rename: HomeRename, label: String?) {
+        val state = homeUiState
+        if (state.rename !== rename || rename.editor.saving || rename.drawerGroups?.saving == true) return
+        if (!drawerEditCurrent(rename)) {
+            rename.editor.saveFailed = true
+            rename.drawerConflict = controller.workspacePageEpoch != rename.drawerEpoch
+            return
+        }
+        val canonical = controller.drawerApps.value.firstOrNull { it.key == rename.key } ?: return
+        val customLabel = when {
+            label == null -> null
+            label == rename.savedLabel -> rename.drawerOriginal?.customLabel
+            label == canonical.publisherLabel -> null
+            else -> label
+        }
+        val icon = rename.iconOverride
+        if ((customLabel != null && customLabel.length > DRAWER_LABEL_MAX_CHARS) ||
+            (icon != null && icon != rename.originalIcon && parsePinIconOverride(icon) == null)) {
+            rename.editor.saveFailed = true
+            return
+        }
+        rename.editor.saving = true
+        rename.editor.saveFailed = false
+        rename.drawerConflict = false
+        val db = VesnaApplication.graph(this).database
+        state.viewModelScope.launch {
+            var conflict = false
+            val saved = try {
+                withContext(Dispatchers.IO + NonCancellable) {
+                    db.withTransaction {
+                        val dao = db.drawerAppOverrideDao()
+                        val key = rename.key
+                        if (!drawerEditMayPersist(rename)) return@withTransaction false
+                        if (dao.get(key.packageName, key.className, key.userSerial) != rename.drawerOriginal) {
+                            conflict = true
+                            return@withTransaction false
+                        }
+                        if (customLabel == rename.drawerOriginal?.customLabel && icon == rename.originalIcon) {
+                            return@withTransaction drawerEditMayPersist(rename)
+                        }
+                        if (icon != null && icon != rename.originalIcon) {
+                            val size = dao.getForUser(key.userSerial).asSequence()
+                                .filterNot { it.packageName == key.packageName && it.className == key.className && it.userSerial == key.userSerial }
+                                .sumOf { (it.iconOverride?.length ?: 0).toLong() } + icon.length
+                            if (size > PIN_ICON_MAX_TOTAL_CHARS) return@withTransaction false
+                        }
+                        if (customLabel == null && icon == null) dao.delete(key.packageName, key.className, key.userSerial)
+                        else dao.put(DrawerAppOverrideEntity(key.packageName, key.className, key.userSerial, customLabel, icon))
+                        if (!drawerEditMayPersist(rename)) throw DrawerEditRevoked()
+                        true
+                    }
+                }
+            } catch (_: SQLiteException) {
+                false
+            } catch (_: IOException) {
+                false
+            } catch (_: SecurityException) {
+                false
+            } catch (_: DrawerEditRevoked) {
+                false
+            }
+            rename.editor.saving = false
+            if (state.rename === rename) {
+                if (saved) rename.saveSucceeded = true else {
+                    rename.editor.saveFailed = true
+                    rename.drawerConflict = conflict || controller.workspacePageEpoch != rename.drawerEpoch
+                }
+                state.activeHome?.get()?.finishPinRename(rename)
+            }
+        }
+    }
+
+    private fun applyDrawerGroups(rename: HomeRename, draft: DrawerGroupDraft) {
+        val state = homeUiState
+        if (state.rename !== rename || rename.drawerGroups !== draft || draft.saving || rename.editor.saving) return
+        if (!drawerEditCurrent(rename)) {
+            draft.conflict = false
+            draft.saveFailed = true
+            return
+        }
+        draft.saving = true
+        draft.saveFailed = false
+        draft.conflict = false
+        val store = drawer.groupsStore
+        val choices = draft.choices
+        val touched = draft.mainTouched
+        val initial = draft.mainInitialOverride
+        val desired = draft.mainDesired
+        state.viewModelScope.launch {
+            var tabVisibilityFailed = false
+            var conflict = false
+            val saved = try {
+                withContext(Dispatchers.IO + NonCancellable) {
+                    var accepted = false
+                    var firstTab = false
+                    // Discovery acquires the profile lifecycle monitor before updating the store.
+                    store.withDiscoveryLock {
+                        store.update { current ->
+                            if (!drawerEditMayPersist(rename)) return@update current
+                            val updated = applyDrawerGroupDraft(current, rename.key, choices, touched, initial, desired)
+                                ?: run { conflict = true; return@update current }
+                            if (!drawerEditMayPersist(rename)) return@update current
+                            accepted = true
+                            firstTab = current.tabs.isEmpty() && updated.tabs.isNotEmpty()
+                            updated
+                        }
+                    }
+                    if (accepted && firstTab) {
+                        try {
+                            drawerPreferences.showTabBarForFirstCustomTab()
+                        } catch (_: SecurityException) {
+                            tabVisibilityFailed = true
+                        } catch (_: IllegalStateException) {
+                            tabVisibilityFailed = true
+                        }
+                    }
+                    accepted
+                }
+            } catch (_: IOException) {
+                false
+            } catch (_: SecurityException) {
+                false
+            } catch (_: IllegalArgumentException) {
+                false
+            }
+            draft.saving = false
+            if (state.rename === rename && rename.drawerGroups === draft) {
+                if (saved) {
+                    rename.drawerGroups = drawerGroupDraft(applicationContext, store.state.value, rename.key)
+                    state.activeHome?.get()?.let { home ->
+                        if (!home.drawer.isOpen) home.dismissHomeRename()
+                    }
+                } else { draft.conflict = conflict; draft.saveFailed = true }
+                if (tabVisibilityFailed) state.activeHome?.get()?.announce(R.string.drawer_edit_group_tab_visibility_failed)
+            }
         }
     }
 
@@ -5580,7 +6212,7 @@ class HomeActivity : ComponentActivity() {
             controller.workspacePageGestureState.value.restoreInProgress || backCallback.isEnabled ||
             feed != null || homeEditOverview != null || appWidgetPicker != null || pendingPageMenu?.isActive == true ||
             dragSource != null || workspace.isDragging || edgePageDrag != null || activePopup != null ||
-            folderDialog != null || renameHost != null || folderEditHost != null || folderAppPickerHost != null ||
+            folderDialog != null || renameHost != null || folderEditHost != null || appPickerHost != null ||
             drawer.isOpen || renderedState.isDragPagePreview
         ) return false
         val current = controller.state.value
@@ -5642,7 +6274,7 @@ class HomeActivity : ComponentActivity() {
             !controller.state.value.isDragPagePreview && !renderedState.isDragPagePreview &&
             dragSource == null && !workspace.isDragging && edgePageDrag == null && activePopup == null &&
             folderMemberDrag == null && folderDialog == null && renameHost == null && folderEditHost == null &&
-            folderAppPickerHost == null && pendingPageMenu?.isActive != true && !drawer.isOpen &&
+            appPickerHost == null && pendingPageMenu?.isActive != true && !drawer.isOpen &&
             feed == null && homeEditOverview == null && appWidgetPicker == null && !backCallback.isEnabled
 
     private fun launchPinSwipe(cell: Int, captured: CellContent.App, targetKey: AppKey?) {
@@ -5679,7 +6311,7 @@ class HomeActivity : ComponentActivity() {
         val valid = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && !controller.workspacePageGestureState.value.restoreInProgress &&
             !current.isDragPagePreview && !renderedState.isDragPagePreview && folderDialog != null && homeUiState.openFolderId == folderId &&
             folderMemberDrag == null && dragSource == null && !workspace.isDragging && edgePageDrag == null && activePopup == null &&
-            renameHost == null && folderEditHost == null && folderAppPickerHost == null && pendingPageMenu?.isActive != true &&
+            renameHost == null && folderEditHost == null && appPickerHost == null && pendingPageMenu?.isActive != true &&
             !drawer.isOpen && feed == null && homeEditOverview == null && appWidgetPicker == null &&
             folderMemberPresent(current, folderId, captured.id, captured.app.key) &&
             folderMemberPresent(renderedState, folderId, captured.id, captured.app.key) &&
@@ -5692,6 +6324,7 @@ class HomeActivity : ComponentActivity() {
     }
 
     private fun focusRenamedPin(rename: HomeRename) {
+        if (rename.drawerTarget != null) { drawer.requestFocus(); return }
         if (rename.folderId != null) { if (homeUiState.openFolderId == rename.folderId) folderDialog?.focusMember(rename.pinId); return }
         requestHomeShortcutFocus(
             if (rename.pageId == null) ShortcutFocus.Dock(DockIdentity.App(rename.pinId))
@@ -5756,22 +6389,37 @@ class HomeActivity : ComponentActivity() {
 
     private fun launchApp(app: LauncherApp, folderShortcut: Boolean = false): Boolean {
         if (!drawer.isProfileCurrent(app.key.userSerial)) { drawer.refreshProfileAccess(); return false }
+        if (app.isSavedActivity && app.key.packageName == packageName) {
+            launcherActionBinding(app.key)?.let { binding ->
+                dismissFolderDialog()
+                performGestureBinding(binding)
+                return true
+            }
+        }
+        if (app.key.className == DRAWER_SHORTCUT && app.key.packageName == packageName &&
+            app.key.shortcutId == null && app.key.legacyId == null
+        ) {
+            dismissFolderDialog()
+            openDrawer()
+            return drawer.isOpen
+        }
         val launched = if (folderShortcut) controller.launchFolderShortcut(app.key) else controller.launch(app)
         if (launched) {
             FeedCards(getSharedPreferences("feed_cards", MODE_PRIVATE)).recordLaunch(app.key)
             if (canRecordFeedShortcut(app.key)) feedShortcutHistory.recordSuccessfulLaunch(app.key)
+            relockAfterLaunch()
+            return true
         }
-        if (launched && sessionUnlocked && workspacePreferences.autoRelock) {
-            // #177: launching an app relocks an automatically-relocking session.
-            relockWorkspaceForSession()
-        }
-        if (launched) return true
         showSnackbar(appLaunchFailureMessage(app.key, drawerProfileAccess(applicationContext)), folderDialog)
         return false
     }
 
-    /** Hands the search query to another app; the intent was resolved when the row was shown. */
+    /** Hands an explicitly selected search action to another app. */
     private fun launchSearchAction(intent: Intent) {
+        if (intent.component == null) {
+            startActivity(intent)
+            return
+        }
         try {
             startActivity(intent)
         } catch (error: ActivityNotFoundException) {
@@ -6049,7 +6697,23 @@ class HomeActivity : ComponentActivity() {
         val leftRailWidth = if (landscapeDockOnLeft) railWidth else 0
         val rightRailWidth = if (landscapeDockOnLeft) 0 else railWidth
         val workspaceParams = workspace.layoutParams as FrameLayout.LayoutParams
-        val bottomMargin = if (landscape || emptyArea) safeHomeInsets.bottom else dockArea.height
+        val dockInset = if (landscape || emptyArea) safeHomeInsets.bottom else dockArea.height
+        val showSwipeHint = dock.isVisible && workspacePreferences.drawerSwipeIndicator &&
+            workspacePreferences.drawerOpensBySwipe &&
+            workspacePreferences.gestureBindingValue(GestureId.SWIPE_UP).let {
+                !it.isAssigned || it.action == GestureAction.OPEN_DRAWER
+            }
+        drawerSwipeIndicator.isVisible = showSwipeHint
+        val hint = drawerSwipeIndicator.layoutParams as FrameLayout.LayoutParams
+        if (showSwipeHint && (hint.bottomMargin != dockInset || hint.leftMargin != leftRailWidth / 2 ||
+                hint.rightMargin != rightRailWidth / 2)
+        ) {
+            hint.bottomMargin = dockInset
+            hint.leftMargin = leftRailWidth / 2
+            hint.rightMargin = rightRailWidth / 2
+            drawerSwipeIndicator.layoutParams = hint
+        }
+        val bottomMargin = dockInset + if (showSwipeHint) hint.height else 0
         if (workspaceParams.leftMargin != leftRailWidth || workspaceParams.rightMargin != rightRailWidth ||
             workspace.paddingBottom != bottomMargin
         ) cancelWorkspaceGeometryGestures()
@@ -6153,9 +6817,13 @@ class HomeActivity : ComponentActivity() {
         fun present() = pageGestureIsCurrent(menuEpoch) && workspaceMenuSourcePresent(app, cell, pageId, pinId, anchor)
         fun current() = pageGestureIsCurrent(menuEpoch) && workspaceMenuSourceCurrent(app, cell, pageId, pinId, anchor)
         fun canAdd() = pageGestureIsCurrent(menuEpoch) && workspaceMenuCanAddToDock(app, cell, pageId, pinId, anchor)
+        val pickerSource = PickerSource(app, pinId, pageId, cell)
         schedulePageMenu {
             val actions = controller.appActions(app)
-            val widgetContent = if (actions.isNotEmpty() && !layoutLocked && app.key.shortcutId == null && app.key.legacyId == null) withContext(Dispatchers.IO) { loadAppWidgetPicker(this@HomeActivity, app.key) }?.takeUnless { it.isEmpty } else null
+            val widgetContent = if (!layoutLocked && app.key.shortcutId == null && app.key.legacyId == null &&
+                dragSource == null && !workspace.isDragging && current() && pickerSourceCurrent(pickerSource)
+            ) withContext(Dispatchers.IO) { loadAppWidgetPicker(this@HomeActivity, app.key) }
+                ?.takeUnless { it.isEmpty } else null
             if (!present() || !pageGestureIsCurrent(menuEpoch) || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
                 dragSource != null || workspace.isDragging ||
                 renderedState.activePageId != pageId ||
@@ -6171,24 +6839,29 @@ class HomeActivity : ComponentActivity() {
             popup.addBadgeNotifications(app.key) { if (present()) launchApp(app) }
             if (actions.isEmpty()) {
                 if (!layoutLocked) popup.add(editLabel, icon = R.drawable.ic_folder_edit, reverseWithAnchor = true) { if (current()) promptPinRename(app, cell, pageId, pinId) }
-                popup.add(R.string.menu_app_info, icon = R.drawable.ic_popup_info, reverseWithAnchor = true) {
+                if (!app.key.className.startsWith(LAUNCHER_ACTION_PREFIX)) popup.add(R.string.menu_app_info, icon = R.drawable.ic_popup_info, reverseWithAnchor = true) {
                     if (renderedState.activePageId == pageId &&
                         (renderedState.workspaceCells[cell] as? CellContent.App)?.let {
                             it.pinId == pinId && it.app.key == app.key
                         } == true
                     ) controller.openAppInfo(app)
+                }
+                if (widgetContent != null && !effectiveLayoutLocked()) {
+                    popup.add(R.string.home_edit_widgets, icon = R.drawable.ic_home_edit_widgets, reverseWithAnchor = true) {
+                        if (current() && pickerSourceCurrent(pickerSource)) showAppWidgetPicker(pickerSource, widgetContent)
+                    }
                 }
                 if (!layoutLocked) popup.add(R.string.menu_remove, icon = R.drawable.ic_popup_remove, reverseWithAnchor = true) { if (current()) controller.removeFromWorkspace(app, cell, pageId, pinId) }
             } else {
                 if (!layoutLocked) popup.addIconAction(editLabel, R.drawable.ic_folder_edit) { if (current()) promptPinRename(app, cell, pageId, pinId) }
-                popup.addIconAction(R.string.menu_app_info, R.drawable.ic_popup_info) {
+                if (!app.key.className.startsWith(LAUNCHER_ACTION_PREFIX)) popup.addIconAction(R.string.menu_app_info, R.drawable.ic_popup_info) {
                     if (renderedState.activePageId == pageId &&
                         (renderedState.workspaceCells[cell] as? CellContent.App)?.let {
                             it.pinId == pinId && it.app.key == app.key
                         } == true
                     ) controller.openAppInfo(app)
                 }
-                if (widgetContent != null && !effectiveLayoutLocked()) popup.addIconAction(R.string.home_edit_widgets, R.drawable.ic_home_edit_widgets) { if (current()) showAppWidgetPicker(app, cell, pageId, pinId, widgetContent) }
+                if (widgetContent != null && !effectiveLayoutLocked()) popup.addIconAction(R.string.home_edit_widgets, R.drawable.ic_home_edit_widgets) { if (current()) showAppWidgetPicker(pickerSource, widgetContent) }
                 if (!layoutLocked) popup.addIconAction(R.string.menu_remove, R.drawable.ic_popup_remove) { if (current()) controller.removeFromWorkspace(app, cell, pageId, pinId) }
             }
             addPopupAppActions(popup, app, fromDrawer = false, isCurrent = ::present)
@@ -6230,6 +6903,77 @@ class HomeActivity : ComponentActivity() {
         }
     }
 
+    private val drawerShortcutListener = View.OnDragListener { _, event ->
+        val request = DrawerShortcutDrag.active ?: return@OnDragListener false
+        when (event.action) {
+            DragEvent.ACTION_DRAG_STARTED ->
+                event.clipDescription?.hasMimeType(DrawerShortcutDrag.MIME) == true && dragSource == null
+            DragEvent.ACTION_DRAG_LOCATION, DragEvent.ACTION_DROP -> {
+                // Gaining window focus refreshes profiles and cancels outstanding drawer gestures.
+                if (!request.started && dragSource == null && edgePageDrag == null && homeResumed &&
+                    hasWindowFocus() && !drawer.profileAccessPending &&
+                    !drawer.isOpen && !effectiveLayoutLocked() && renderedState.activePageId in renderedState.pageIds &&
+                    pageGestureIsCurrent(request.epoch)
+                ) {
+                    val source = DragSource(drawerShortcut(), Container.WORKSPACE, -1, renderedState.activePageId,
+                        fromDrawer = true, pageEpoch = request.epoch, drawerShortcut = true)
+                    request.started = true
+                    dragSource = source
+                    edgePageDrag = EdgePageDrag(homePin = source)
+                    backCallback.isEnabled = true
+                }
+                val source = dragSource?.takeIf { it.drawerShortcut } ?: return@OnDragListener false
+                if (event.action == DragEvent.ACTION_DROP) dropSystemShortcut(source, event, request.nonce)
+                else {
+                    moveSystemShortcut(source, event)
+                    true
+                }
+            }
+            DragEvent.ACTION_DRAG_ENDED -> {
+                DrawerShortcutDrag.active = null
+                if (dragSource?.drawerShortcut == true) onRootDragCancelled()
+                true
+            }
+            else -> true
+        }
+    }
+
+    private fun moveSystemShortcut(source: DragSource, event: DragEvent) {
+        if (dragSource === source && pageGestureIsCurrent(source.pageEpoch)) {
+            edgePageDrag?.takeIf { it.homePin === source }?.let {
+                val bounds = boundsInRoot(workspace)
+                updateEdgeDwell(it, event.x - bounds.left, event.y - bounds.top)
+            }
+            updateDragTarget(event.x, event.y)
+        }
+    }
+
+    private fun DragEvent.matchesShortcut(nonce: String): Boolean =
+        clipData?.let { it.itemCount == 1 && it.getItemAt(0).text?.toString() == nonce } == true
+
+    private fun dropSystemShortcut(source: DragSource, event: DragEvent, nonce: String): Boolean {
+        val valid = event.matchesShortcut(nonce) && dragSource === source && pageGestureIsCurrent(source.pageEpoch) &&
+            !effectiveLayoutLocked() && folderPickerProfileAvailable(source.app.key.userSerial) &&
+            lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        return if (!valid) {
+            onRootDragCancelled()
+            false
+        } else {
+            val edge = edgePageDrag?.takeIf { it.homePin === source }
+            dragSource = null
+            rootDragMoved = false
+            backCallback.isEnabled = drawer.isOpen || edge != null || feed != null
+            if (edge?.requestedPage == null && dock.isVisible && withinDockDropBounds(event.x, event.y)) {
+                clearSubgridPreview()
+                if (edge != null && edgePageDrag === edge) clearEdgeDrag()
+                dropShortcutOnDock(source, event.x, event.y)
+            } else {
+                finishSubgridAppDrop(source, edge, event.x, event.y)
+            }
+            true
+        }
+    }
+
     private fun startPopupShortcutDrag(
         view: View,
         action: LauncherApp,
@@ -6245,56 +6989,34 @@ class HomeActivity : ComponentActivity() {
         val source = DragSource(action, Container.WORKSPACE, -1, pageId, fromDrawer = true,
             pageEpoch = epoch, popupSource = popupSource.copy(access = access, generation = access.generation.get(),
                 profileAvailable = { folderPickerProfileAvailable(action.key.userSerial) }))
+        dragSource = source
+        edgePageDrag = EdgePageDrag(homePin = source)
+        val started = startHomeShortcutDrag(
+            view, { dragSource === source }, { moveSystemShortcut(source, it) },
+        ) { event, nonce -> dropSystemShortcut(source, event, nonce) }
+        if (started) activePopup?.dismiss()
+        return started
+    }
+
+    private fun startHomeShortcutDrag(
+        view: View,
+        active: () -> Boolean,
+        move: (DragEvent) -> Unit,
+        drop: (DragEvent, String) -> Boolean,
+    ): Boolean {
         val nonce = java.util.UUID.randomUUID().toString()
         val mime = "application/vnd.vesna.shortcut"
         val clip = ClipData(ClipDescription("Vesna shortcut", arrayOf(mime)), ClipData.Item(nonce))
         val root = findViewById<LauncherDragLayer>(R.id.launcher_root)
-        var handedOff = false
-        dragSource = source
-        edgePageDrag = EdgePageDrag(homePin = source)
         backCallback.isEnabled = true
         root.setOnDragListener { _, event ->
             when (event.action) {
-                DragEvent.ACTION_DRAG_STARTED -> event.clipDescription?.hasMimeType(mime) == true && dragSource === source
-                DragEvent.ACTION_DRAG_LOCATION -> {
-                    if (dragSource === source && pageGestureIsCurrent(epoch)) {
-                        edgePageDrag?.takeIf { it.homePin === source }?.let {
-                            val bounds = boundsInRoot(workspace)
-                            updateEdgeDwell(it, event.x - bounds.left, event.y - bounds.top)
-                        }
-                        updateDragTarget(event.x, event.y)
-                    }
-                    true
-                }
-                DragEvent.ACTION_DROP -> {
-                    val validClip = event.clipData?.let {
-                        it.itemCount == 1 && it.getItemAt(0).text?.toString() == nonce
-                    } == true
-                    val valid = validClip && dragSource === source && pageGestureIsCurrent(epoch) &&
-                        !effectiveLayoutLocked() && folderPickerProfileAvailable(action.key.userSerial) &&
-                        lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
-                    if (!valid) {
-                        onRootDragCancelled()
-                        false
-                    } else {
-                        val edge = edgePageDrag?.takeIf { it.homePin === source }
-                        handedOff = true
-                        dragSource = null
-                        rootDragMoved = false
-                        backCallback.isEnabled = drawer.isOpen || edge != null || feed != null
-                        if (edge?.requestedPage == null && dock.isVisible && withinDockDropBounds(event.x, event.y)) {
-                            clearSubgridPreview()
-                            if (edge != null && edgePageDrag === edge) clearEdgeDrag()
-                            dropPopupShortcutOnDock(source, event.x, event.y)
-                        } else {
-                            finishSubgridAppDrop(source, edge, event.x, event.y)
-                        }
-                        true
-                    }
-                }
+                DragEvent.ACTION_DRAG_STARTED -> active() && event.clipDescription?.hasMimeType(mime) == true
+                DragEvent.ACTION_DRAG_LOCATION -> { if (active()) move(event); true }
+                DragEvent.ACTION_DROP -> active() && drop(event, nonce)
                 DragEvent.ACTION_DRAG_ENDED -> {
-                    root.setOnDragListener(null)
-                    if (!handedOff && dragSource === source) onRootDragCancelled()
+                    root.setOnDragListener(drawerShortcutListener)
+                    if (active()) onRootDragCancelled()
                     true
                 }
                 else -> true
@@ -6302,15 +7024,15 @@ class HomeActivity : ComponentActivity() {
         }
         val dragFlags = if (Build.VERSION.SDK_INT >= 35) View.DRAG_FLAG_GLOBAL_SAME_APPLICATION else View.DRAG_FLAG_GLOBAL
         val started = view.startDragAndDrop(clip, View.DragShadowBuilder(view), null, dragFlags)
-        if (started) activePopup?.dismiss() else {
-            root.setOnDragListener(null)
+        if (!started) {
+            root.setOnDragListener(drawerShortcutListener)
             onRootDragCancelled()
         }
         return started
     }
 
-    private fun dropPopupShortcutOnDock(source: DragSource, x: Float, y: Float) {
-        val origin = source.popupSource ?: return
+    private fun dropShortcutOnDock(source: DragSource, x: Float, y: Float) {
+        val origin = source.popupSource
         val column = dockSlotAt(x, y) ?: run {
             showMessage(LauncherMessage.SHORTCUT_UNAVAILABLE)
             return
@@ -6318,7 +7040,8 @@ class HomeActivity : ComponentActivity() {
         val slot = DockPages.globalSlot(dock.currentPage, column, dock.capacity)
         val expected = DockPlacementExpectation(slot, renderedState.dock.slots[slot], dock.capacity, dock.pageCount)
         val tile = dock.getChildAt(column)
-        val axis = if (dock.landscapeRail) y - dockArea.top - dock.top else x - dockArea.left - dock.left
+        val bounds = boundsInRoot(dock)
+        val axis = if (dock.landscapeRail) y - bounds.top else x - bounds.left
         val start = if (dock.landscapeRail) tile?.top else tile?.left
         val length = if (dock.landscapeRail) tile?.height else tile?.width
         val groupTarget = if (tile != null && start != null && length != null &&
@@ -6337,9 +7060,10 @@ class HomeActivity : ComponentActivity() {
                 if (effectiveLayoutLocked() || !folderPickerProfileAvailable(source.app.key.userSerial) ||
                     !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@commitWorkspaceGesture false
                 invoked = true
-                controller.dropPublishedShortcutIntoDock(source.app, origin, expected, groupTarget)
+                controller.dropShortcutIntoDock(source.app, origin, expected, groupTarget)
             }
-            if (!placed && !invoked && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            if (placed && source.drawerShortcut) workspacePreferences.drawerOpening = DrawerOpening.ICON
+            if (!placed && (!invoked || source.drawerShortcut) && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                 showMessage(LauncherMessage.SHORTCUT_UNAVAILABLE)
             }
         }
@@ -6414,10 +7138,11 @@ class HomeActivity : ComponentActivity() {
                 present(renderedState) && present(controller.state.value)
         }
         if (!isCurrent()) return
+        val pickerSource = PickerSource(app, pinId, pageId, null, dockSlot = slot)
         schedulePageMenu {
             val actions = controller.appActions(app)
-            val widgetContent = if (actions.isNotEmpty() && !layoutLocked &&
-                app.key.shortcutId == null && app.key.legacyId == null
+            val widgetContent = if (!layoutLocked && app.key.shortcutId == null && app.key.legacyId == null &&
+                dragSource == null && !workspace.isDragging && isCurrent() && pickerSourceCurrent(pickerSource)
             ) withContext(Dispatchers.IO) { loadAppWidgetPicker(this@HomeActivity, app.key) }
                 ?.takeUnless { it.isEmpty } else null
             if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
@@ -6430,8 +7155,13 @@ class HomeActivity : ComponentActivity() {
                 if (!layoutLocked) popup.add(editLabel, icon = R.drawable.ic_folder_edit, reverseWithAnchor = true) {
                     if (isCurrent()) promptDockPinRename(app, slot, pinId)
                 }
-                popup.add(R.string.menu_app_info, icon = R.drawable.ic_popup_info, reverseWithAnchor = true) {
+                if (!app.key.className.startsWith(LAUNCHER_ACTION_PREFIX)) popup.add(R.string.menu_app_info, icon = R.drawable.ic_popup_info, reverseWithAnchor = true) {
                     if (isCurrent()) controller.openAppInfo(app)
+                }
+                if (widgetContent != null && !effectiveLayoutLocked()) {
+                    popup.add(R.string.home_edit_widgets, icon = R.drawable.ic_home_edit_widgets, reverseWithAnchor = true) {
+                        if (isCurrent() && pickerSourceCurrent(pickerSource)) showAppWidgetPicker(pickerSource, widgetContent)
+                    }
                 }
                 if (!layoutLocked) popup.add(R.string.menu_remove, icon = R.drawable.ic_popup_remove, reverseWithAnchor = true) {
                     if (isCurrent() && !effectiveLayoutLocked()) controller.removeFromDock(pinId)
@@ -6440,12 +7170,12 @@ class HomeActivity : ComponentActivity() {
                 if (!layoutLocked) popup.addIconAction(editLabel, R.drawable.ic_folder_edit) {
                     if (isCurrent()) promptDockPinRename(app, slot, pinId)
                 }
-                popup.addIconAction(R.string.menu_app_info, R.drawable.ic_popup_info) {
+                if (!app.key.className.startsWith(LAUNCHER_ACTION_PREFIX)) popup.addIconAction(R.string.menu_app_info, R.drawable.ic_popup_info) {
                     if (isCurrent()) controller.openAppInfo(app)
                 }
                 if (widgetContent != null && !effectiveLayoutLocked()) {
                     popup.addIconAction(R.string.home_edit_widgets, R.drawable.ic_home_edit_widgets) {
-                        if (isCurrent()) showAppWidgetPicker(app, null, pageId, pinId, widgetContent)
+                        if (isCurrent()) showAppWidgetPicker(pickerSource, widgetContent)
                     }
                 }
                 if (!layoutLocked) popup.addIconAction(R.string.menu_remove, R.drawable.ic_popup_remove) {
@@ -6468,22 +7198,54 @@ class HomeActivity : ComponentActivity() {
         }
     }
 
-    private fun showDrawerItemMenu(anchor: View, app: LauncherApp, pageId: Long) {
+    private fun showDrawerItemMenu(anchor: View, app: LauncherApp, pageId: Long, touchHold: Boolean) {
         val actionEpoch = drawer.drawerActionEpoch
         val isCurrent = { drawer.isDrawerActionCurrent(app, actionEpoch) }
         if (!isCurrent()) return
-        val popup = VesnaPopupMenu(anchor, appMenu = true)
-        popup.addBadgeNotifications(app.key) { if (isCurrent()) launchApp(app) }
-        if (!layoutLocked) {
-            popup.add(R.string.menu_add_to_workspace) { if (isCurrent()) controller.addToWorkspace(app, pageId) }
-            if (dock.isVisible) popup.add(R.string.menu_add_to_dock) { if (isCurrent()) controller.addToDock(app) }
+        val source = PickerSource(app, null, pageId, null, actionEpoch, controller.workspacePageEpoch)
+        schedulePageMenu {
+            val widgetContent = if (!effectiveLayoutLocked() && pickerSourceCurrent(source)) {
+                withContext(Dispatchers.IO) { loadAppWidgetPicker(this@HomeActivity, app.key) }
+                    ?.takeUnless { it.isEmpty }
+            } else null
+            if (!isCurrent() || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
+                dragSource != null || workspace.isDragging || !anchor.isAttachedToWindow || !anchor.isShown
+            ) return@schedulePageMenu
+            val popup = VesnaPopupMenu(anchor, appMenu = true)
+            popup.addBadgeNotifications(app.key) { if (isCurrent()) launchApp(app) }
+            if (!layoutLocked && app.key.shortcutId == null && app.key.legacyId == null) {
+                popup.add(R.string.icon_swipe_edit, icon = R.drawable.ic_folder_edit, reverseWithAnchor = touchHold) {
+                    if (isCurrent()) promptDrawerAppEdit(app, actionEpoch)
+                }
+            }
+            if (!layoutLocked && !touchHold) {
+                popup.add(R.string.menu_add_to_workspace, icon = R.drawable.ic_home_edit_main) {
+                    if (isCurrent()) drawerCatalogue.firstOrNull { it.key == app.key }?.let { controller.addToWorkspace(it, pageId) }
+                }
+                if (dock.isVisible) popup.add(R.string.menu_add_to_dock, icon = R.drawable.ic_gesture_toggle_dock) {
+                    if (isCurrent()) drawerCatalogue.firstOrNull { it.key == app.key }?.let { controller.addToDock(it) }
+                }
+            }
+            addPopupAppActions(popup, app, fromDrawer = true, isCurrent = isCurrent, reverseWithAnchor = touchHold)
+            popup.add(R.string.menu_app_info, icon = R.drawable.ic_popup_info, reverseWithAnchor = touchHold) {
+                if (isCurrent()) controller.openAppInfo(app)
+            }
+            if (widgetContent != null && pickerSourceCurrent(source)) {
+                popup.add(R.string.home_edit_widgets, icon = R.drawable.ic_home_edit_widgets, reverseWithAnchor = touchHold) {
+                    if (pickerSourceCurrent(source)) showAppWidgetPicker(source, widgetContent)
+                }
+            }
+            showPopup(popup)
         }
-        popup.add(R.string.menu_app_info) { if (isCurrent()) controller.openAppInfo(app) }
-        addPopupAppActions(popup, app, fromDrawer = true, isCurrent = isCurrent)
-        showPopup(popup)
     }
 
-    private fun addPopupAppActions(popup: VesnaPopupMenu, app: LauncherApp, fromDrawer: Boolean, isCurrent: () -> Boolean = { true }) {
+    private fun addPopupAppActions(
+        popup: VesnaPopupMenu,
+        app: LauncherApp,
+        fromDrawer: Boolean,
+        isCurrent: () -> Boolean = { true },
+        reverseWithAnchor: Boolean = false,
+    ) {
         val visibility = popupMenuPreferences.actions()
         val wantUninstall = (if (fromDrawer) visibility.uninstallDrawer else visibility.uninstallHome) && !layoutLocked
         val wantStore = if (fromDrawer) visibility.storeDrawer else visibility.storeHome
@@ -6494,8 +7256,20 @@ class HomeActivity : ComponentActivity() {
         val showStore = target != null && wantStore && popupAppActions.canOpenStore(target)
         popup.appActionState = PopupAppMenuState(visibility, target, showUninstall, showStore)
         if (target == null) return
+        if (wantHide) {
+            popup.add(R.string.menu_hide_drawer, icon = R.drawable.ic_popup_hide, reverseWithAnchor = reverseWithAnchor) {
+                if (!isCurrent() || !drawer.isProfileCurrent(app.key.userSerial) || effectiveLayoutLocked() || !popupMenuPreferences.actions().hideDrawer || !popupAppActions.isCurrent(target) ||
+                    drawerCatalogue.none { it.key == app.key } || app.key in drawerPreferences.hiddenApps
+                ) {
+                    showSnackbar(R.string.menu_action_unavailable, folderDialog)
+                } else {
+                    drawerPreferences.hiddenApps = drawerPreferences.hiddenApps + app.key
+                    refreshHiddenDrawerApps()
+                }
+            }
+        }
         if (showUninstall) {
-            popup.add(R.string.menu_uninstall, icon = R.drawable.ic_folder_delete) {
+            popup.add(R.string.menu_uninstall, icon = R.drawable.ic_folder_delete, reverseWithAnchor = reverseWithAnchor) {
                 val current = popupMenuPreferences.actions()
                 if (!isCurrent() || !drawer.isProfileCurrent(app.key.userSerial) || effectiveLayoutLocked() || !(if (fromDrawer) current.uninstallDrawer else current.uninstallHome) ||
                     !popupAppActions.uninstall(target)
@@ -6507,7 +7281,7 @@ class HomeActivity : ComponentActivity() {
             }
         }
         if (showStore) {
-            popup.add(R.string.menu_play_store, icon = R.drawable.ic_popup_store) {
+            popup.add(R.string.menu_play_store, icon = R.drawable.ic_popup_store, reverseWithAnchor = reverseWithAnchor) {
                 val current = popupMenuPreferences.actions()
                 if (!isCurrent() || !drawer.isProfileCurrent(app.key.userSerial) || !(if (fromDrawer) current.storeDrawer else current.storeHome) || !popupAppActions.openStore(target)) {
                     showSnackbar(R.string.menu_action_unavailable, folderDialog)
@@ -6516,36 +7290,63 @@ class HomeActivity : ComponentActivity() {
                 }
             }
         }
-        if (wantHide) {
-            popup.add(R.string.menu_hide_drawer, icon = R.drawable.ic_popup_hide) {
-                if (!isCurrent() || !drawer.isProfileCurrent(app.key.userSerial) || effectiveLayoutLocked() || !popupMenuPreferences.actions().hideDrawer || !popupAppActions.isCurrent(target) ||
-                    drawerCatalogue.none { it.key == app.key } || app.key in drawerPreferences.hiddenApps
-                ) {
-                    showSnackbar(R.string.menu_action_unavailable, folderDialog)
-                } else {
-                    drawerPreferences.hiddenApps = drawerPreferences.hiddenApps + app.key
-                    refreshHiddenDrawerApps()
-                }
-            }
+    }
+
+    private fun prepareFolderItemMenu(
+        folder: Folder,
+        pin: FolderPin,
+        anchor: View,
+        show: ((() -> Unit)?) -> Unit,
+    ) {
+        val dialog = folderDialog ?: return
+        val currentFolder = renderedState.folders[folder.id] ?: return
+        val source = PickerSource(
+            pin.app, pin.id, renderedState.activePageId, null,
+            pageEpoch = controller.workspacePageEpoch,
+            folder = FolderPickerSource(
+                currentFolder, dialog, if (currentFolder.pageId == null) dockPageEpoch else null,
+                folderPickerPageRevision,
+                homeUiState.folderRenameAccess.generation.get(), folderProfileRevision,
+            ),
+        )
+        fun menuCurrent(): Boolean =
+            lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+                drawer.isProfileCurrent(pin.app.key.userSerial) &&
+                dragSource == null && !workspace.isDragging && dialog.memberAnchorCurrent(pin, anchor) &&
+                pickerSourcePresent(renderedState, source) && pickerSourcePresent(controller.state.value, source)
+        if (!menuCurrent()) return
+        schedulePageMenu {
+            val content = if (pin.app.key.shortcutId == null && pin.app.key.legacyId == null &&
+                pickerSourceCurrent(source)
+            ) {
+                withContext(Dispatchers.IO) { loadAppWidgetPicker(this@HomeActivity, pin.app.key) }
+                    ?.takeUnless { it.isEmpty }
+            } else null
+            if (!menuCurrent()) return@schedulePageMenu
+            val showWidgets: (() -> Unit)? = if (content != null && pickerSourceCurrent(source)) {
+                { if (pickerSourceCurrent(source)) showAppWidgetPicker(source, content) }
+            } else null
+            show(showWidgets)
         }
     }
 
-    private fun showAppWidgetPicker(app: LauncherApp, cell: Int?, pageId: Long, pinId: Long, expected: AppWidgetPickerContent) {
+    private fun sizedWidgets(entries: List<WidgetPickerEntry>): List<WidgetPickerEntry> =
+        entries.forWorkspace(resources.configuration.locales[0], workspace::defaultWidgetSpans)
+
+    private fun showAppWidgetPicker(source: PickerSource, expected: AppWidgetPickerContent) {
+        val app = source.app
         schedulePageMenu {
             val content = withContext(Dispatchers.IO) { loadAppWidgetPicker(this@HomeActivity, app.key) }
-            if (!pickerSourceCurrent(app, cell, pageId, pinId)) return@schedulePageMenu
-            if (content == null || (content.widgets.isEmpty() && content.shortcuts.isEmpty()) ||
+            if (!pickerSourceCurrent(source)) return@schedulePageMenu
+            if (content == null || content.isEmpty ||
                 content.firstInstallTime != expected.firstInstallTime ||
                 content.applicationUid != expected.applicationUid || content.sourceDir != expected.sourceDir
             ) {
-                showSnackbar(R.string.widget_picker_unavailable, null)
+                showSnackbar(R.string.widget_picker_unavailable, source.folder?.dialog)
                 return@schedulePageMenu
             }
             appWidgetPicker?.dismiss()
-            val pickerContent = content.copy(widgets = content.widgets.map { entry ->
-                val (spanX, spanY) = workspace.defaultWidgetSpans(entry.info)
-                entry.copy(spanText = "$spanX × $spanY")
-            })
+            val pickerContent = content.copy(widgets = sizedWidgets(content.widgets))
             val dialog = AppWidgetPickerDialog(
                 this@HomeActivity, app.publisherLabel, pickerContent,
                 onWidget = { selected ->
@@ -6555,24 +7356,42 @@ class HomeActivity : ComponentActivity() {
                             freshContent?.takeIf {
                                 it.firstInstallTime == content.firstInstallTime &&
                                     it.applicationUid == content.applicationUid && it.sourceDir == content.sourceDir
+                            }?.widgets?.firstOrNull {
+                                it.info.provider == selected.provider && it.info.profile == selected.profile
                             }
-                                ?.widgets?.firstOrNull {
-                                    it.info.provider == selected.provider && it.info.profile == selected.profile
-                                }
                         }
-                        if (!pickerSourceCurrent(app, cell, pageId, pinId)) return@launch
-                        if (fresh != null) placeWidget(fresh.info)
-                        else showSnackbar(R.string.widget_picker_unavailable, null)
+                        if (!pickerSourceCurrent(source)) return@launch
+                        if (fresh != null) {
+                            source.folder?.let { folderSource ->
+                                if (widgetHostManager.pending() != null) return@launch
+                                val (spanX, spanY) = workspace.defaultWidgetSpans(fresh.info)
+                                val repository = VesnaApplication.graph(this@HomeActivity).workspaceRepository
+                                val cell = repository.findWidgetCell(source.pageId, spanX, spanY, renderedState.grid)
+                                if (!pickerSourceCurrent(source)) return@launch
+                                if (cell == null) {
+                                    showSnackbar(R.string.widget_picker_no_room, folderSource.dialog)
+                                    return@launch
+                                }
+                                folderSource.dialog.dismiss()
+                            }
+                            if (source.drawerActionEpoch != null) drawer.close()
+                            placeWidget(fresh.info)
+                        } else showSnackbar(R.string.widget_picker_unavailable, source.folder?.dialog)
                     }
                 },
                 onShortcut = { selected ->
-                    if (pickerSourceCurrent(app, cell, pageId, pinId)) {
-                        startConfiguredShortcut(app.key, pageId, pinId.takeIf { cell != null }, cell, selected)
-                    }
+                    if (pickerSourceCurrent(source)) startConfiguredShortcut(app.key, source.pageId, selected, source)
                 },
             )
+            if (!pickerSourceCurrent(source)) return@schedulePageMenu
             appWidgetPicker = dialog
-            appWidgetPickerSource = PickerSource(app.key, pinId, pageId, cell)
+            appWidgetPickerSource = source
+            source.folder?.let { folderSource ->
+                dialog.setCanceledOnTouchOutside(true)
+                dialog.setOnCancelListener {
+                    if (appWidgetPicker === dialog && pickerSourceCurrent(source)) folderSource.dialog.dismiss()
+                }
+            }
             dialog.setOnDismissListener {
                 if (appWidgetPicker === dialog) {
                     appWidgetPicker = null
@@ -6585,75 +7404,106 @@ class HomeActivity : ComponentActivity() {
 
     private fun pickerSourcePresent(state: LauncherUiState, source: PickerSource): Boolean {
         if (state.activePageId != source.pageId) return false
+        source.folder?.let { folderSource ->
+            val folder = state.folders[folderSource.folder.id] ?: return false
+            val original = folderSource.folder
+            val pinId = source.pinId ?: return false
+            return !state.isDragPagePreview && folderDialog === folderSource.dialog &&
+                homeUiState.openFolderId == original.id &&
+                folder.container == original.container && folder.pageId == original.pageId &&
+                folder.cellIndex == original.cellIndex && folder.exactX == original.exactX && folder.exactY == original.exactY &&
+                (folderSource.dockPageEpoch == null || folderSource.dockPageEpoch == dockPageEpoch) &&
+                folderSource.pageRevision == folderPickerPageRevision &&
+                folderSource.lockGeneration == homeUiState.folderRenameAccess.generation.get() &&
+                folderSource.profileRevision == folderProfileRevision &&
+                source.pageEpoch?.let(::pageGestureIsCurrent) == true &&
+                folderMemberPresent(state, original.id, pinId, source.app.key)
+        }
+        val actionEpoch = source.drawerActionEpoch
+        if (actionEpoch != null) {
+            val pageEpoch = source.pageEpoch ?: return false
+            return pageGestureIsCurrent(pageEpoch) && drawer.isDrawerActionCurrent(source.app, actionEpoch)
+        }
+        val pinId = source.pinId ?: return false
         if (source.cell != null) {
             return (state.workspaceCells[source.cell] as? CellContent.App)?.let {
-                it.pinId == source.pinId && it.app.key == source.key
+                it.pinId == pinId && it.app.key == source.app.key
             } == true
         }
-        val slot = state.dock.slotOf(DockIdentity.App(source.pinId)) ?: return false
+        val slot = source.dockSlot ?: return false
         return DockPages.pageOf(slot) == dock.currentPage && (state.dock.entryAt(slot) as? DockEntry.App)?.pin?.let {
-            it.id == source.pinId && it.app.key == source.key
+            it.id == pinId && it.app.key == source.app.key
         } == true
     }
 
-    private fun pickerSourceCurrent(app: LauncherApp, cell: Int?, pageId: Long, pinId: Long): Boolean {
-        val source = PickerSource(app.key, pinId, pageId, cell)
-        return !effectiveLayoutLocked() && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
-            folderPickerProfileAvailable(app.key.userSerial) &&
-            (cell != null || dock.isShown) && pickerSourcePresent(renderedState, source) &&
-            pickerSourcePresent(controller.state.value, source)
-    }
+    private fun pickerSourceCurrent(source: PickerSource): Boolean =
+        !effectiveLayoutLocked() && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+            folderPickerProfileAvailable(source.app.key.userSerial) &&
+            (source.folder != null || source.drawerActionEpoch != null || source.cell != null || dock.isShown) &&
+            (source.folder == null || drawer.isProfileCurrent(source.app.key.userSerial)) &&
+            pickerSourcePresent(renderedState, source) && pickerSourcePresent(controller.state.value, source)
 
-    private fun startConfiguredShortcut(source: AppKey, pageId: Long, pinId: Long?, cell: Int?, selected: LauncherActivityInfo) {
-        if ((pinId == null) != (cell == null) || homeUiState.pendingConfiguredShortcut != null ||
-            widgetHostManager.pending() != null || selected.componentName.packageName != source.packageName) return
-        val capturedGeneration = homeUiState.folderRenameAccess.generation.get()
+    @Suppress("DEPRECATION")
+    private fun startConfiguredShortcut(
+        source: AppKey, pageId: Long, selected: LauncherActivityInfo, picker: PickerSource? = null,
+    ) {
+        if (homeUiState.pendingConfiguredShortcut != null || widgetHostManager.pending() != null ||
+            selected.componentName.packageName != source.packageName) return
+        val generation = homeUiState.folderRenameAccess.generation.get()
+        val anchor = picker?.pinId?.let { id ->
+            val folder = picker.folder?.folder
+            when {
+                folder != null -> ConfiguredShortcutAnchor(id, folder.cellIndex, folder.container, folder.id, folder.exactX, folder.exactY)
+                picker.dockSlot != null -> ConfiguredShortcutAnchor(id, picker.dockSlot, Container.DOCK)
+                else -> ConfiguredShortcutAnchor(id, picker.cell ?: return)
+            }
+        }
         lifecycleScope.launch {
+            fun unavailable() {
+                homeUiState.pendingConfiguredShortcut = null
+                showSnackbar(R.string.toast_shortcut_unavailable, folderDialog)
+            }
             try {
+                val launcher = getSystemService(LauncherApps::class.java)
+                val direct = !launcher.hasShortcutHostPermission()
                 val fresh = withContext(Dispatchers.IO) {
                     if (getSystemService(UserManager::class.java).getUserForSerialNumber(source.userSerial) == selected.user) {
                         currentShortcutConfigActivity(
                             applicationContext, selected.componentName, source.userSerial, selected.firstInstallTime,
                             selected.applicationInfo.uid, selected.applicationInfo.sourceDir.orEmpty(),
-                            if (pinId != null) ComponentName(source.packageName, source.className) else null,
+                            if (picker != null) ComponentName(source.packageName, source.className) else null,
+                            direct,
                         )
                     } else null
                 }
                 if (effectiveLayoutLocked() || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
-                    renderedState.activePageId != pageId ||
-                    homeUiState.folderRenameAccess.generation.get() != capturedGeneration) return@launch
-                if (cell != null && (renderedState.workspaceCells[cell] as? CellContent.App)?.let {
-                        it.pinId == pinId && it.app.key == source &&
-                            it.app.key.shortcutId == null && it.app.key.legacyId == null
-                    } != true) return@launch
-                if (homeUiState.pendingConfiguredShortcut != null || widgetHostManager.pending() != null) return@launch
-                if (fresh == null) {
-                    showSnackbar(R.string.toast_shortcut_unavailable, null)
-                    return@launch
-                }
-                val sender = getSystemService(LauncherApps::class.java).getShortcutConfigActivityIntent(fresh)
-                if (sender == null) {
-                    showSnackbar(R.string.toast_shortcut_unavailable, null)
-                    return@launch
-                }
+                    renderedState.activePageId != pageId || (picker != null && !pickerSourceCurrent(picker)) ||
+                    homeUiState.folderRenameAccess.generation.get() != generation ||
+                    homeUiState.pendingConfiguredShortcut != null || widgetHostManager.pending() != null) return@launch
+                if (fresh == null) return@launch unavailable()
+                val sender = if (direct) null else launcher.getShortcutConfigActivityIntent(fresh) ?: return@launch unavailable()
+                val fromDrawer = picker?.drawerActionEpoch != null
                 homeUiState.pendingConfiguredShortcut = PendingConfiguredShortcut(
-                    source, pinId, cell, pageId, fresh.componentName, fresh.firstInstallTime,
-                    capturedGeneration,
-                    fresh.applicationInfo.uid, fresh.applicationInfo.sourceDir.orEmpty(),
+                    source, anchor, pageId, fresh.componentName, fresh.firstInstallTime, generation,
+                    fresh.applicationInfo.uid, fresh.applicationInfo.sourceDir.orEmpty(), fromDrawer, direct,
                 )
-                configuredShortcutRequest.launch(IntentSenderRequest.Builder(sender).build())
+                if (sender != null) {
+                    configuredShortcutRequest.launch(IntentSenderRequest.Builder(sender).build())
+                } else {
+                    directShortcutRequest.launch(Intent(Intent.ACTION_CREATE_SHORTCUT).setComponent(fresh.componentName))
+                }
+                picker?.folder?.dialog?.dismiss()
+                if (fromDrawer) drawer.close()
+            } catch (_: ActivityNotFoundException) {
+                unavailable()
             } catch (_: SecurityException) {
-                homeUiState.pendingConfiguredShortcut = null
-                showSnackbar(R.string.toast_shortcut_unavailable, null)
+                unavailable()
             } catch (_: IllegalStateException) {
-                homeUiState.pendingConfiguredShortcut = null
-                showSnackbar(R.string.toast_shortcut_unavailable, null)
+                unavailable()
             } catch (_: IllegalArgumentException) {
-                homeUiState.pendingConfiguredShortcut = null
-                showSnackbar(R.string.toast_shortcut_unavailable, null)
+                unavailable()
             } catch (_: IntentSender.SendIntentException) {
-                homeUiState.pendingConfiguredShortcut = null
-                showSnackbar(R.string.toast_shortcut_unavailable, null)
+                unavailable()
             }
         }
     }
@@ -6674,21 +7524,22 @@ class HomeActivity : ComponentActivity() {
                 return@launch
             }
             val result = (workerResult as? ConfiguredShortcutWorkerResult.Success)?.value
-            if (result == null) {
+            if (result == null || (pending.direct && result.legacy == null)) {
                 if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
                     showSnackbar(R.string.toast_shortcut_unavailable, null)
                 }
                 return@launch
             }
             val placement = controller.placeConfiguredShortcut(
-                pending.source, pending.pinId, pending.cell, pending.pageId,
+                pending.source, pending.anchor, pending.pageId,
                 result,
                 homeUiState.folderRenameAccess, pending.generation,
                 validate = {
                     currentShortcutConfigActivity(
                         applicationContext, pending.component, pending.source.userSerial, pending.firstInstallTime,
                         pending.applicationUid, pending.sourceDir,
-                        if (pending.pinId != null) ComponentName(pending.source.packageName, pending.source.className) else null,
+                        if (pending.anchor != null || pending.fromDrawer) ComponentName(pending.source.packageName, pending.source.className) else null,
+                        pending.direct,
                     ) != null
                 },
             )
@@ -7061,6 +7912,8 @@ class HomeActivity : ComponentActivity() {
         }
         val pageEpoch = controller.workspacePageEpoch
         val workspaceAlpha = workspace.alpha
+        val workspaceTranslationY = workspace.translationY
+        val location = IntArray(2)
         val emptyHintAlpha = emptyHint.alpha
         var addPagePreview = false
         var addPreviewAfter: Long? = null
@@ -7095,11 +7948,15 @@ class HomeActivity : ComponentActivity() {
                             expanded = catalogExpanded.value,
                             selectionEnabled = catalogSelectionEnabled.value,
                             onExpand = { catalogExpanded.value = true },
+                            onLocalShortcut = local@{ kind, view ->
+                                val pageId = currentCatalogPage() ?: return@local
+                                beginCatalogShortcut(kind, view, pageId, pageEpoch)
+                            },
                             onShortcut = shortcut@{ serial, activity ->
                                 val targetPage = currentCatalogPage() ?: return@shortcut
                                 homeEditOverview?.dismiss()
                                 if (effectiveLayoutLocked()) showLockedWorkspaceSnackbar()
-                                else startConfiguredShortcut(AppKey(activity.componentName.packageName, activity.componentName.className, serial), targetPage, null, null, activity)
+                                else startConfiguredShortcut(AppKey(activity.componentName.packageName, activity.componentName.className, serial), targetPage, activity)
                             },
                             onPick = pick@{ info ->
                                 if (currentCatalogPage() == null) return@pick
@@ -7165,6 +8022,22 @@ class HomeActivity : ComponentActivity() {
             },
             widgetCatalog = catalog,
             catalogExpanded = catalogExpanded,
+            onPreviewLayout = { preview ->
+                if (homeEditOverview === overview && workspace.height > 0) {
+                    // The preview and the live grid are in different windows. Fit the grid
+                    // between the page selector and the actions, including on short displays.
+                    preview.getLocationOnScreen(location)
+                    val center = location[1] + preview.height / 2f
+                    (workspace.parent as View).getLocationOnScreen(location)
+                    val gridHeight = (workspace.height - workspace.paddingTop - workspace.paddingBottom).coerceAtLeast(1)
+                    val scale = minOf(0.82f, preview.height.toFloat() / gridHeight)
+                    workspace.scaleX = scale
+                    workspace.scaleY = scale
+                    val gridCenter = workspace.paddingTop + gridHeight / 2f
+                    workspace.translationY = center - location[1] - workspace.top -
+                        workspace.pivotY - (gridCenter - workspace.pivotY) * scale
+                }
+            },
             onPageSwipe = swipe@{ forward ->
                 if (pendingPage != null || creatingFrom != null) return@swipe
                 val current = controller.state.value
@@ -7227,18 +8100,21 @@ class HomeActivity : ComponentActivity() {
         val dockAlpha = dockArea.alpha
         val controlsVisibility = homeControls.visibility
         homeEditOverview = overview
+        homeContent.invalidate()
         updateLegacyProfileWatch()
         refreshOverviewCatalogSelection = { catalogSelectionEnabled.value = currentCatalogPage() != null }
         overview.setOnDismissListener {
             catalog?.disposeComposition()
             if (homeEditOverview === overview) {
                 homeEditOverview = null
+                homeContent.invalidate()
                 updateLegacyProfileWatch()
                 refreshOverviewCatalogSelection = null
                 dockArea.alpha = dockAlpha
                 homeControls.visibility = controlsVisibility
                 workspace.scaleX = 1f
                 workspace.scaleY = 1f
+                workspace.translationY = workspaceTranslationY
                 workspace.alpha = workspaceAlpha
                 emptyHint.alpha = emptyHintAlpha
             }
@@ -7284,12 +8160,14 @@ class HomeActivity : ComponentActivity() {
                         snapshot.providers.mapTo(mutableSetOf()) { it.userSerial },
                     )
                 ) {
-                    catalogSnapshot.value = snapshot
+                    catalogSnapshot.value = snapshot.copy(providers = snapshot.providers.map { provider ->
+                        if (provider.widgets.isEmpty()) provider else provider.copy(
+                            widgets = sizedWidgets(provider.widgets),
+                        )
+                    })
                 }
             }
         }
-        workspace.scaleX = 0.82f
-        workspace.scaleY = 0.82f
         dockArea.alpha = 0f
         homeControls.visibility = View.INVISIBLE
     }

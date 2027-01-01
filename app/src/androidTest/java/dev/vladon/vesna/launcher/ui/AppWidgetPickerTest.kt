@@ -14,6 +14,8 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.vladon.vesna.launcher.apps.AppKey
+import dev.vladon.vesna.launcher.VesnaApplication
+import dev.vladon.vesna.launcher.workspace.WidgetHostManager
 import dev.vladon.vesna.launcher.workspace.WidgetFixtureProvider
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -32,6 +34,24 @@ class AppWidgetPickerTest {
     private val serial = context.getSystemService(UserManager::class.java).getSerialNumberForUser(user)
     private val key = AppKey(context.packageName, HomeActivity::class.java.name, serial)
     private val provider = ComponentName(context, WidgetFixtureProvider::class.java)
+
+    @Test fun workspaceSizeThenLocalizedNameOrderKeepsDuplicateProvidersSelectable() {
+        fun widget(name: String, width: Int, height: Int) = WidgetPickerEntry(
+            android.appwidget.AppWidgetProviderInfo().apply { minWidth = width; minHeight = height },
+            name, 1 to 1,
+        )
+        val wide = widget("Agenda", 5, 2)
+        val second = widget("Zulu", 3, 2)
+        val tall = widget("Alarm", 3, 4)
+        val first = widget("Digital", 3, 2)
+        val duplicate = widget("Digital", 3, 2)
+        val rows = listOf(wide, second, tall, first, duplicate).forWorkspace(java.util.Locale.US) {
+            it.minWidth to it.minHeight
+        }
+        assertEquals(listOf(first, duplicate, second, tall, wide).map { it.info }, rows.map { it.info })
+        assertEquals(listOf("3 × 2", "3 × 2", "3 × 2", "3 × 4", "5 × 2"), rows.map { it.spanText })
+        assertTrue(rows.first().previewWidthDp < rows.last().previewWidthDp)
+    }
 
     @Test fun openingPickerOnlyEnumeratesExactPackageAndProfileWithoutBinding() {
         val manager = AppWidgetManager.getInstance(context)
@@ -52,6 +72,9 @@ class AppWidgetPickerTest {
         val entry = content.widgets.first { it.info.provider == provider }
         val manager = AppWidgetManager.getInstance(context)
         val before = manager.getAppWidgetIds(provider).toSet()
+        val graph = VesnaApplication.graph(context)
+        val host = WidgetHostManager(context, graph.widgetDao)
+        var selections = 0
         var selected: ComponentName? = null
 
         fun findClickable(view: View, description: String): View? {
@@ -65,20 +88,31 @@ class AppWidgetPickerTest {
         }
 
         ActivityScenario.launch(HomeActivity::class.java).use { scenario ->
+            val beforeAllocated = host.host().appWidgetIds.toSet()
+            val beforeWidgets = runBlocking { graph.widgetDao.all() }
             scenario.onActivity { activity ->
-                val first = AppWidgetPickerDialog(activity, "Fixture", content, { selected = it.provider }, {})
+                val first = AppWidgetPickerDialog(activity, "Fixture", content, { selected = it.provider; selections++ }, {})
                 first.show()
+                val stale = requireNotNull(findClickable(first.window!!.decorView, "${entry.widgetLabel}, ${entry.spanText}"))
                 assertNull(selected)
-                first.dismiss()
+                first.onBackPressedDispatcher.onBackPressed()
+                assertFalse(first.isShowing)
+                stale.performClick()
                 assertNull(selected)
+                assertEquals(0, selections)
 
-                val second = AppWidgetPickerDialog(activity, "Fixture", content, { selected = it.provider }, {})
+                val described = entry.copy(description = "Upcoming appointments")
+                val second = AppWidgetPickerDialog(activity, "Fixture", content.copy(widgets = listOf(described)), { selected = it.provider; selections++ }, {})
                 second.show()
-                val target = findClickable(second.window!!.decorView, "${entry.widgetLabel}, ${entry.spanText}")
-                assertNotNull(target)
-                requireNotNull(target).performClick()
+                val target = requireNotNull(findClickable(second.window!!.decorView, "${entry.widgetLabel}, ${entry.spanText}, Upcoming appointments"))
+                assertEquals(android.widget.Button::class.java.name, target.createAccessibilityNodeInfo().className)
+                target.performClick()
+                target.performClick()
                 assertEquals(provider, selected)
+                assertEquals(1, selections)
             }
+            assertEquals(beforeAllocated, host.host().appWidgetIds.toSet())
+            assertEquals(beforeWidgets, runBlocking { graph.widgetDao.all() })
         }
         assertEquals(before, manager.getAppWidgetIds(provider).toSet())
     }
@@ -91,7 +125,7 @@ class AppWidgetPickerTest {
             if (Build.VERSION.SDK_INT >= 31) previewLayout = 0
         }
         val fallback = ColorDrawable(Color.MAGENTA)
-        val (actual, isRealPreview) = widgetPreview(context, WidgetPickerEntry(info, "Fixture", "1 × 1"), fallback)
+        val (actual, isRealPreview) = widgetPreview(context, WidgetPickerEntry(info, "Fixture", 1 to 1), fallback)
         assertSame(fallback, actual)
         assertFalse(isRealPreview)
     }
@@ -110,7 +144,7 @@ class AppWidgetPickerTest {
             fallback
         }
         val (actual, isRealPreview) = runBlocking {
-            catalogWidgetPreview(context, WidgetPickerEntry(info, "Fixture", "1 × 1"), fallbackLoader)
+            catalogWidgetPreview(context, WidgetPickerEntry(info, "Fixture", 1 to 1), fallbackLoader)
         }
         assertSame(fallback, actual)
         assertFalse(isRealPreview)

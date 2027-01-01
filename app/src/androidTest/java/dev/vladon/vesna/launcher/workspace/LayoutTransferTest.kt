@@ -67,7 +67,7 @@ class LayoutTransferTest {
         targetStore = GestureTargetStore(context.getSharedPreferences(secretName, Context.MODE_PRIVATE)) { it == 0L }
         repo = WorkspaceRepository(
             db.workspaceItemDao(), db, db.folderDao(), prefs,
-            targetStore,
+            targetStore, personalProfileSerial = { 0L },
         )
     }
 
@@ -109,7 +109,8 @@ class LayoutTransferTest {
         ))
         val exported = repo.exportLayout()
         val json = exported.toJson()
-        assertTrue(json.contains("\"version\":8"))
+        assertTrue(json.contains("\"version\":11"))
+        assertTrue(exported.copy(drawerOverrides = null).toJson().contains("\"version\":8"))
         assertFalse(json.contains("private.work"))
         assertFalse(json.contains("personal.app"))
         val decoded = LayoutSnapshot.fromJson(json)
@@ -620,7 +621,7 @@ class LayoutTransferTest {
         assertEquals(original, decoded)
         repo.applyRestore(decoded)
         assertEquals(true, db.workspaceGridDao().get()?.subgrid)
-        assertEquals(expectedExport, repo.exportLayout())
+        assertEquals(expectedExport.copy(drawerOverrides = emptyList()), repo.exportLayout())
     }
 
     @Test
@@ -991,7 +992,7 @@ class LayoutTransferTest {
         assertEquals(incoming, LayoutSnapshot.fromJson(incoming.toJson()))
         assertEquals(listOf("member"), repo.restorePreview(incoming) { it != "member" }.unavailablePackages)
         repo.applyRestore(incoming)
-        assertEquals(incoming, repo.exportLayout())
+        assertEquals(incoming.copy(drawerOverrides = emptyList()), repo.exportLayout())
     }
 
     @Test
@@ -1030,7 +1031,7 @@ class LayoutTransferTest {
         repo.applyRestore(incoming)
 
         val exported = repo.exportLayout()
-        assertEquals(incoming, exported)
+        assertEquals(incoming.copy(drawerOverrides = emptyList()), exported)
         assertTrue("The previous pins are gone", exported.pins.none { it.packageName.startsWith("qa.old") })
         assertTrue("The previous dock pins are gone", exported.dock.filterIsInstance<DockPinSnapshot>().none { it.packageName.startsWith("qa.old") })
     }
@@ -1085,7 +1086,7 @@ class LayoutTransferTest {
         repo.applyRestore(incoming)
 
         val exported = repo.exportLayout()
-        assertEquals(incoming, exported)
+        assertEquals(incoming.copy(drawerOverrides = emptyList()), exported)
         assertEquals(incoming.dockCapacity, exported.dockCapacity)
         assertEquals(incoming.dockPageCount, exported.dockPageCount)
     }
@@ -1297,7 +1298,7 @@ class LayoutTransferTest {
             .allowMainThreadQueries().build()
         try {
             val prefs = context.getSharedPreferences("layout-transfer-roundtrip-${java.util.UUID.randomUUID()}", Context.MODE_PRIVATE)
-            val other = WorkspaceRepository(otherDb.workspaceItemDao(), otherDb, otherDb.folderDao(), prefs)
+            val other = WorkspaceRepository(otherDb.workspaceItemDao(), otherDb, otherDb.folderDao(), prefs, personalProfileSerial = { 0L })
             other.applyRestore(decoded)
             val restored = other.exportLayout()
             assertEquals(listOf(4, 10, 17), restored.dock.map { it.slot })

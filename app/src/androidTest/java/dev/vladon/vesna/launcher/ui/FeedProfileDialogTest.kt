@@ -555,6 +555,8 @@ class FeedProfileDialogTest {
         val pending = mutableListOf<Pair<List<FeedCard>, (Boolean) -> Unit>>()
         val scenario = ActivityScenario.launch(SettingsActivity::class.java).also { this.scenario = it }
         lateinit var old: FeedView
+        val addAction = context.getString(R.string.feed_add_action)
+        lateinit var addControl: TextView
         scenario.onActivity { activity ->
             old = FeedView(isolated(activity), store, {}, {}, {}, onSaveCards = { cards, result -> pending += cards to result })
             attachedView = old
@@ -563,12 +565,18 @@ class FeedProfileDialogTest {
             old.showCardsManager()
             requireNotNull(old.byText(context.getString(R.string.feed_add_card))).performClick()
             old.walk().filterIsInstance<EditText>().first().setText("First version")
-            requireNotNull(old.byText(context.getString(R.string.feed_add_action))).performClick()
+            addControl = requireNotNull(old.byText(addAction))
         }
-        assertTrue(until { choice(app.accessibilityLabel) != null })
-        assertTrue(requireNotNull(choice(app.accessibilityLabel)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        val control = requireNotNull(chooserControl(scenario, addControl, addAction)) { "No actionable $addAction in the editor" }
+        assertTrue("Could not open the action chooser", control.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        var selected: AccessibilityNodeInfo? = null
+        assertTrue("Missing actionable choice: ${app.accessibilityLabel}", until {
+            choice(app.accessibilityLabel)?.takeIf { it.isEnabled && it.isClickable }.also { selected = it } != null
+        })
+        assertTrue("Could not select ${app.accessibilityLabel}", requireNotNull(selected).performAction(AccessibilityNodeInfo.ACTION_CLICK))
         scenario.onActivity { activity ->
-            requireNotNull(old.byText(context.getString(R.string.feed_save))).performClick()
+            assertNotNull(old.byText(app.accessibilityLabel))
+            assertTrue(requireNotNull(old.byText(context.getString(R.string.feed_save))).performClick())
             old.walk().filterIsInstance<EditText>().first().setText("Later draft")
             val state = parcelCopy(old.saveFeedState())
             val host = activity.findViewById<FrameLayout>(android.R.id.content)
@@ -673,7 +681,11 @@ class FeedProfileDialogTest {
         }
     }
 
-    private fun openMediaChooser(scenario: ActivityScenario<SettingsActivity>, row: View) {
+    private fun chooserControl(
+        scenario: ActivityScenario<SettingsActivity>,
+        row: View,
+        title: String,
+    ): AccessibilityNodeInfo? {
         val visible = until {
             var ready = false
             scenario.onActivity {
@@ -685,13 +697,16 @@ class FeedProfileDialogTest {
             }
             ready
         }
-        assertTrue("Excluded-apps control was not fully visible in the focused window", visible)
-        val title = context.getString(R.string.feed_media_excluded)
+        assertTrue("$title was not fully visible in the focused window", visible)
         var found: AccessibilityNodeInfo? = null
-        if (!until { node(title)?.takeIf { it.isClickable && it.isEnabled }.also { found = it } != null }) {
-            throw AssertionError("Actionable excluded-apps control is absent from accessibility: ${mediaChooserDiagnostics()}")
-        }
-        val control = requireNotNull(found)
+        until { node(title)?.takeIf { it.isClickable && it.isEnabled }.also { found = it } != null }
+        return found
+    }
+
+    private fun openMediaChooser(scenario: ActivityScenario<SettingsActivity>, row: View) {
+        val title = context.getString(R.string.feed_media_excluded)
+        val control = chooserControl(scenario, row, title)
+            ?: throw AssertionError("Actionable excluded-apps control is absent from accessibility: ${mediaChooserDiagnostics()}")
         assertTrue("Excluded-apps accessibility action failed", control.performAction(AccessibilityNodeInfo.ACTION_CLICK))
     }
 

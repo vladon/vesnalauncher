@@ -39,6 +39,7 @@ import dev.vladon.vesna.launcher.R
 import dev.vladon.vesna.launcher.apps.AppKey
 import dev.vladon.vesna.launcher.apps.LauncherApp
 import dev.vladon.vesna.launcher.settings.DrawerPreferences
+import dev.vladon.vesna.launcher.settings.LauncherSearchPreferences
 import dev.vladon.vesna.launcher.settings.FeedPreferences
 import dev.vladon.vesna.launcher.settings.EXTRA_FEED_OVERFLOW_ORIGIN
 import dev.vladon.vesna.launcher.settings.SettingsActivity
@@ -112,6 +113,14 @@ class FeedViewTest {
         feed.showCardsManager()
         val managerTitle = context.getString(R.string.feed_cards_manager)
         assertNotNull(feed.byText(managerTitle))
+        assertTrue(feed.walk().any { it is FeedMediaCard })
+        assertEquals("Work Maps", requireNotNull(feed.byText("Maps")).contentDescription.toString())
+        feed.submitApps(listOf(work), emptySet(), emptySet())
+        assertEquals(null, feed.byText("Maps"))
+        feed.submitApps(listOf(work), setOf(work.key), setOf(12L))
+        assertEquals(null, feed.byText("Maps"))
+        feed.submitApps(listOf(work), emptySet(), setOf(12L))
+        assertNotNull(feed.byText("Maps"))
         assertTrue(requireNotNull(feed.byText(card.name)).performClick())
         val save = requireNotNull(feed.byText(context.getString(R.string.feed_save)))
         assertTrue(save.isEnabled)
@@ -121,6 +130,100 @@ class FeedViewTest {
         assertTrue(feed.handleBack())
         assertTrue(requireNotNull(feed.byText("Maps")).performClick())
         assertEquals(listOf(work.key), launches)
+    }
+
+    @Test
+    fun appSearchStartsAnUnsavedFeaturedCardAndBackSkipsTheManager() = withFeedStore { context, store ->
+        val app = LauncherApp(AppKey("test.maps", "Main", 12), "Maps", badgedLabel = "Work Maps")
+        val feed = FeedView(context, store, {}, {}, {})
+        var closed = 0
+        feed.onAppCardEditorClosed = { closed++ }
+        feed.submitApps(listOf(app), emptySet(), setOf(12L))
+        feed.showCardsManager()
+        assertTrue(feed.editAppCard(app.copy(label = "Old label")))
+        assertEquals(app.label, feed.firstEditText().text.toString())
+        assertNotNull(feed.byText(app.accessibilityLabel))
+        assertNotNull(feed.byText(context.getString(R.string.feed_replace_featured)))
+        assertTrue(store.load().isEmpty())
+        feed.firstEditText().setText("Discard this")
+        assertTrue(feed.handleBack())
+        assertEquals(1, closed)
+        assertFalse(feed.handleBack())
+        assertEquals(null, feed.byText(context.getString(R.string.feed_cards_manager)))
+        assertEquals(null, feed.byText(context.getString(R.string.feed_add_card)))
+        assertTrue(store.load().isEmpty())
+
+        assertTrue(feed.editAppCard(app))
+        val save = requireNotNull(feed.byText(context.getString(R.string.feed_save)))
+        assertTrue(save.isEnabled)
+        assertTrue(save.performClick())
+        assertEquals(listOf(FeedCard(app.label, emptyList(), app.key)), store.load())
+        assertEquals(2, closed)
+        assertFalse(feed.handleBack())
+    }
+
+    @Test
+    fun restoredAppSearchEditsOnlyTheMatchingFeaturedProfileCard() = withFeedStore { context, store ->
+        val personal = LauncherApp(AppKey("test.maps", "Main"), "Personal maps")
+        val work = LauncherApp(personal.key.copy(userSerial = 12), "Work maps")
+        val other = FeedCard("Personal", listOf(work.key), personal.key)
+        val match = FeedCard("Commute", listOf(personal.key), work.key)
+        store.save(listOf(other, match))
+        val before = FeedView(context, store, {}, {}, {})
+        before.submitApps(listOf(personal, work), emptySet(), setOf(0L, 12L))
+        assertTrue(before.editAppCard(work))
+        assertEquals(match.name, before.firstEditText().text.toString())
+        assertNotNull(before.byText(personal.label))
+        before.firstEditText().setText("  Office trip  ")
+
+        val restored = FeedView(context, store, {}, {}, {})
+        var closed = 0
+        restored.onAppCardEditorClosed = { closed++ }
+        restored.restoreFeedState(parcelCopy(before.saveFeedState()))
+        assertEquals(null, restored.byText("  Office trip  "))
+        restored.submitApps(listOf(personal, work), emptySet(), setOf(12L))
+        assertEquals("  Office trip  ", restored.firstEditText().text.toString())
+        assertEquals(null, restored.byText(personal.label))
+        assertTrue(requireNotNull(restored.byText(context.getString(R.string.feed_save))).performClick())
+        assertEquals(listOf(other, match.copy(name = "Office trip")), store.load())
+        assertEquals(1, closed)
+        assertFalse(restored.handleBack())
+
+        restored.showCardsManager()
+        assertTrue(requireNotNull(restored.byText("Office trip")).performClick())
+        assertTrue(restored.handleBack())
+        assertNotNull(restored.byText(context.getString(R.string.feed_cards_manager)))
+        assertEquals(1, closed)
+    }
+
+    @Test
+    fun appSearchRejectsStaleOrHiddenAppsAndMasksDraftUntilProfileReturns() = withFeedStore { context, store ->
+        val app = LauncherApp(AppKey("test.private", "Main", 12), "Private app")
+        val feed = FeedView(context, store, {}, {}, {})
+        var closed = 0
+        feed.onAppCardEditorClosed = { closed++ }
+        assertFalse(feed.editAppCard(app))
+        feed.submitApps(listOf(app), setOf(app.key), setOf(12L))
+        assertFalse(feed.editAppCard(app))
+        feed.submitApps(listOf(app), emptySet(), setOf(0L))
+        assertFalse(feed.editAppCard(app))
+        assertEquals(0, closed)
+
+        feed.submitApps(listOf(app), emptySet(), setOf(12L))
+        assertTrue(feed.editAppCard(app))
+        val staleSave = requireNotNull(feed.byText(context.getString(R.string.feed_save)))
+        feed.submitApps(listOf(app), emptySet(), emptySet())
+        assertEquals(null, feed.byText(app.label))
+        assertFalse(requireNotNull(feed.byText(context.getString(R.string.feed_save))).isEnabled)
+        staleSave.performClick()
+        assertTrue(store.load().isEmpty())
+        assertEquals(0, closed)
+        feed.submitApps(listOf(app), emptySet(), setOf(12L))
+        assertEquals(app.label, feed.firstEditText().text.toString())
+        val back = context.getString(R.string.settings_style_back)
+        assertTrue(feed.walk().first { it.contentDescription == back }.performClick())
+        assertEquals(1, closed)
+        assertTrue(store.load().isEmpty())
     }
 
     @Test
@@ -1190,6 +1293,8 @@ class FeedViewTest {
         val cache = SearchProviderCache { resolutions++; listOf(provider) }
         val scenario = ActivityScenario.launch(SettingsActivity::class.java)
         lateinit var feed: FeedView
+        lateinit var microresults: LauncherSearchPreferences
+        lateinit var drawerPreferences: DrawerPreferences
         fun until(condition: () -> Boolean): Boolean {
             val deadline = SystemClock.uptimeMillis() + 5_000
             do {
@@ -1217,7 +1322,8 @@ class FeedViewTest {
                     }
                     override fun startActivity(intent: Intent) { handed.add(Intent(intent)) }
                 }
-                DrawerPreferences(isolated).externalSearchActions = true
+                drawerPreferences = DrawerPreferences(isolated).apply { externalSearchActions = true }
+                microresults = LauncherSearchPreferences(isolated).apply { microresultsEnabled = true }
                 feed = FeedView(isolated, FeedCards(isolated.getSharedPreferences("feed_cards", Context.MODE_PRIVATE)), {}, {}, {})
                 feed.providerCache = cache
                 activity.findViewById<FrameLayout>(android.R.id.content)
@@ -1229,6 +1335,19 @@ class FeedViewTest {
                 scenario.onActivity { focused = feed.hasWindowFocus() }
                 focused
             })
+            for ((query, result) in listOf(
+                "70F" to "21°C\n70°F",
+                "1/2 pounds in grams" to "226.8 ${context.getString(R.string.search_unit_gram)}\n0.5 ${context.getString(R.string.search_unit_pound)}",
+            )) {
+                scenario.onActivity { feed.firstEditText().setText(query) }
+                assertTrue(until {
+                    var shown = false
+                    scenario.onActivity { shown = feed.byText(result) != null }
+                    shown
+                })
+                assertTrue(until { providerView() != null })
+                assertTrue(handed.isEmpty())
+            }
             scenario.onActivity { feed.firstEditText().setText("alpha") }
             assertTrue(until { providerView() != null })
             val stale = requireNotNull(providerView())
@@ -1265,6 +1384,57 @@ class FeedViewTest {
             }
             assertTrue(until { providerView() != null })
             assertEquals(3, resolutions)
+            val url = "https://example.org/a%2Fb?q=x%2By%26z"
+            val urlLabel = context.getString(R.string.search_open_url, url)
+            handed.clear()
+            scenario.onActivity {
+                drawerPreferences.externalSearchActions = false
+                feed.firstEditText().setText(url)
+            }
+            fun urlResult(): View? {
+                var result: View? = null
+                scenario.onActivity {
+                    result = feed.walk().firstOrNull { it.isShown && it.contentDescription?.toString() == urlLabel }
+                }
+                return result
+            }
+            assertTrue(until { urlResult() != null })
+            scenario.onActivity {
+                assertTrue(handed.isEmpty())
+                assertEquals(url, feed.firstEditText().text.toString())
+                assertEquals(null, feed.byText(context.getString(R.string.feed_no_results)))
+                feed.firstEditText().onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH)
+                assertTrue(handed.isEmpty())
+                assertTrue(requireNotNull(feed.walk().firstOrNull { it.isShown && it.contentDescription?.toString() == urlLabel }).performClick())
+                assertEquals(1, handed.size)
+                assertEquals(Intent.ACTION_VIEW, handed.single().action)
+                assertTrue(handed.single().hasCategory(Intent.CATEGORY_BROWSABLE))
+                assertEquals(null, handed.single().component)
+                assertEquals(url, handed.single().data.toString())
+                microresults.microresultsEnabled = false
+                feed.firstEditText().setText("$url#changed")
+                assertEquals(null, feed.walk().firstOrNull {
+                    it.isShown && it.contentDescription?.toString() == context.getString(R.string.search_open_url, "$url#changed")
+                })
+                assertEquals(1, handed.size)
+                handed.clear()
+                microresults.microresultsEnabled = true
+                val schemeless = "example.org/a%2Fb?q=x%2By"
+                val destination = "https://$schemeless"
+                feed.firstEditText().setText(schemeless)
+                val direct = requireNotNull(feed.walk().firstOrNull {
+                    it.isShown && it.contentDescription?.toString() == context.getString(R.string.search_open_url, destination)
+                })
+                assertEquals(schemeless, feed.firstEditText().text.toString())
+                assertEquals(null, feed.byText(context.getString(R.string.feed_no_results)))
+                assertTrue(handed.isEmpty())
+                assertTrue(direct.performClick())
+                assertEquals(1, handed.size)
+                assertEquals(Intent.ACTION_VIEW, handed.single().action)
+                assertTrue(handed.single().hasCategory(Intent.CATEGORY_BROWSABLE))
+                assertEquals(null, handed.single().component)
+                assertEquals(destination, handed.single().data.toString())
+            }
         } finally {
             scenario.close()
             names.forEach { context.deleteSharedPreferences(it) }

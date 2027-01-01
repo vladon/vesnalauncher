@@ -4,6 +4,8 @@ import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.pm.ApplicationInfo
 import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
@@ -12,6 +14,10 @@ import android.os.Process
 import android.os.UserManager
 import dev.vladon.vesna.launcher.apps.AppKey
 import dev.vladon.vesna.launcher.apps.LauncherApp
+import dev.vladon.vesna.launcher.ui.LAUNCHER_ACTION_PREFIX
+import dev.vladon.vesna.launcher.ui.launcherActionBinding
+import dev.vladon.vesna.launcher.ui.launcherActionSerial
+import dev.vladon.vesna.launcher.ui.resolveLauncherAction
 import java.util.Locale
 
 /**
@@ -44,6 +50,13 @@ interface AppDiscovery {
     fun isPackageConfirmedInstalled(packageName: String, userSerial: Long): Boolean
 
     fun isActivityAvailable(key: AppKey): Boolean = false
+}
+
+internal fun Context.canPinScreen(info: ActivityInfo): Boolean {
+    val app = info.applicationInfo ?: return false
+    if (!info.exported || !info.enabled || !app.enabled || app.flags and ApplicationInfo.FLAG_SUSPENDED != 0) return false
+    val permission = info.permission ?: return true
+    return checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 }
 
 internal fun chooseAppArtwork(pack: Drawable?, dynamic: () -> Drawable?, fallback: () -> Drawable): Drawable = pack ?: dynamic() ?: fallback()
@@ -145,12 +158,25 @@ internal class LauncherAppsAppDiscovery(
 
     override fun resolveSavedActivities(keys: Set<AppKey>): Map<AppKey, LauncherApp> {
         if (keys.isEmpty()) return emptyMap()
-        iconPacks.refreshSelectedPack()
-        val currentSerial = userManager.getSerialNumberForUser(Process.myUserHandle())
+        val currentSerial = try {
+            userManager.getSerialNumberForUser(Process.myUserHandle())
+        } catch (_: SecurityException) {
+            return emptyMap()
+        } catch (_: IllegalStateException) {
+            return emptyMap()
+        }
+        if (currentSerial < 0) return emptyMap()
+        var localSerial: Long? = null
+        var packReady = false
         val packageManager = appContext.packageManager
         val result = mutableMapOf<AppKey, LauncherApp>()
         for (key in keys) {
             if (key.userSerial != currentSerial || key.shortcutId != null || key.legacyId != null) continue
+            if (key.className.startsWith(LAUNCHER_ACTION_PREFIX)) {
+                if (localSerial == null) localSerial = appContext.launcherActionSerial() ?: -1L
+                if (localSerial == currentSerial) appContext.resolveLauncherAction(key, currentSerial)?.let { result[key] = it }
+                continue
+            }
             val component = ComponentName(key.packageName, key.className)
             val activity = try {
                 packageManager.getActivityInfo(component, PackageManager.GET_META_DATA)
@@ -159,9 +185,11 @@ internal class LauncherAppsAppDiscovery(
             } catch (_: SecurityException) {
                 continue
             }
-            if (!activity.exported || !activity.enabled || !activity.applicationInfo.enabled) continue
-            val permission = activity.permission
-            if (permission != null && appContext.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) continue
+            if (!appContext.canPinScreen(activity)) continue
+            if (!packReady) {
+                iconPacks.refreshSelectedPack()
+                packReady = true
+            }
             val densityDpi = appContext.resources.displayMetrics.densityDpi
             result[key] = LauncherApp(
                 key = key,
@@ -179,6 +207,7 @@ internal class LauncherAppsAppDiscovery(
 
     override fun isActivityAvailable(key: AppKey): Boolean {
         if (key.shortcutId != null || key.legacyId != null || key.userSerial < 0) return false
+        if (key.className.startsWith(LAUNCHER_ACTION_PREFIX)) return appContext.launcherActionBinding(key) != null
         if (key.userSerial !in dev.vladon.vesna.launcher.data.drawerProfileAccess(appContext, setOf(key.userSerial)).availableSerials) return false
         return try {
             val profile = userManager.getUserForSerialNumber(key.userSerial) ?: return false
@@ -239,6 +268,7 @@ class AppLauncher private constructor(
      * without crashing, but the list itself is still correct.
      */
     fun launch(app: LauncherApp): Boolean {
+        if (app.key.className.startsWith(LAUNCHER_ACTION_PREFIX)) return false
         if (app.key.legacyId == null && app.key.shortcutId != null) return shortcuts.launch(app.key)
         if (app.key.userSerial !in dev.vladon.vesna.launcher.data.drawerProfileAccess(appContext, setOf(app.key.userSerial)).availableSerials) return false
         if (app.key.legacyId != null) {
@@ -275,9 +305,7 @@ class AppLauncher private constructor(
             } catch (_: SecurityException) {
                 return false
             }
-            if (!activity.exported || !activity.enabled || !activity.applicationInfo.enabled) return false
-            val permission = activity.permission
-            if (permission != null && appContext.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) return false
+            if (!appContext.canPinScreen(activity)) return false
             return tryStart {
                 appContext.startActivity(Intent().setComponent(component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
@@ -295,6 +323,7 @@ class AppLauncher private constructor(
 
     /** Opens the application's Settings page in the profile selected in Vesna. */
     internal fun openAppInfo(app: LauncherApp): Boolean {
+        if (app.key.className.startsWith(LAUNCHER_ACTION_PREFIX)) return false
         if (app.key.userSerial !in dev.vladon.vesna.launcher.data.drawerProfileAccess(appContext, setOf(app.key.userSerial)).availableSerials) return false
         val launcher = launcherApps ?: return false
         val key = app.key

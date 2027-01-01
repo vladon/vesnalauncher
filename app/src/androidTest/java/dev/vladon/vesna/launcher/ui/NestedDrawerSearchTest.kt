@@ -186,9 +186,7 @@ class NestedDrawerSearchTest {
                 onDrawer { view ->
                     staleTile = requireNotNull(view.findVisibleView(description))
                     val list = view.findViewById<RecyclerView>(R.id.drawer_list)
-                    var item = staleTile
-                    while (item.parent !== list) item = item.parent as View
-                    staleHolder = requireNotNull(list.getChildViewHolder(item))
+                    staleHolder = list.getChildViewHolder(staleTile)
                     staleHolder.setIsRecyclable(false)
                     view.findViewById<EditText>(R.id.drawer_search).setText("no matching folder")
                 }
@@ -223,10 +221,17 @@ class NestedDrawerSearchTest {
         return false
     }
 
-    private fun View.findVisibleView(description: String): View? {
-        if (isShown && contentDescription?.toString() == description) return this
-        if (this is ViewGroup) for (index in 0 until childCount) {
-            getChildAt(index).findVisibleView(description)?.let { return it }
+    private fun DrawerView.findVisibleView(description: String): View? {
+        // A disappearing top-level tile can have the same description as the new nested result.
+        val list = findViewById<RecyclerView>(R.id.drawer_list)
+        if (list.hasPendingAdapterUpdates()) return null
+        val entries = (list.adapter as DrawerAppsAdapter).currentList
+        for (position in entries.indices) {
+            if (entries[position] !is DrawerEntry.Folder) continue
+            val tile = list.findViewHolderForAdapterPosition(position)?.itemView ?: continue
+            if (tile.isShown && tile.isLaidOut && tile.contentDescription?.toString() == description &&
+                tile.getGlobalVisibleRect(android.graphics.Rect())
+            ) return tile
         }
         return null
     }

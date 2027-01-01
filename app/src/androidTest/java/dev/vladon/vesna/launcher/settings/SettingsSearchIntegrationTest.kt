@@ -25,6 +25,7 @@ import dev.vladon.vesna.launcher.R
 import dev.vladon.vesna.launcher.ui.DockView
 import dev.vladon.vesna.launcher.ui.DrawerView
 import dev.vladon.vesna.launcher.ui.HomeActivity
+import dev.vladon.vesna.launcher.ui.HomeDateView
 import dev.vladon.vesna.launcher.ui.WorkspaceView
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -33,6 +34,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+
+// API 26 can lose the active root after a dialog closes, even when Settings regains focus.
+internal fun android.app.UiAutomation.withFocusedSettingsWindow(block: () -> Unit) {
+    if (android.os.Build.VERSION.SDK_INT != 26) return block()
+    val original = serviceInfo
+    try {
+        serviceInfo = serviceInfo.apply {
+            flags = flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        }
+        block()
+    } finally {
+        serviceInfo = original
+    }
+}
+
+internal fun android.app.UiAutomation.settingsRoot(packageName: String): AccessibilityNodeInfo? =
+    rootInActiveWindow ?: if (android.os.Build.VERSION.SDK_INT == 26) {
+        windows.firstOrNull { it.isFocused }?.root?.takeIf { it.packageName == packageName }
+    } else null
 
 @RunWith(AndroidJUnit4::class)
 class SettingsSearchIntegrationTest {
@@ -235,6 +255,26 @@ class SettingsSearchIntegrationTest {
                 assertTrue(until { find { it.text?.toString() == context.getString(R.string.settings_search_match) } != null })
                 assertTrue(until { find { it.contentDescription?.toString() == description && it.isCheckable } != null })
             }
+        }
+    }
+
+    @Test
+    fun smartFoldersSearchOpensHighlightedControl() {
+        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+            val title = context.getString(R.string.settings_smart_folders)
+            val highlight = context.getString(R.string.settings_search_match)
+            assertTrue(until { find { it.isEditable }?.setQuery(title) == true })
+            assertTrue(scrollUntil { namedClickable(title) != null })
+            assertTrue(requireNotNull(namedClickable(title)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            assertTrue(until {
+                searchControl(R.string.settings_smart_folders) != null &&
+                    find { it.text?.toString() == highlight } != null
+            })
+            scenario.recreate()
+            assertTrue(until {
+                searchControl(R.string.settings_smart_folders) != null &&
+                    find { it.text?.toString() == highlight } != null
+            })
         }
     }
 
@@ -641,7 +681,7 @@ class SettingsSearchIntegrationTest {
     }
 
     @Test
-    fun transitionSearchRestoresDraftAndCancelBackAndOkHaveDistinctEffects() {
+    fun transitionSearchRestoresDraftAndCancelBackAndOkHaveDistinctEffects() = automation.withFocusedSettingsWindow {
         val preferences = WorkspacePreferences(context)
         preferences.pageTransition = PageTransition.SIMPLE
         val title = context.getString(R.string.settings_page_transition)
@@ -650,7 +690,7 @@ class SettingsSearchIntegrationTest {
         fun choice(label: Int): AccessibilityNodeInfo? {
             val text = context.getString(label)
             if (android.os.Build.VERSION.SDK_INT >= 34) automation.clearCache()
-            var node = automation.rootInActiveWindow?.findVisible {
+            var node = find {
                 it.text?.toString()?.lineSequence()?.any { line -> line == text } == true
             }
             while (node != null) {
@@ -723,11 +763,12 @@ class SettingsSearchIntegrationTest {
         val preferences = DrawerPreferences(context)
         preferences.showFrequentApps = true
         val title = context.getString(R.string.settings_drawer_frequent_apps)
+        val summary = context.getString(R.string.settings_drawer_frequent_apps_detail)
         val highlight = context.getString(R.string.settings_search_match)
         ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
             assertTrue(until { find { it.isEditable }?.setQuery(title) == true })
-            assertTrue(scrollUntil { namedClickable(title) != null })
-            assertTrue(requireNotNull(namedClickable(title)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            assertTrue(scrollUntil { namedClickable(summary) != null })
+            assertTrue(requireNotNull(namedClickable(summary)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
             assertTrue(until {
                 searchControl(R.string.settings_drawer_frequent_apps)?.isChecked == true &&
                     find { it.text?.toString() == highlight } != null
@@ -741,6 +782,38 @@ class SettingsSearchIntegrationTest {
             })
             preferences.showFrequentApps = true
             assertTrue(until { searchControl(R.string.settings_drawer_frequent_apps)?.isChecked == true })
+        }
+    }
+
+    @Test
+    fun frequentShortcutsSearchPersistsIndependentlyOfDrawerAppsAndFeed() {
+        val drawer = DrawerPreferences(context)
+        val feed = FeedPreferences(context)
+        drawer.showFrequentApps = true
+        feed.showFrequentShortcuts = true
+        assertTrue(raw.edit().remove(DrawerPreferences.SHOW_FREQUENT_SHORTCUTS).commit())
+        val target = R.string.settings_drawer_frequent_shortcuts
+        val title = context.getString(target)
+        val summary = context.getString(R.string.settings_drawer_frequent_shortcuts_detail)
+        val highlight = context.getString(R.string.settings_search_match)
+        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+            assertTrue(until { find { it.isEditable }?.setQuery(title) == true })
+            assertTrue(scrollUntil { namedClickable(summary) != null })
+            assertTrue(requireNotNull(namedClickable(summary)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            assertTrue(until { searchControl(target)?.isChecked == true && find { it.text?.toString() == highlight } != null })
+            assertTrue(requireNotNull(searchControl(target)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            assertTrue(until { !drawer.showFrequentShortcuts && searchControl(target)?.isChecked == false })
+            assertTrue(drawer.showFrequentApps)
+            assertTrue(feed.showFrequentShortcuts)
+            scenario.recreate()
+            assertTrue(until { searchControl(target)?.isChecked == false && find { it.text?.toString() == highlight } != null })
+            assertFalse(DrawerPreferences(context).showFrequentShortcuts)
+            drawer.showFrequentApps = false
+            feed.showFrequentShortcuts = false
+            drawer.showFrequentShortcuts = true
+            assertTrue(until { searchControl(target)?.isChecked == true })
+            assertFalse(drawer.showFrequentApps)
+            assertFalse(feed.showFrequentShortcuts)
         }
     }
 
@@ -991,7 +1064,7 @@ class SettingsSearchIntegrationTest {
     }
 
     @Test
-    fun drawerColorsOpenRealEditorAndReturnToDrawer() {
+    fun drawerColorsOpenRealEditorAndReturnToDrawer() = automation.withFocusedSettingsWindow {
         val preferences = SurfaceStylePreferences(context)
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse("vesna://settings/app-drawer"))
             .addCategory(Intent.CATEGORY_BROWSABLE).setPackage(context.packageName)
@@ -1002,25 +1075,8 @@ class SettingsSearchIntegrationTest {
             val custom = context.getString(R.string.settings_style_custom_color)
             assertTrue(scrollUntil { namedClickable(custom) != null })
             assertTrue(requireNotNull(namedClickable(custom)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
-            assertTrue(until { find { it.isEditable } != null })
-            assertTrue(requireNotNull(find { it.isEditable }).setQuery("336699"))
-            val save = context.getString(R.string.rename_save)
-            assertTrue(until { namedClickable(save) != null })
-            assertTrue(requireNotNull(namedClickable(save)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            enterAndSaveColor(scenario, "336699")
             assertTrue(until { preferences.get(StyleSurface.DRAWER).surface == 0xFF336699.toInt() })
-            val dialogDismissed = until { find { it.isEditable } == null }
-            assertTrue(if (dialogDismissed) "" else "Color dialog did not dismiss:\n${visibleTree()}", dialogDismissed)
-            fun imeVisible(): Boolean {
-                var visible = false
-                scenario.onActivity { activity ->
-                    visible = ViewCompat.getRootWindowInsets(activity.window.decorView)?.isVisible(WindowInsetsCompat.Type.ime()) == true
-                }
-                return visible
-            }
-            if (imeVisible()) {
-                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-                assertTrue(until { !imeVisible() })
-            }
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             val style = context.getString(R.string.settings_drawer_style)
             val returnedToDrawer = revealDrawer {
@@ -1255,7 +1311,7 @@ class SettingsSearchIntegrationTest {
     }
 
     @Test
-    fun drawerStyleSearchDropdownPersistsEveryLayoutAndUpdatesHome() {
+    fun drawerStyleSearchDropdownPersistsEveryLayoutAndUpdatesHome() = automation.withFocusedSettingsWindow {
         val preferences = DrawerPreferences(context)
         preferences.layoutMode = DrawerLayoutMode.GRID
         assertTrue(raw.edit().putBoolean("gesture_hint_shown", true).commit())
@@ -1281,22 +1337,24 @@ class SettingsSearchIntegrationTest {
                     if (targetVisible) "" else "Drawer style search did not reveal its highlighted dropdown:\n${visibleTree()}",
                     targetVisible,
                 )
-                assertTrue(requireNotNull(control()).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                val selector = requireNotNull(control())
+                assertTrue(selector.performAction(AccessibilityNodeInfo.ACTION_CLICK))
                 fun option(): AccessibilityNodeInfo? = find { node ->
-                    node.text?.toString() == label &&
-                        node.clickableAncestor()?.contentDescription?.toString() != styleTitle &&
-                        node.clickableAncestor() != null
+                    node.windowId != selector.windowId && node.text?.toString() == label && node.clickableAncestor() != null
                 }?.clickableAncestor()
                 val popupVisible = until { option() != null }
                 assertTrue(if (popupVisible) "" else "Drawer style popup did not expose $label:\n${visibleTree()}", popupVisible)
                 assertTrue(requireNotNull(option()).performAction(AccessibilityNodeInfo.ACTION_CLICK))
-                assertTrue(until { preferences.layoutMode == mode })
-                scenario.recreate()
-                val selectionRestored = until {
-                    control()?.let { AccessibilityNodeInfoCompat.wrap(it).stateDescription?.toString() == label } == true
+                // The first option may already be selected. Wait for the popup window to close.
+                val selected = until {
+                    preferences.layoutMode == mode && option() == null &&
+                        drawerChoiceShows(R.string.settings_drawer_style, labelId)
                 }
+                assertTrue(if (selected) "" else "Drawer style did not return to $mode:\n${visibleTree()}", selected)
+                scenario.recreate()
+                val selectionRestored = until { drawerChoiceShows(R.string.settings_drawer_style, labelId) }
                 assertTrue(
-                    if (selectionRestored) "" else "Drawer style selection did not survive recreation:\n${visibleTree()}",
+                    if (selectionRestored) "" else "Drawer style selection $mode did not survive recreation:\n${visibleTree()}",
                     selectionRestored,
                 )
             }
@@ -1307,6 +1365,146 @@ class SettingsSearchIntegrationTest {
                     matches
                 })
             }
+        }
+    }
+
+    @Test
+    fun drawerTransitionSearchDiscardsCancelledChoiceAndPersistsConfirmedChoice() = automation.withFocusedSettingsWindow {
+        assertTrue(raw.edit().remove(DrawerPreferences.TRANSITION).commit())
+        val preferences = DrawerPreferences(context)
+        val target = R.string.settings_drawer_transition
+        val cancel = context.getString(R.string.settings_workspace_grid_cancel)
+        val ok = context.getString(R.string.drawer_groups_ok)
+        fun open(expected: DrawerTransition) {
+            assertTrue(until { drawerChoiceShows(target, expected.title) })
+            assertTrue(requireNotNull(describedClickable(target)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            assertTrue(until { namedClickable(cancel) != null })
+            assertTrue(scrollUntil { namedSelected(context.getString(expected.title)) != null })
+        }
+        fun choose(effect: DrawerTransition) {
+            val label = context.getString(effect.title)
+            assertTrue(scrollUntil { namedClickable(label) != null })
+            assertTrue(requireNotNull(namedClickable(label)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            assertTrue(until { namedSelected(label) != null })
+            assertTrue(namedSelected(context.getString(DrawerTransition.SLIDE_UP.title)) == null)
+            assertEquals(DrawerTransition.SLIDE_UP, preferences.transition)
+        }
+
+        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+            revealDrawerChoiceFromSearch(target)
+            open(DrawerTransition.SLIDE_UP)
+            choose(DrawerTransition.ZOOM)
+            assertTrue(requireNotNull(namedClickable(cancel)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            assertTrue(until { namedClickable(cancel) == null })
+            assertEquals(DrawerTransition.SLIDE_UP, preferences.transition)
+
+            open(DrawerTransition.SLIDE_UP)
+            choose(DrawerTransition.FADE)
+            assertTrue(requireNotNull(namedClickable(ok)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            assertTrue(until { preferences.transition == DrawerTransition.FADE && namedClickable(ok) == null })
+            scenario.recreate()
+            open(DrawerTransition.FADE)
+            assertEquals(DrawerTransition.FADE, DrawerPreferences(context).transition)
+        }
+    }
+
+    @Test
+    fun malformedDrawerSearchAppearanceFallsBackWithoutChangingPlacement() {
+        val preferences = DrawerPreferences(context)
+        preferences.searchBarPlacement = DrawerTabBarPlacement.BOTTOM
+        for (invalid in listOf("70,true", "40,false,true,23", "101,false,false,9", "0,false,yes,0", "-1,true,true,0")) {
+            raw.edit().putString(DrawerPreferences.SEARCH_APPEARANCE, invalid).apply()
+            assertEquals(invalid, DrawerSearchAppearance.Default, preferences.searchAppearance)
+        }
+        val transparent = DrawerSearchAppearance(100, radiusDp = 0)
+        preferences.searchAppearance = transparent
+        assertEquals(transparent, DrawerPreferences(context).searchAppearance)
+        preferences.searchAppearance = DrawerSearchAppearance.Default
+        assertEquals(DrawerSearchAppearance.Default, DrawerPreferences(context).searchAppearance)
+        assertEquals(DrawerTabBarPlacement.BOTTOM, preferences.searchBarPlacement)
+    }
+
+    @Test
+    fun drawerSearchGearEditsAppearanceAndReturnsToPlacement() = automation.withFocusedSettingsWindow {
+        val preferences = DrawerPreferences(context)
+        preferences.searchBarPlacement = DrawerTabBarPlacement.TOP
+        preferences.searchAppearance = DrawerSearchAppearance(shadow = false)
+        val placement = R.string.settings_drawer_search_placement
+        val gear = R.string.settings_drawer_search_customize
+        fun adjust(id: Int, value: Int) {
+            val title = context.getString(id)
+            fun slider() = find { it.rangeInfo != null && it.contentDescription?.toString() == title }
+            assertTrue("Missing $title slider", scrollUntil { slider() != null })
+            assertTrue(requireNotNull(slider()).performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id,
+                Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, value.toFloat()) }))
+            assertTrue("$title not updated", until { slider()?.rangeInfo?.current == value.toFloat() })
+        }
+        fun enable(id: Int) {
+            assertTrue(context.getString(id), scrollUntil { searchControl(id) != null })
+            assertTrue(requireNotNull(searchControl(id)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            assertTrue(until { searchControl(id)?.isChecked == true })
+        }
+        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+            revealDrawerChoiceFromSearch(placement)
+            assertTrue(until { describedClickable(gear) != null })
+            assertTrue(requireNotNull(describedClickable(gear)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            assertTrue(until { describedClickable(gear) == null && drawerChoiceShows(placement, DrawerTabBarPlacement.TOP.title) })
+            assertTrue(requireNotNull(describedClickable(placement)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            val bottom = context.getString(DrawerTabBarPlacement.BOTTOM.title)
+            assertTrue(until { namedClickable(bottom) != null })
+            assertTrue(requireNotNull(namedClickable(bottom)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            assertTrue(until { drawerChoiceShows(placement, DrawerTabBarPlacement.BOTTOM.title) })
+            val colors = context.getString(R.string.settings_style_colors)
+            val text = context.getString(R.string.settings_style_text)
+            assertTrue(scrollUntil { namedClickable(colors) != null })
+            assertTrue(requireNotNull(namedClickable(colors)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            assertTrue(until { namedClickable(text) != null })
+            assertTrue(requireNotNull(namedClickable(text)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            assertTrue(until { namedSelected(text) != null })
+            assertTrue(requireNotNull(namedClickable(colors)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            assertTrue(until { namedSelected(text) == null })
+            adjust(R.string.settings_drawer_search_transparency, 40)
+            enable(R.string.settings_label_shadow)
+            adjust(R.string.settings_popup_corner_radius, 8)
+            assertTrue(revealDrawer { searchControl(R.string.settings_drawer_search_wireframe) != null })
+            enable(R.string.settings_drawer_search_wireframe)
+            scenario.recreate()
+            assertTrue(until { searchControl(R.string.settings_drawer_search_wireframe)?.isChecked == true })
+            assertEquals(DrawerSearchAppearance(40, wireframe = true, shadow = true, radiusDp = 8),
+                DrawerPreferences(context).searchAppearance)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            assertTrue("Back must return to the drawer", scrollUntil {
+                describedClickable(gear) != null && drawerChoiceShows(placement, DrawerTabBarPlacement.BOTTOM.title)
+            })
+        }
+    }
+
+    @Test
+    fun drawerSearchBarPlacementSearchPersistsIndependentlyOfTabs() = automation.withFocusedSettingsWindow {
+        val preferences = DrawerPreferences(context)
+        preferences.tabBarPlacement = DrawerTabBarPlacement.NONE
+        assertTrue(raw.edit().remove(DrawerPreferences.SEARCH_BAR_PLACEMENT).commit())
+        val target = R.string.settings_drawer_search_placement
+        val bottom = DrawerTabBarPlacement.BOTTOM
+        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+            revealDrawerChoiceFromSearch(target)
+            assertTrue(until { drawerChoiceShows(target, DrawerTabBarPlacement.TOP.title) })
+            for (placement in listOf(DrawerTabBarPlacement.NONE, DrawerTabBarPlacement.TOP, bottom)) {
+                val current = context.getString(preferences.searchBarPlacement.title)
+                val label = context.getString(placement.title)
+                assertTrue(requireNotNull(describedClickable(target)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                assertTrue("Cannot select $label from $current", until {
+                    namedSelected(current) != null && namedClickable(label)?.let {
+                        it.refresh() && it.isEnabled && it.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    } == true
+                })
+                assertTrue(until { preferences.searchBarPlacement == placement && drawerChoiceShows(target, placement.title) })
+                assertEquals(DrawerTabBarPlacement.NONE, preferences.tabBarPlacement)
+            }
+            scenario.recreate()
+            assertTrue(until { drawerChoiceShows(target, bottom.title) })
+            assertEquals(bottom, DrawerPreferences(context).searchBarPlacement)
+            assertEquals(DrawerTabBarPlacement.NONE, preferences.tabBarPlacement)
         }
     }
 
@@ -1367,7 +1565,131 @@ class SettingsSearchIntegrationTest {
     }
 
     @Test
-    fun drawerTabPlacementSearchAndDeepLinkPersistTheChoice() {
+    fun homeBarActionControlsReorderPersistAndMatchPreview() = automation.withFocusedSettingsWindow {
+        val home = WorkspacePreferences(context)
+        val drawer = DrawerPreferences(context)
+        val drawerOptions = DrawerBarOptions(DrawerBarLogo.APPS, true, listOf(DrawerBarAction.DATE))
+        drawer.barOptions = drawerOptions
+        home.homeSearchBarActions = listOf(HomeBarAction.ASSISTANT)
+        home.homeSearchGoogleInterface = false
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("vesna://settings/home-screen"))
+            .setClass(context, SettingsActivity::class.java)
+        fun click(label: String, node: () -> AccessibilityNodeInfo?) {
+            assertTrue("Missing $label: ${visibleTree()}", scrollUntil { node() != null } || revealDrawer { node() != null })
+            assertTrue(label, requireNotNull(node()).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        }
+        fun control(id: Int): AccessibilityNodeInfo? {
+            val label = context.getString(id)
+            return find { it.text?.toString() == label && it.checkableAncestor() != null }?.checkableAncestor()
+        }
+        ActivityScenario.launch<SettingsActivity>(intent).use { scenario ->
+            click("Home appearance") { describedClickable(R.string.settings_home_search_appearance) }
+            click("Weather") { control(R.string.drawer_bar_weather) }
+            click("Voice") { control(R.string.drawer_bar_voice) }
+            click("Date") { control(R.string.drawer_bar_date) }
+            val voiceUp = context.getString(R.string.drawer_bar_move_up, context.getString(R.string.drawer_bar_voice))
+            click(voiceUp) { find { it.contentDescription?.toString() == voiceUp }?.clickableAncestor() }
+            val expected = listOf(HomeBarAction.ASSISTANT, HomeBarAction.VOICE, HomeBarAction.WEATHER, HomeBarAction.DATE)
+            assertTrue(until { home.homeSearchBarActions == expected })
+            click("Google search") { control(R.string.home_search_google_interface) }
+            assertTrue(until { home.homeSearchGoogleInterface })
+            assertEquals(drawerOptions, drawer.barOptions)
+            fun previewMatches(): Boolean {
+                var matches = false
+                scenario.onActivity { activity ->
+                    val preview = activity.window.decorView.findViewWithTag<LinearLayout>("home-search-style-preview")
+                    val strip = preview?.findViewWithTag<ViewGroup>("home:bar-actions")
+                    val row = strip?.getChildAt(0) as? LinearLayout
+                    val date = preview?.findViewWithTag<View>("home:bar-action:DATE") as? HomeDateView
+                    val prefix = date?.context?.getString(R.string.home_search_date_description, "")?.trim()
+                    matches = row != null && (0 until row.childCount).map { row.getChildAt(it).tag } ==
+                        expected.map { "home:bar-action:${it.name}" } && date != null && !date.isClickable && prefix != null &&
+                        date.contentDescription?.toString()?.let { it.startsWith(prefix) && it.length > prefix.length } == true
+                }
+                return matches
+            }
+            assertTrue(until { previewMatches() })
+            scenario.recreate()
+            assertTrue(until { previewMatches() })
+            assertEquals(expected, WorkspacePreferences(context).homeSearchBarActions)
+            assertTrue(WorkspacePreferences(context).homeSearchGoogleInterface)
+            click("Assistant") { control(R.string.settings_search_bar_assistant) }
+            assertTrue(until { !home.searchBarAssistantEnabled && HomeBarAction.ASSISTANT !in home.homeSearchBarActions })
+            assertEquals(drawerOptions, drawer.barOptions)
+        }
+    }
+
+    @Test
+    fun drawerBarOptionsRecoverUnknownActionsAndRemoveDefaults() {
+        val preferences = DrawerPreferences(context)
+        raw.edit().putString(DrawerPreferences.BAR_OPTIONS, "VESNA,true,VOICE,UNKNOWN,DATE,VOICE").apply()
+        assertEquals(DrawerBarOptions(DrawerBarLogo.VESNA, true, listOf(DrawerBarAction.VOICE, DrawerBarAction.DATE)),
+            preferences.barOptions)
+        for (invalid in listOf("APP,true,STORE", "VESNA", "SEARCH,wrong,VOICE")) {
+            raw.edit().putString(DrawerPreferences.BAR_OPTIONS, invalid).apply()
+            assertEquals(invalid, DrawerBarOptions.Default, preferences.barOptions)
+        }
+        preferences.barOptions = DrawerBarOptions.Default
+        assertFalse(raw.contains(DrawerPreferences.BAR_OPTIONS))
+    }
+
+    @Test
+    fun drawerBarOptionsReorderAndReturnFromSearchSettings() = automation.withFocusedSettingsWindow {
+        val preferences = DrawerPreferences(context)
+        preferences.barOptions = DrawerBarOptions.Default
+        preferences.searchBarPlacement = DrawerTabBarPlacement.NONE
+        val gear = R.string.settings_drawer_search_customize
+        val placement = R.string.settings_drawer_search_placement
+        fun click(label: String, node: () -> AccessibilityNodeInfo?) {
+            val found = scrollUntil { node() != null } || revealDrawer { node() != null }
+            assertTrue(if (found) "" else "Missing $label: ${visibleTree()}", found)
+            assertTrue(label, requireNotNull(node()).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        }
+        fun enable(id: Int) = click(context.getString(id)) { searchControl(id) }
+        val rootIntent = Intent(Intent.ACTION_VIEW, Uri.parse("vesna://settings/"))
+            .addCategory(Intent.CATEGORY_BROWSABLE).setPackage(context.packageName)
+        ActivityScenario.launch<SettingsActivity>(rootIntent).use { scenario ->
+            revealDrawerChoiceFromSearch(placement)
+            click("Gear") { describedClickable(gear) }
+            assertTrue(until { searchControl(R.string.settings_drawer_search_wireframe) != null })
+            click("Logo") { describedClickable(R.string.drawer_bar_grid) }
+            assertTrue(until { preferences.barOptions.logo == DrawerBarLogo.APPS })
+            enable(R.string.drawer_bar_monochrome)
+            assertTrue(until { preferences.barOptions.monochrome })
+            enable(R.string.drawer_bar_weather)
+            assertTrue(until { DrawerBarAction.WEATHER in preferences.barOptions.actions })
+            enable(R.string.drawer_bar_voice)
+            assertTrue(until { DrawerBarAction.VOICE in preferences.barOptions.actions })
+            val up = context.getString(R.string.drawer_bar_move_up, context.getString(R.string.drawer_bar_voice))
+            click(up) { find { it.contentDescription?.toString() == up }?.clickableAncestor() }
+            val expected = DrawerBarOptions(DrawerBarLogo.APPS, true, listOf(DrawerBarAction.VOICE, DrawerBarAction.WEATHER))
+            assertTrue("Reorder failed", until { preferences.barOptions == expected })
+            click("Search settings") { namedClickable(context.getString(R.string.drawer_bar_search_settings)) }
+            assertTrue("Search mode missing", until { modeControl() != null })
+            scenario.recreate()
+            assertTrue(until { modeControl() != null })
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            assertTrue("Did not return to editor", until { searchControl(R.string.settings_drawer_search_wireframe) != null })
+            assertEquals(expected, DrawerPreferences(context).barOptions)
+            assertEquals(DrawerTabBarPlacement.NONE, DrawerPreferences(context).searchBarPlacement)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            assertTrue("Did not return to drawer", scrollUntil { describedClickable(gear) != null })
+            for (nested in listOf(false, true)) {
+                if (nested) revealDrawerChoiceFromSearch(placement)
+                click("Gear") { describedClickable(gear) }
+                assertTrue(until { searchControl(R.string.settings_drawer_search_wireframe) != null })
+                if (nested) {
+                    click("Search settings") { namedClickable(context.getString(R.string.drawer_bar_search_settings)) }
+                    assertTrue(until { modeControl() != null })
+                }
+                scenario.onActivity { instrumentation.callActivityOnNewIntent(it, rootIntent) }
+                assertTrue("A new root link must leave the editor", until { find { it.isEditable } != null && describedClickable(R.string.settings_back_to_root) == null && describedClickable(R.string.settings_style_back) == null })
+            }
+        }
+    }
+
+    @Test
+    fun drawerTabPlacementSearchAndDeepLinkPersistTheChoice() = automation.withFocusedSettingsWindow {
         val preferences = DrawerPreferences(context)
         preferences.tabBarPlacement = DrawerTabBarPlacement.NONE
         val title = context.getString(R.string.settings_drawer_tab_bar_placement)
@@ -1386,7 +1708,10 @@ class SettingsSearchIntegrationTest {
             assertTrue(until { find { it.text?.toString() == bottom && it.clickableAncestor() != null } != null })
             val option = requireNotNull(find { it.text?.toString() == bottom && it.clickableAncestor() != null }?.clickableAncestor())
             assertTrue(option.performAction(AccessibilityNodeInfo.ACTION_CLICK))
-            assertTrue(until { preferences.tabBarPlacement == DrawerTabBarPlacement.BOTTOM })
+            assertTrue(until {
+                preferences.tabBarPlacement == DrawerTabBarPlacement.BOTTOM &&
+                    drawerChoiceShows(R.string.settings_drawer_tab_bar_placement, R.string.settings_drawer_tab_bar_bottom)
+            })
             scenario.recreate()
             assertTrue(until { placementControl() != null })
             assertEquals(DrawerTabBarPlacement.BOTTOM, preferences.tabBarPlacement)
@@ -1620,7 +1945,7 @@ class SettingsSearchIntegrationTest {
     }
 
     @Test
-    fun feedSearchAppearanceControlsPersistAndKeepPreviewWhenDisabled() {
+    fun feedSearchAppearanceControlsPersistAndKeepPreviewWhenDisabled() = automation.withFocusedSettingsWindow {
         val preferences = SurfaceStylePreferences(context)
         preferences.feedSearchEnabled = true
         preferences.feedSearchShadow = false
@@ -1683,7 +2008,7 @@ class SettingsSearchIntegrationTest {
     }
 
     @Test
-    fun feedColorsAndContrastPersistIndependentlyOfFeedSearchStyle() {
+    fun feedColorsAndContrastPersistIndependentlyOfFeedSearchStyle() = automation.withFocusedSettingsWindow {
         val preferences = SurfaceStylePreferences(context)
         preferences.set(StyleSurface.FEED_SEARCH, StyleColorRole.SURFACE, 0xFF224466.toInt())
         preferences.setMinimumTextToneDifference(StyleSurface.FEED_SEARCH, 27)
@@ -1755,9 +2080,14 @@ class SettingsSearchIntegrationTest {
             assertTrue(raw.edit().putBoolean(key, false).commit())
             ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
                 val title = context.getString(target)
+                val resultLabel = when (target) {
+                    R.string.feed_settings_frequent_apps -> context.getString(R.string.feed_settings_frequent_apps_detail)
+                    R.string.feed_settings_frequent_shortcuts -> context.getString(R.string.feed_settings_frequent_shortcuts_detail)
+                    else -> title
+                }
                 assertTrue(until { find { it.isEditable }?.setQuery(title) == true })
-                assertTrue(scrollUntil { namedClickable(title) != null })
-                val result = requireNotNull(namedClickable(title))
+                assertTrue(scrollUntil { namedClickable(resultLabel) != null })
+                val result = requireNotNull(namedClickable(resultLabel))
                 assertTrue(result.isEnabled)
                 assertTrue(result.performAction(AccessibilityNodeInfo.ACTION_CLICK))
                 assertTrue(until { searchControl(target) != null && find { it.text?.toString() == match } != null })
@@ -1788,7 +2118,11 @@ class SettingsSearchIntegrationTest {
                     assertTrue(until { find { it.text?.toString() == rows } != null })
                     assertTrue(until { describedClickable(R.string.drawer_groups_cancel)?.isEnabled == true })
                     assertTrue(requireNotNull(describedClickable(R.string.drawer_groups_cancel)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
-                    assertTrue(until { searchControl(target)?.isChecked == true })
+                    automation.withFocusedSettingsWindow {
+                        assertTrue("Cancel must return to the checked Feed switch", until {
+                            find { it.isCheckable && it.isChecked && it.contentDescription?.contains(title) == true } != null
+                        })
+                    }
                     assertTrue(raw.getBoolean(key, false))
                 }
 
@@ -2018,6 +2352,22 @@ class SettingsSearchIntegrationTest {
         }
     }
 
+    private fun revealDrawerChoiceFromSearch(target: Int) {
+        val title = context.getString(target)
+        val highlight = context.getString(R.string.settings_search_match)
+        assertTrue(until { find { it.isEditable }?.setQuery(title) == true })
+        assertTrue(scrollUntil { namedClickable(title) != null })
+        assertTrue(requireNotNull(namedClickable(title)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        assertTrue("Search did not reveal the highlighted $title control", until {
+            describedClickable(target) != null && find { it.text?.toString() == highlight } != null
+        })
+    }
+
+    private fun drawerChoiceShows(target: Int, label: Int): Boolean =
+        describedClickable(target)?.let {
+            AccessibilityNodeInfoCompat.wrap(it).stateDescription?.toString() == context.getString(label)
+        } == true
+
     private fun modeControl(): AccessibilityNodeInfo? {
         val label = context.getString(R.string.search_settings_mode)
         return find {
@@ -2046,9 +2396,9 @@ class SettingsSearchIntegrationTest {
         return find { node ->
             (node.text?.toString()?.lineSequence()?.any { it == title } == true ||
                 node.contentDescription?.toString()?.lineSequence()?.any { it == title } == true) &&
-                generateSequence(node) { it.parent }.any { it.isVisibleToUser && (it.isSelected || (it.isCheckable && it.isChecked)) }
+                generateSequence(node) { it.parent }.any { it.refresh() && it.isVisibleToUser && (it.isSelected || (it.isCheckable && it.isChecked)) }
         }?.let { node ->
-            generateSequence(node) { it.parent }.firstOrNull { it.isVisibleToUser && (it.isSelected || (it.isCheckable && it.isChecked)) }
+            generateSequence(node) { it.parent }.firstOrNull { it.refresh() && it.isVisibleToUser && (it.isSelected || (it.isCheckable && it.isChecked)) }
         }
     }
 
@@ -2056,7 +2406,15 @@ class SettingsSearchIntegrationTest {
         find { it.contentDescription?.toString() == context.getString(id) && it.clickableAncestor() != null }
             ?.clickableAncestor()
 
+    private fun awaitFeedScreen() {
+        assertTrue("Feed screen not visible", until {
+            searchControl(R.string.feed_settings_before_first) != null ||
+                describedClickable(R.string.settings_style_colors) != null || feedSearchStyleControl() != null
+        })
+    }
+
     private fun openFeedColors() {
+        awaitFeedScreen()
         val reachable = revealDrawer { describedClickable(R.string.settings_style_colors) != null }
         assertTrue(if (reachable) "" else "Feed Colors control was not reachable:\n${visibleTree()}", reachable)
         assertTrue(requireNotNull(describedClickable(R.string.settings_style_colors)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
@@ -2113,6 +2471,38 @@ class SettingsSearchIntegrationTest {
         assertStyleRole(role, stage)
     }
 
+    private fun enterAndSaveColor(scenario: ActivityScenario<SettingsActivity>, hex: String) {
+        val entered = until { find { it.isEditable && it.refresh() && it.isEnabled }?.setQuery(hex) == true }
+        assertTrue(if (entered) "" else "Choosing custom $hex: could not enter color:\n${visibleTree()}", entered)
+        val save = context.getString(R.string.rename_save)
+        // The IME transition can replace the button between text entry and validation.
+        val saved = until {
+            find { it.isEditable && it.refresh() && it.text?.toString()?.contains(hex, ignoreCase = true) == true } != null &&
+                namedClickable(save)?.let { it.refresh() && it.isEnabled && it.performAction(AccessibilityNodeInfo.ACTION_CLICK) } == true
+        }
+        assertTrue(if (saved) "" else "Choosing custom $hex: could not click save:\n${visibleTree()}", saved)
+        val dialogDismissed = until { find { it.isEditable } == null }
+        assertTrue(if (dialogDismissed) "" else "Color dialog did not dismiss:\n${visibleTree()}", dialogDismissed)
+        fun imeVisible(): Boolean {
+            var visible = false
+            scenario.onActivity { activity ->
+                visible = ViewCompat.getRootWindowInsets(activity.window.decorView)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+            }
+            return visible
+        }
+        assertTrue("Wait for the editor to regain focus", until {
+            var focused = false
+            scenario.onActivity { focused = it.hasWindowFocus() }
+            focused && describedClickable(R.string.settings_style_back) != null
+        })
+        scenario.onActivity { activity ->
+            androidx.core.view.WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+                .hide(WindowInsetsCompat.Type.ime())
+        }
+        assertTrue("Keyboard still covers the editor", until { !imeVisible() })
+        automation.waitForIdle(150, 4_000)
+    }
+
     private fun setCustomStyleColor(scenario: ActivityScenario<SettingsActivity>, role: Int, hex: String) {
         selectStyleRole(role, "Choosing custom $hex")
         val custom = context.getString(R.string.settings_style_custom_color)
@@ -2120,20 +2510,7 @@ class SettingsSearchIntegrationTest {
         assertTrue(if (customReachable) "" else "Choosing custom $hex: custom color not reachable:\n${visibleTree()}", customReachable)
         val customClicked = namedClickable(custom)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
         assertTrue(if (customClicked) "" else "Choosing custom $hex: could not open custom color:\n${visibleTree()}", customClicked)
-        val editableVisible = until { find { it.isEditable } != null }
-        assertTrue(if (editableVisible) "" else "Choosing custom $hex: editable field not visible:\n${visibleTree()}", editableVisible)
-        val entered = find { it.isEditable }?.setQuery(hex) == true
-        assertTrue(if (entered) "" else "Choosing custom $hex: could not enter color:\n${visibleTree()}", entered)
-        val save = context.getString(R.string.rename_save)
-        val saveVisible = until { namedClickable(save) != null }
-        assertTrue(if (saveVisible) "" else "Choosing custom $hex: save button not visible:\n${visibleTree()}", saveVisible)
-        val saved = namedClickable(save)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
-        assertTrue(if (saved) "" else "Choosing custom $hex: could not click save:\n${visibleTree()}", saved)
-        val dismissed = until { find { it.isEditable } == null }
-        assertTrue(if (dismissed) "" else "Choosing custom $hex: dialog did not dismiss:\n${visibleTree()}", dismissed)
-        scenario.onActivity { activity ->
-            ViewCompat.getWindowInsetsController(activity.window.decorView)?.hide(WindowInsetsCompat.Type.ime())
-        }
+        enterAndSaveColor(scenario, hex)
     }
 
     private fun feedSearchStyleControl(): AccessibilityNodeInfo? {
@@ -2149,6 +2526,7 @@ class SettingsSearchIntegrationTest {
     }
 
     private fun openFeedSearchStyle() {
+        awaitFeedScreen()
         val reachable = revealDrawer { feedSearchStyleControl() != null }
         assertTrue(if (reachable) "" else "Feed search style control was not reachable:\n${visibleTree()}", reachable)
         val control = requireNotNull(feedSearchStyleControl())
@@ -2168,9 +2546,10 @@ class SettingsSearchIntegrationTest {
         })
 
     private fun find(predicate: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? =
-        automation.rootInActiveWindow?.findVisible(predicate)
+        automation.settingsRoot(context.packageName)?.findVisible(predicate)
 
     private fun AccessibilityNodeInfo.findVisible(predicate: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
+        if (android.os.Build.VERSION.SDK_INT == 26 && !refresh()) return null
         if (isVisibleToUser && predicate(this)) return this
         for (index in 0 until childCount) getChild(index)?.findVisible(predicate)?.let { return it }
         return null
@@ -2227,7 +2606,7 @@ class SettingsSearchIntegrationTest {
                 .append(" bounds=").append(rect).append('\n')
             for (index in 0 until node.childCount) node.getChild(index)?.let { visit(it, depth + 1) }
         }
-        automation.rootInActiveWindow?.let { visit(it, 0) } ?: result.append("No active accessibility root")
+        automation.settingsRoot(context.packageName)?.let { visit(it, 0) } ?: result.append("No active accessibility root")
         return result.toString()
     }
 
@@ -2279,6 +2658,8 @@ class SettingsSearchIntegrationTest {
             "launcher_search_shortcuts_enabled",
             "launcher_search_folders_enabled",
             WorkspacePreferences.SEARCH_BAR_ASSISTANT_ENABLED,
+            WorkspacePreferences.HOME_SEARCH_BAR_ACTIONS,
+            WorkspacePreferences.HOME_SEARCH_GOOGLE_INTERFACE,
             WorkspacePreferences.SEARCH_BAR_PLACEMENT,
             WorkspacePreferences.HOME_PADDING_HORIZONTAL,
             WorkspacePreferences.HOME_PADDING_VERTICAL,
@@ -2287,13 +2668,18 @@ class SettingsSearchIntegrationTest {
             WorkspacePreferences.WALLPAPER_SCROLL,
             WorkspacePreferences.WALLPAPER_SCROLL_MODE,
             "gesture_hint_shown",
-            "drawer_tab_bar_placement",
+            DrawerPreferences.TAB_BAR_PLACEMENT,
+            DrawerPreferences.SEARCH_BAR_PLACEMENT,
+            DrawerPreferences.SEARCH_APPEARANCE,
+            DrawerPreferences.BAR_OPTIONS,
+            DrawerPreferences.TRANSITION,
             "drawer_layout_mode",
             DrawerPreferences.GRID,
             DrawerPreferences.FOLDERS_FIRST,
             DrawerPreferences.WORK_APPS_IN_OWN_TAB,
             "drawer_work_tab",
             DrawerPreferences.SHOW_FREQUENT_APPS,
+            DrawerPreferences.SHOW_FREQUENT_SHORTCUTS,
             DrawerPreferences.FAST_SCROLLBAR,
             "drawer_icon_follows_home_icon_scale",
             "drawer_icon_scale_percent",

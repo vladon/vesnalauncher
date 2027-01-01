@@ -8,9 +8,13 @@ import android.content.pm.LauncherApps
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.os.Process
 import android.os.SystemClock
 import android.os.UserManager
+import android.provider.CalendarContract
+import android.text.TextUtils
 import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.MotionEvent
@@ -21,6 +25,9 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.core.graphics.ColorUtils
+import androidx.core.view.descendants
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
@@ -39,6 +46,7 @@ import dev.vladon.vesna.launcher.platform.ShortcutSearchEntry
 import dev.vladon.vesna.launcher.platform.ShortcutSearchKey
 import dev.vladon.vesna.launcher.platform.ShortcutSearchPlatform
 import dev.vladon.vesna.launcher.platform.ShortcutSearchSource
+import dev.vladon.vesna.launcher.settings.DrawerPreferences
 import dev.vladon.vesna.launcher.settings.DrawerTabBarPlacement
 import dev.vladon.vesna.launcher.settings.LauncherSearchMode
 import dev.vladon.vesna.launcher.settings.LauncherSearchPreferences
@@ -67,7 +75,7 @@ class DrawerShortcutSearchTest {
     private val serial = context.getSystemService(UserManager::class.java).getSerialNumberForUser(Process.myUserHandle())
     private val workSerial = serial + 10_000
     private val token = UUID.randomUUID().toString()
-    private val directory = File(context.cacheDir, "shortcut-drawer-$token")
+    private val directory = File(context.cacheDir, "shortcut-drawer-$token").apply { check(mkdirs()) }
     private val shortcutHistory = FeedShortcutHistory(File(directory, "history.json"))
     private val names = mutableSetOf<String>()
     private val access = AtomicReference(DrawerProfileAccess(setOf(serial, workSerial), true, personalSerial = serial, workSerial = workSerial))
@@ -90,63 +98,333 @@ class DrawerShortcutSearchTest {
     }
 
     @Test
-    fun fullSpanRowsFollowUntruncatedAppsAndPrecedeCalculatorInBothModes() {
-        for (mode in LauncherSearchMode.entries) {
-            platform = FakePlatform(serial).apply {
-                candidates = listOf(candidate("first", "1+1 first"), candidate("second", "1+1 second"))
-            }
-            val apps = (0..6).map { app("$it", "1+1 App $it") }
-            open(mode, apps)
+    fun drawerChipsRankSuccessfulShortcutsAndRejectHiddenOrStaleTargets() {
+        val first = candidate("route", "Route")
+        val second = candidate("save", "Save")
+        val hidden = candidate("hidden", "Secret", packageName = "fixture.hidden")
+        val app = app("publisher", "Publisher")
+        val secret = app("hidden", "Private")
+        platform = FakePlatform(serial).apply {
+            candidates = listOf(second, first, hidden, candidate("unused", "Unused"))
+        }
+        listOf(hidden, first, first, second).forEach { shortcutHistory.recordSuccessfulLaunch(it.key) }
+        open(LauncherSearchMode.IMMERSIVE, listOf(app, secret), setOf(secret.key))
+        onDrawer { view ->
+            view.closeOnLaunch = { false }
+            view.open(showKeyboard = false)
+        }
+        fun chips(view: DrawerView) = view.findViewById<LinearLayout>(R.id.drawer_shortcut_chips)
+        fun ready() = until {
+            var shown = false
             onDrawer { view ->
+                val row = chips(view) ?: return@onDrawer
+                shown = row.isShown && row.childCount == 2 && row.height >= dp(48) &&
+                    (row.getChildAt(0) as TextView).text == "Route" && (row.getChildAt(1) as TextView).text == "Save" &&
+                    (0..1).all { index ->
+                        val chip = row.getChildAt(index) as TextView
+                        val art = chip.compoundDrawablesRelative[0]?.bounds
+                        chip.height >= dp(48) && art?.width() == dp(24) && art.height() == dp(24)
+                    }
+            }
+            shown
+        }
+        assertTrue("Visible publishers' used shortcuts must show icons and labels, most frequent first", ready())
+        onDrawer { view ->
+            val chip = chips(view).getChildAt(0)
+            assertEquals("Publisher: Route", chip.contentDescription.toString())
+            assertTrue(chip.isFocusable && chip.isClickable)
+            chip.performClick()
+            assertEquals(listOf(first.key), platform.starts.toList())
+            DrawerPreferences(view.context).showFrequentShortcuts = false
+            view.refreshSurfaceStyle()
+            assertEquals(0, chips(view).childCount)
+            chip.performClick()
+            assertEquals(listOf(first.key), platform.starts.toList())
+            DrawerPreferences(view.context).showFrequentShortcuts = true
+            view.refreshSurfaceStyle()
+        }
+        assertTrue("Turning suggestions back on keeps history", ready())
+        onDrawer { it.openSearch() }
+        assertTrue("Blank immersive search offers the same eligible shortcuts", ready())
+        onDrawer { view ->
+            val chip = chips(view).getChildAt(1)
+            view.findViewById<EditText>(R.id.drawer_search).setText("Route")
+            assertEquals(0, chips(view).childCount)
+            chip.performClick()
+            assertEquals(listOf(first.key), platform.starts.toList())
+            view.findViewById<EditText>(R.id.drawer_search).setText("")
+        }
+        assertTrue(ready())
+        onDrawer { view ->
+            platform.host = false
+            chips(view).getChildAt(1).performClick()
+            assertEquals(0, chips(view).childCount)
+            assertEquals(listOf(first.key), platform.starts.toList())
+        }
+    }
+
+    @Test
+    fun savedCardActionsRespectTheCurrentQueryAndHiddenPublishers() {
+        val owner = app("owner", "Planner")
+        val maps = app("maps", "Maps")
+        val publisher = app("publisher", "Publisher")
+        val hidden = app("hidden", "Hidden")
+        val shortcut = candidate("route", "Directions")
+        platform = FakePlatform(serial).apply { candidates = listOf(shortcut) }
+        open(LauncherSearchMode.IMMERSIVE, listOf(owner, maps, publisher, hidden), setOf(hidden.key))
+        onDrawer { view ->
+            val store = FeedCards(view.context.getSharedPreferences("feed_cards", Context.MODE_PRIVATE))
+            store.save(listOf(FeedCard("Plans", listOf(maps.key, publisher.key.copy(shortcutId = "route"), hidden.key), owner.key)))
+            view.onEditAppCard = { error("An action must not edit its card") }
+            view.closeOnLaunch = { false }
+            view.openSearch()
+            view.findViewById<EditText>(R.id.drawer_search).setText(owner.label)
+        }
+        fun actions(view: DrawerView) = view.findViewById<ViewGroup>(R.id.drawer_search_actions)
+            ?.descendants?.filterIsInstance<android.widget.Button>()?.filter { it.isShown }?.toList().orEmpty()
+        assertTrue("Only the visible app and the live shortcut are offered in saved order", until {
+            var ready = false
+            onDrawer { ready = actions(it).map { button -> button.text.toString() } == listOf("Maps", "Publisher: Directions") }
+            ready
+        })
+        onDrawer { view ->
+            val buttons = actions(view)
+            assertTrue(buttons.all { it.isFocusable && it.height >= dp(48) })
+            buttons[0].performClick()
+            buttons[1].performClick()
+            assertEquals(listOf(maps.key), launchedApps)
+            assertEquals(listOf(shortcut.key), platform.starts.toList())
+            view.findViewById<EditText>(R.id.drawer_search).setText("Missing")
+            buttons.forEach { it.performClick() }
+            assertEquals(listOf(maps.key), launchedApps)
+            assertEquals(listOf(shortcut.key), platform.starts.toList())
+        }
+    }
+
+    @Test
+    fun cardGroupingMatchesPackageAndProfileAndKeepsUnmatchedRows() {
+        fun shortcut(candidate: ShortcutSearchCandidate) = DrawerEntry.Shortcut(
+            ShortcutSearchEntry.AndroidShortcut(candidate.key, requireNotNull(candidate.shortLabel), "Publisher", null, candidate),
+            "Publisher", "apps", 1L, true, false,
+        )
+        fun grouped(apps: List<DrawerEntry>, shortcuts: List<DrawerEntry.Shortcut>): List<DrawerEntry> =
+            buildList { addCardShortcuts(apps, shortcuts) }
+        val personal = app("publisher", "Publisher")
+        val work = personal.copy(key = personal.key.copy(userSerial = workSerial))
+        val first = shortcut(candidate("first", "First"))
+        val second = shortcut(candidate("second", "Second"))
+        val otherPackage = shortcut(candidate("other", "Other", packageName = "fixture.other"))
+        val otherProfile = shortcut(candidate("work", "Work", user = workSerial))
+        val local = DrawerEntry.Shortcut(
+            ShortcutSearchEntry.LocalSettings(serial, personal.key.packageName, "Settings", "Publisher", android.content.ComponentName("fixture.publisher", "Settings")),
+            "Publisher", "apps", 1L, true, false,
+        )
+        val shortcuts = listOf(otherPackage, first, otherProfile, second, local)
+        val personalCard = DrawerEntry.App(personal, asCard = true)
+        assertEquals(
+            listOf(
+                personalCard.copy(hasGroupedShortcuts = true),
+                first.copy(cardPosition = ShortcutCardPosition.MIDDLE),
+                second.copy(cardPosition = ShortcutCardPosition.LAST),
+                otherPackage, otherProfile, local,
+            ),
+            grouped(listOf(personalCard), shortcuts),
+        )
+        val workCard = DrawerEntry.App(work, asCard = true)
+        assertEquals(
+            listOf(
+                workCard.copy(hasGroupedShortcuts = true),
+                otherProfile.copy(cardPosition = ShortcutCardPosition.LAST),
+                otherPackage, first, second, local,
+            ),
+            grouped(listOf(workCard), shortcuts),
+        )
+        val tile = DrawerEntry.App(personal)
+        assertEquals(listOf(tile) + shortcuts, grouped(listOf(tile), shortcuts))
+        assertEquals(shortcuts, grouped(emptyList(), shortcuts))
+    }
+
+    @Test
+    fun groupedCardShortcutsRemainAccessibleAndRejectStaleClicksInBothSearchModes() {
+        for (mode in LauncherSearchMode.entries) {
+            val publisher = app("publisher", "Publisher")
+            val first = candidate("compose", "Compose a new message with a very long label")
+            val second = candidate("other-action", "Another action")
+            val unrelated = candidate("unrelated", "Unrelated action", packageName = "fixture.other")
+            val iconGate = CountDownLatch(1)
+            platform = FakePlatform(serial).apply {
+                candidates = listOf(unrelated, first, second)
+                this.iconGate = iconGate
+            }
+            open(mode, listOf(publisher))
+            onDrawer { view ->
+                view.onEditAppCard = {}
+                view.closeOnLaunch = { false }
                 view.layoutDirection = View.LAYOUT_DIRECTION_RTL
+                view.layoutParams = view.layoutParams.apply { width = dp(240) }
                 view.openSearch()
-                view.findViewById<EditText>(R.id.drawer_search).setText("1+1")
+                view.findViewById<EditText>(R.id.drawer_search).setText("Publisher")
             }
             assertTrue(until {
                 var ready = false
                 onDrawer { view ->
                     val list = view.findViewById<RecyclerView>(R.id.drawer_list)
-                    val grid = list.layoutManager as GridLayoutManager
-                    val entries = (list.adapter as DrawerAppsAdapter).currentList
-                    val shortcuts = entries.filterIsInstance<DrawerEntry.Shortcut>()
-                    ready = grid.spanCount >= 2 && entries.count { it is DrawerEntry.App } == grid.spanCount &&
-                        shortcuts.size == 2 && entries.lastOrNull() == DrawerEntry.Actions
+                    val results = entries(view)
+                    val card = results.getOrNull(0) as? DrawerEntry.App
+                    val firstRow = results.getOrNull(1) as? DrawerEntry.Shortcut
+                    val secondRow = results.getOrNull(2) as? DrawerEntry.Shortcut
+                    val lastRow = results.getOrNull(3) as? DrawerEntry.Shortcut
+                    ready = card?.hasGroupedShortcuts == true &&
+                        (firstRow?.entry as? ShortcutSearchEntry.AndroidShortcut)?.key == first.key &&
+                        firstRow?.cardPosition == ShortcutCardPosition.MIDDLE &&
+                        (secondRow?.entry as? ShortcutSearchEntry.AndroidShortcut)?.key == second.key &&
+                        secondRow?.cardPosition == ShortcutCardPosition.LAST &&
+                        (lastRow?.entry as? ShortcutSearchEntry.AndroidShortcut)?.key == unrelated.key &&
+                        lastRow?.cardPosition == ShortcutCardPosition.STANDALONE &&
+                        (list.findViewHolderForAdapterPosition(0)?.itemView?.width ?: 0) > 0 &&
+                        (list.findViewHolderForAdapterPosition(1)?.itemView?.width ?: 0) > 0
                 }
                 ready
             })
+            assertTrue(platform.iconStarted.await(5, TimeUnit.SECONDS))
+            val description = "Publisher: ${first.shortLabel}"
+            var previousTouchMode = true
+            lateinit var oldIcon: ImageView
             onDrawer { view ->
                 val list = view.findViewById<RecyclerView>(R.id.drawer_list)
-                val grid = list.layoutManager as GridLayoutManager
-                val entries = (list.adapter as DrawerAppsAdapter).currentList
-                val firstShortcut = entries.indexOfFirst { it is DrawerEntry.Shortcut }
-                assertEquals(grid.spanCount, firstShortcut)
-                assertEquals(grid.spanCount, grid.spanSizeLookup.getSpanSize(firstShortcut))
-                assertEquals(grid.spanCount, grid.spanSizeLookup.getSpanSize(firstShortcut + 1))
-                assertEquals(grid.spanCount, grid.spanSizeLookup.getSpanSize(entries.lastIndex))
-                list.scrollToPosition(firstShortcut)
-            }
-            assertTrue(until {
-                var found = false
-                onDrawer { view -> found = row(view, "Publisher: 1+1 first")?.isShown == true }
-                found
-            })
-            onDrawer { view ->
-                val row = requireNotNull(row(view, "Publisher: 1+1 first")) as LinearLayout
-                val list = view.findViewById<RecyclerView>(R.id.drawer_list)
-                assertTrue(row.height >= dp(48))
-                assertEquals(list.width - list.paddingLeft - list.paddingRight, row.width)
-                assertEquals(View.LAYOUT_DIRECTION_RTL, row.layoutDirection)
-                assertTrue(row.isFocusable && row.isClickable)
-                assertTrue(row.getChildAt(0).left > row.getChildAt(1).left)
-                val node = row.createAccessibilityNodeInfo()
-                assertEquals("Publisher: 1+1 first", node.contentDescription.toString())
+                val card = requireNotNull(list.findViewHolderForAdapterPosition(0)).itemView as AppIconView
+                val shortcut = requireNotNull(list.findViewHolderForAdapterPosition(1)).itemView as LinearLayout
+                val label = shortcut.getChildAt(1) as TextView
+                oldIcon = shortcut.getChildAt(0) as ImageView
+                assertEquals(card.left, shortcut.left)
+                assertEquals(card.right, shortcut.right)
+                assertEquals(card.bottom, shortcut.top)
+                assertEquals(View.LAYOUT_DIRECTION_RTL, shortcut.layoutDirection)
+                assertTrue(shortcut.width >= dp(48) && shortcut.height >= dp(48))
+                assertTrue(shortcut.isFocusable && shortcut.isClickable)
+                assertEquals(first.shortLabel, label.text.toString())
+                assertEquals(1, label.maxLines)
+                assertEquals(TextUtils.TruncateAt.END, label.ellipsize)
+                val node = shortcut.createAccessibilityNodeInfo()
+                assertEquals(description, node.contentDescription.toString())
                 assertTrue(node.isClickable)
                 node.recycle()
+                val cardFill = ((card.background as LayerDrawable).getDrawable(0) as GradientDrawable).color!!.defaultColor
+                val shortcutFill = ((shortcut.background as LayerDrawable).getDrawable(0) as GradientDrawable).color!!.defaultColor
+                assertEquals(cardFill, shortcutFill)
+                assertTrue(ColorUtils.calculateContrast(label.currentTextColor, shortcutFill) >= 4.5)
+                val edit = card.getChildAt(card.childCount - 1)
+                assertTrue(edit.isFocusable && edit.isClickable && edit.width >= dp(48) && edit.height >= dp(48))
+                typeEnter(view)
+                assertTrue(launchedApps.isEmpty() && platform.starts.isEmpty())
+                previousTouchMode = view.isInTouchMode
+            }
+            try {
+                instrumentation.setInTouchMode(false)
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_TAB)
+                instrumentation.waitForIdleSync()
+                onDrawer { view ->
+                    val shortcut = requireNotNull(row(view, description)) as LinearLayout
+                    assertTrue(shortcut.requestFocus())
+                    val label = shortcut.getChildAt(1) as TextView
+                    assertTrue(ColorUtils.calculateContrast(label.currentTextColor, view.context.vesnaPaletteColor(R.attr.home_control_surface)) >= 4.5)
+                }
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+                instrumentation.waitForIdleSync()
+                assertEquals(listOf(first.key), platform.starts.toList())
+                onDrawer { view ->
+                    val stale = requireNotNull(row(view, description))
+                    view.findViewById<EditText>(R.id.drawer_search).setText("No matching fixture")
+                    stale.performClick()
+                    assertEquals(listOf(first.key), platform.starts.toList())
+                    assertNull(oldIcon.drawable)
+                }
+                iconGate.countDown()
+                assertTrue(platform.iconFinished.await(5, TimeUnit.SECONDS))
+                onDrawer { view ->
+                    assertNull(oldIcon.drawable)
+                    view.findViewById<EditText>(R.id.drawer_search).setText("Compose")
+                }
+                val standalone = awaitRow(description) as LinearLayout
+                onDrawer { view ->
+                    val entry = entries(view).filterIsInstance<DrawerEntry.Shortcut>().single()
+                    assertEquals(ShortcutCardPosition.STANDALONE, entry.cardPosition)
+                    val params = standalone.layoutParams as RecyclerView.LayoutParams
+                    assertEquals(0, params.leftMargin)
+                    assertEquals(0, params.rightMargin)
+                    assertEquals(description, (standalone.getChildAt(1) as TextView).text.toString())
+                    assertTrue(standalone.isFocusable && standalone.isClickable)
+                    view.findViewById<EditText>(R.id.drawer_search).setText("Publisher")
+                }
+                val current = awaitRow(description)
+                platform.host = false
+                onDrawer { current.performClick() }
+                assertEquals(listOf(first.key), platform.starts.toList())
+            } finally {
+                iconGate.countDown()
+                instrumentation.setInTouchMode(previousTouchMode)
             }
             scenario!!.close()
             scenario = null
         }
     }
+
+    @Test
+    fun fullSpanRowsFollowUntruncatedAppsAndPrecedeCalculatorInBothModes() { for (mode in LauncherSearchMode.entries) {
+        platform = FakePlatform(serial).apply {
+            candidates = listOf(candidate("first", "1+1 first"), candidate("second", "1+1 second"))
+        }
+        val apps = (0..6).map { app("$it", "1+1 App $it") }
+        open(mode, apps)
+        onDrawer { view ->
+            view.layoutDirection = View.LAYOUT_DIRECTION_RTL
+            view.openSearch()
+            view.findViewById<EditText>(R.id.drawer_search).setText("1+1")
+        }
+        assertTrue(until {
+            var ready = false
+            onDrawer { view ->
+                val list = view.findViewById<RecyclerView>(R.id.drawer_list)
+                val grid = list.layoutManager as GridLayoutManager
+                val entries = (list.adapter as DrawerAppsAdapter).currentList
+                val shortcuts = entries.filterIsInstance<DrawerEntry.Shortcut>()
+                ready = grid.spanCount >= 2 && entries.count { it is DrawerEntry.App } == grid.spanCount &&
+                    shortcuts.size == 2 && entries.lastOrNull() == DrawerEntry.Actions
+            }
+            ready
+        })
+        onDrawer { view ->
+            val list = view.findViewById<RecyclerView>(R.id.drawer_list)
+            val grid = list.layoutManager as GridLayoutManager
+            val entries = (list.adapter as DrawerAppsAdapter).currentList
+            val firstShortcut = entries.indexOfFirst { it is DrawerEntry.Shortcut }
+            assertEquals(grid.spanCount, firstShortcut)
+            assertEquals(grid.spanCount, grid.spanSizeLookup.getSpanSize(firstShortcut))
+            assertEquals(grid.spanCount, grid.spanSizeLookup.getSpanSize(firstShortcut + 1))
+            assertEquals(grid.spanCount, grid.spanSizeLookup.getSpanSize(entries.lastIndex))
+            list.scrollToPosition(firstShortcut)
+        }
+        assertTrue(until {
+            var found = false
+            onDrawer { view -> found = row(view, "Publisher: 1+1 first")?.isShown == true }
+            found
+        })
+        onDrawer { view ->
+            val row = requireNotNull(row(view, "Publisher: 1+1 first")) as LinearLayout
+            val list = view.findViewById<RecyclerView>(R.id.drawer_list)
+            assertTrue(row.height >= dp(48))
+            assertEquals(list.width - list.paddingLeft - list.paddingRight, row.width)
+            assertEquals(View.LAYOUT_DIRECTION_RTL, row.layoutDirection)
+            assertTrue(row.isFocusable && row.isClickable)
+            assertTrue(row.getChildAt(0).left > row.getChildAt(1).left)
+            val node = row.createAccessibilityNodeInfo()
+            assertEquals("Publisher: 1+1 first", node.contentDescription.toString())
+            assertTrue(node.isClickable)
+            node.recycle()
+        }
+        scenario!!.close()
+        scenario = null
+    } }
 
     @Test
     fun localSettingsWorksWithoutHostAndOwnLauncherIsSearchOnly() {
@@ -443,13 +721,18 @@ class DrawerShortcutSearchTest {
             assertTrue(launchedApps.isEmpty())
             field.setText("Distinctive")
         }
-        assertTrue(until {
-            var ready = false
-            onDrawer { ready = entries(it).any { entry -> entry is DrawerEntry.Shortcut && entry.label == "Distinctive action" } }
-            ready
-        })
-        onDrawer { typeEnter(it) }
-        assertEquals("single", platform.starts.single().shortcutId)
+        // The adapter can still expose the previous, now masked, result for the same query.
+        awaitRow("Publisher: Distinctive action")
+        onDrawer { view ->
+            val field = view.findViewById<EditText>(R.id.drawer_search)
+            val switch = view.findViewWithTag<View>("drawer:profile-switch")
+            assertTrue("Profile switch squeezed the editor to ${field.width}px", field.width >= dp(48))
+            assertTrue("No room for the query", field.width > field.compoundPaddingLeft + field.compoundPaddingRight)
+            assertTrue(switch.isShown && switch.width >= dp(48))
+            assertTrue("Changing the query while Enter is held must keep focus in search", field.hasFocus())
+            typeEnter(view)
+        }
+        assertEquals(listOf(ShortcutSearchKey(serial, "fixture.publisher", "single")), platform.starts.toList())
         val expectedHistory = mapOf(ShortcutSearchKey(serial, "fixture.publisher", "single") to SearchUsage(1, 1))
         assertEquals(expectedHistory, runBlocking { shortcutHistory.usageSnapshot() })
 
@@ -529,6 +812,46 @@ class DrawerShortcutSearchTest {
         })
         onDrawer { view -> assertTrue(view.findViewWithTag<View>("drawer:profile-switch").performClick()) }
         assertNotNull(awaitRow("Publisher: Shared action"))
+    }
+
+    @Test
+    fun narrowProfileSearchKeepsClearAndCloseReachableInBothModes() {
+        for (mode in LauncherSearchMode.entries) {
+            platform = FakePlatform(serial)
+            open(mode, emptyList())
+            onDrawer { view ->
+                view.layoutDirection = View.LAYOUT_DIRECTION_RTL
+                view.layoutParams = view.layoutParams.apply { width = dp(120) }
+                view.openSearch()
+                view.findViewById<EditText>(R.id.drawer_search).setText("narrow")
+            }
+            assertTrue(until {
+                var ready = false
+                onDrawer { view ->
+                    val close = view.findViewById<View>(R.id.drawer_close)
+                    ready = view.width == dp(120) && close.contentDescription == context.getString(R.string.drawer_clear_search)
+                }
+                ready
+            })
+            onDrawer { view ->
+                val field = view.findViewById<EditText>(R.id.drawer_search)
+                val switch = view.findViewWithTag<View>("drawer:profile-switch")
+                val close = view.findViewById<View>(R.id.drawer_close)
+                for (control in listOf(field, switch, close)) {
+                    val rect = android.graphics.Rect()
+                    val visible = control.getGlobalVisibleRect(rect)
+                    assertTrue("$mode: ${control.javaClass.simpleName} target is $rect", visible && rect.width() >= dp(48) && rect.height() >= dp(48))
+                }
+                assertTrue(field.hasFocus() && field.width > field.compoundPaddingLeft + field.compoundPaddingRight)
+                assertTrue(close.performClick())
+                assertTrue(view.isOpen && field.text.isEmpty() && field.hasFocus())
+                assertEquals(context.getString(R.string.drawer_close), close.contentDescription)
+                assertTrue(close.performClick())
+                assertFalse(view.isOpen)
+            }
+            scenario!!.close()
+            scenario = null
+        }
     }
 
     @Test
@@ -804,8 +1127,461 @@ class DrawerShortcutSearchTest {
         })
     }
 
+    @Test
+    fun calendarSearchAppearsAndDisappearsInDrawerAndHomeSearch() {
+        val title = context.getString(R.string.feed_calendar_title)
+        val matchingApp = app("calendar", title)
+        for (mode in listOf(LauncherSearchMode.IMMERSIVE, LauncherSearchMode.WINDOW, null)) {
+            platform = FakePlatform(serial).apply { host = false }
+            open(mode ?: LauncherSearchMode.IMMERSIVE, listOf(matchingApp))
+            var connects = 0
+            onDrawer { view ->
+                LauncherSearchPreferences(view.context).shortcutsEnabled = false
+                view.refreshSurfaceStyle()
+                view.onConnectCalendar = { connects++ }
+                view.layoutDirection = View.LAYOUT_DIRECTION_RTL
+                if (mode == null) view.open(showKeyboard = false) else view.openSearch()
+                view.findViewById<EditText>(R.id.drawer_search).setText(title)
+            }
+            val card = awaitCalendar()
+            var previousTouchMode = true
+            onDrawer { view ->
+                assertTrue(view.visibleApps.any { it.key == matchingApp.key })
+                assertEquals(0, connects)
+                val ignore = card.actionButton(R.string.search_calendar_ignore)
+                assertTrue(ignore.isFocusable && ignore.isClickable)
+                assertTrue(ignore.height >= dp(48))
+                assertEquals(android.widget.Button::class.java.name, ignore.accessibilityClassName)
+                val connect = card.actionButton(R.string.search_calendar_connect)
+                assertTrue(connect.isFocusable && connect.isClickable)
+                assertTrue(connect.height >= dp(48))
+                assertTrue(ignore.left >= connect.right)
+                assertTrue(ignore.width >= dp(48) && connect.width >= dp(48))
+                assertEquals(View.LAYOUT_DIRECTION_RTL, connect.layoutDirection)
+                val fill = (card.background as GradientDrawable).color!!.defaultColor
+                assertTrue(ColorUtils.calculateContrast(connect.currentTextColor, fill) >= 4.5)
+                previousTouchMode = view.isInTouchMode
+            }
+            try {
+                instrumentation.setInTouchMode(false)
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_TAB)
+                instrumentation.waitForIdleSync()
+                val currentCard = awaitCalendar()
+                onDrawer { view ->
+                    assertTrue(view.hasWindowFocus())
+                    assertFalse(view.isInTouchMode)
+                    val connect = currentCard.actionButton(R.string.search_calendar_connect)
+                    assertTrue(connect.requestFocus())
+                    assertTrue(connect.isFocused)
+                    assertTrue(ColorUtils.calculateContrast(connect.currentTextColor, view.context.vesnaPaletteColor(R.attr.home_control_surface)) >= 4.5)
+                }
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+                instrumentation.waitForIdleSync()
+                onDrawer { view -> assertTrue(requireNotNull(calendar(view)).actionButton(R.string.feed_calendar_new_event).isFocused) }
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+                instrumentation.waitForIdleSync()
+                onDrawer { view ->
+                    assertTrue(requireNotNull(calendar(view)).actionButton(R.string.search_calendar_connect).isFocused)
+                    assertEquals(0, connects)
+                }
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER)
+                instrumentation.waitForIdleSync()
+                onDrawer { view ->
+                    assertEquals(1, connects)
+                    view.findViewById<EditText>(R.id.drawer_search).setText("unrelated fixture")
+                    assertNull(calendar(view))
+                    view.findViewById<EditText>(R.id.drawer_search).setText("")
+                    assertNull(calendar(view))
+                    assertEquals(1, connects)
+                }
+            } finally {
+                instrumentation.setInTouchMode(previousTouchMode)
+            }
+            scenario!!.close()
+            scenario = null
+        }
+    }
+
+    @Test
+    fun calendarIgnoreOnlyDismissesTheCurrentQueryAndRejectsStaleActions() {
+        platform = FakePlatform(serial).apply { host = false }
+        val title = context.getString(R.string.feed_calendar_title)
+        val matchingApp = app("calendar", title)
+        open(LauncherSearchMode.WINDOW, listOf(matchingApp))
+        var connects = 0
+        onDrawer { view ->
+            LauncherSearchPreferences(view.context).shortcutsEnabled = false
+            view.refreshSurfaceStyle()
+            view.onConnectCalendar = { connects++ }
+            view.openSearch()
+            view.findViewById<EditText>(R.id.drawer_search).setText(title)
+        }
+        val card = awaitCalendar()
+        lateinit var ignore: TextView
+        lateinit var connect: TextView
+        onDrawer { view ->
+            ignore = card.actionButton(R.string.search_calendar_ignore)
+            connect = card.actionButton(R.string.search_calendar_connect)
+            assertTrue(ignore.performClick())
+            assertNull(calendar(view))
+            assertEquals(title, view.findViewById<EditText>(R.id.drawer_search).text.toString())
+            assertEquals(0, connects)
+            assertFalse(FeedCalendarConsent(view.context, CalendarConsentScope.SEARCH).isConnected())
+        }
+        assertTrue(until {
+            var onlyApp = false
+            onDrawer { view -> onlyApp = (entries(view).singleOrNull() as? DrawerEntry.App)?.app?.key == matchingApp.key }
+            onlyApp
+        })
+        onDrawer { view ->
+            view.submitApps(listOf(matchingApp))
+            assertNull(calendar(view))
+            val query = view.findViewById<EditText>(R.id.drawer_search)
+            query.text.clear()
+            query.setText(title)
+        }
+        val fresh = awaitCalendar()
+        onDrawer { view ->
+            ignore.performClick()
+            connect.performClick()
+            assertEquals(0, connects)
+            assertTrue(calendar(view) === fresh)
+            assertTrue(fresh.actionButton(R.string.search_calendar_ignore).performClick())
+            assertNull(calendar(view))
+            view.findViewById<EditText>(R.id.drawer_search).setText(title.dropLast(1))
+        }
+        val partial = awaitCalendar()
+        onDrawer { view ->
+            val stale = partial.actionButton(R.string.search_calendar_ignore)
+            view.findViewById<EditText>(R.id.drawer_search).setText(title)
+            stale.performClick()
+            assertNotNull(calendar(view))
+            assertEquals(0, connects)
+        }
+    }
+
+    @Test
+    fun calendarSearchRejectsWorkAndUnavailableProfileScopes() {
+        platform = FakePlatform(serial).apply { host = false }
+        val title = context.getString(R.string.feed_calendar_title)
+        open(LauncherSearchMode.IMMERSIVE, listOf(app("calendar", title)))
+        var connects = 0
+        onDrawer { view ->
+            LauncherSearchPreferences(view.context).shortcutsEnabled = false
+            view.refreshSurfaceStyle()
+            view.onConnectCalendar = { connects++ }
+            view.tabBarPlacement = DrawerTabBarPlacement.TOP
+            view.openSearch()
+            view.findViewById<EditText>(R.id.drawer_search).setText(title)
+        }
+        val staleWorkButton = awaitCalendar().actionButton(R.string.search_calendar_connect)
+        onDrawer { view ->
+            view.selectWorkTab(true)
+            assertNull(calendar(view))
+            staleWorkButton.performClick()
+            assertEquals(0, connects)
+            view.selectWorkTab(false)
+        }
+        val staleLockedButton = awaitCalendar().actionButton(R.string.search_calendar_connect)
+        access.set(DrawerProfileAccess(emptySet(), false, setOf(serial, workSerial), personalSerial = serial))
+        onDrawer { view ->
+            view.profileAccessProvider = { access.get() }
+            assertNull(calendar(view))
+            staleLockedButton.performClick()
+            assertEquals(0, connects)
+        }
+    }
+
+    @Test
+    fun calendarSearchRespectsPersonalAndWorkOnlyCustomTabs() {
+        platform = FakePlatform(serial).apply { host = false }
+        val title = context.getString(R.string.feed_calendar_title)
+        val personal = app("calendar", title)
+        val work = LauncherApp(AppKey("fixture.work", "Main", workSerial), title)
+        val personalTab = DrawerTab(id = "calendar-personal", title = "Personal", apps = listOf(personal.key), keepAppsInMain = true)
+        val workTab = DrawerTab(id = "calendar-work", title = "Work only", apps = listOf(work.key), keepAppsInMain = true)
+        open(LauncherSearchMode.IMMERSIVE, listOf(personal, work))
+        onDrawer { view ->
+            LauncherSearchPreferences(view.context).shortcutsEnabled = false
+            view.refreshSurfaceStyle()
+            view.groupsStore.update { it.addingTab(personalTab).addingTab(workTab) }
+            view.tabBarPlacement = DrawerTabBarPlacement.TOP
+            view.openSearch()
+            view.findViewById<EditText>(R.id.drawer_search).setText(title)
+        }
+        assertTrue(until {
+            var ready = false
+            onDrawer { view ->
+                val bar = view.findViewById<LinearLayout>(R.id.drawer_work_tab_bar)
+                ready = (0 until bar.childCount).any { bar.getChildAt(it).tag == workTab.id }
+            }
+            ready
+        })
+        awaitCalendar()
+        onDrawer { view ->
+            val bar = view.findViewById<LinearLayout>(R.id.drawer_work_tab_bar)
+            assertTrue((0 until bar.childCount).map(bar::getChildAt).first { it.tag == workTab.id }.performClick())
+            assertNull(calendar(view))
+            assertTrue((0 until bar.childCount).map(bar::getChildAt).first { it.tag == personalTab.id }.performClick())
+        }
+        awaitCalendar()
+    }
+
+    @Test
+    fun calendarCardDoesNotDisableUniqueAppQuickLaunch() {
+        platform = FakePlatform(serial).apply { host = false }
+        val title = context.getString(R.string.feed_calendar_title)
+        val matchingApp = app("calendar", title)
+        open(LauncherSearchMode.WINDOW, listOf(matchingApp))
+        var connects = 0
+        onDrawer { view ->
+            LauncherSearchPreferences(view.context).shortcutsEnabled = false
+            view.refreshSurfaceStyle()
+            view.onConnectCalendar = { connects++ }
+            view.openSearch()
+            view.findViewById<EditText>(R.id.drawer_search).setText(title)
+        }
+        awaitCalendar()
+        onDrawer { typeEnter(it) }
+        assertEquals(listOf(matchingApp.key), launchedApps)
+        assertEquals(0, connects)
+    }
+
+    @Test
+    fun calendarCardGroupsWithoutSuppressingSameNamedActions() {
+        val title = context.getString(R.string.feed_calendar_title)
+        val event = context.getString(R.string.feed_calendar_new_event)
+        val createEvent = context.getString(R.string.search_calendar_create_event)
+        val app = app("calendar", title)
+        val published = candidate("event", event, packageName = app.key.packageName)
+        for (mode in LauncherSearchMode.entries) {
+            platform = FakePlatform(serial).apply { publisher = title; candidates = listOf(published) }
+            open(mode, listOf(app))
+            var connects = 0
+            onDrawer { view ->
+                FeedCards(view.context.getSharedPreferences("feed_cards", Context.MODE_PRIVATE))
+                    .save(listOf(FeedCard(title, listOf(app.key.copy(shortcutId = "event")), app.key)))
+                view.calendarAppHandlesInsert = { it == app.key.packageName }
+                view.onEditAppCard = {}
+                view.onConnectCalendar = { connects++ }
+                view.closeOnLaunch = { false }
+                view.layoutDirection = View.LAYOUT_DIRECTION_RTL
+                view.openSearch()
+                view.findViewById<EditText>(R.id.drawer_search).setText(title)
+            }
+            assertTrue(until {
+                var ready = false
+                onDrawer { view ->
+                    val list = view.findViewById<RecyclerView>(R.id.drawer_list)
+                    list.scrollToPosition(0)
+                    val results = entries(view)
+                    val shortcut = row(view, "$title: $event")
+                    val card = calendar(view)
+                    ready = list.itemAnimator?.isRunning != true &&
+                        (results.firstOrNull() as? DrawerEntry.App)?.hasGroupedShortcuts == true &&
+                        (results.getOrNull(1) as? DrawerEntry.Shortcut)?.cardPosition == ShortcutCardPosition.MIDDLE &&
+                        results.getOrNull(2) == DrawerEntry.Actions && shortcut?.isShown == true &&
+                        card?.isShown == true && card.descendants.filterIsInstance<TextView>().any { it.isShown && it.text.toString() == createEvent }
+                }
+                ready
+            })
+            onDrawer { view ->
+                val list = view.findViewById<RecyclerView>(R.id.drawer_list)
+                val appCard = requireNotNull(list.findViewHolderForAdapterPosition(0)).itemView
+                val shortcut = requireNotNull(row(view, "$title: $event"))
+                val card = requireNotNull(calendar(view))
+                val appBounds = IntArray(2).also(appCard::getLocationOnScreen)
+                val shortcutBounds = IntArray(2).also(shortcut::getLocationOnScreen)
+                val panelBounds = IntArray(2).also(card::getLocationOnScreen)
+                assertEquals(appBounds[0], shortcutBounds[0])
+                assertEquals(appBounds[0], panelBounds[0])
+                assertEquals(appBounds[1] + appCard.height, shortcutBounds[1])
+                assertEquals(shortcutBounds[1] + shortcut.height, panelBounds[1])
+                val appFill = ((appCard.background as LayerDrawable).getDrawable(0) as GradientDrawable).color!!.defaultColor
+                assertEquals(appFill, (card.background as GradientDrawable).color!!.defaultColor)
+                assertEquals(View.LAYOUT_DIRECTION_RTL, card.layoutDirection)
+                assertEquals(View.GONE, card.descendants.filterIsInstance<TextView>()
+                    .first { it.text.toString() == title }.visibility)
+                assertTrue(card.actionButton(R.string.search_calendar_ignore).isShown)
+                assertTrue(card.actionButton(R.string.search_calendar_connect).isShown)
+                val saved = view.findViewById<LinearLayout>(R.id.drawer_search_actions)
+                assertEquals(View.VISIBLE, saved.getChildAt(0).visibility)
+                assertEquals(0, connects)
+                val systemAction = card.actionButton(R.string.search_calendar_create_event)
+                val shortcutLabel = (shortcut as ViewGroup).getChildAt(1) as TextView
+                assertEquals(event, shortcutLabel.text.toString())
+                assertFalse(event.equals(createEvent, ignoreCase = true))
+                val shortcutNode = shortcut.createAccessibilityNodeInfo()
+                val systemNode = systemAction.createAccessibilityNodeInfo()
+                assertEquals("$title: $event", shortcutNode.contentDescription.toString())
+                assertEquals(createEvent, (systemNode.contentDescription ?: systemNode.text).toString())
+                assertEquals(android.widget.Button::class.java.name, systemNode.className.toString())
+                assertTrue(shortcutNode.isClickable && systemNode.isClickable)
+                shortcutNode.recycle()
+                systemNode.recycle()
+                assertTrue(shortcut.performClick())
+                assertEquals(listOf(published.key), platform.starts.toList())
+                assertTrue(systemAction.performClick())
+                assertEquals(Intent.ACTION_INSERT, localIntents.last().action)
+                assertEquals(CalendarContract.Events.CONTENT_URI, localIntents.last().data)
+                assertNull(localIntents.last().`package`)
+                assertEquals(0, connects)
+                val before = localIntents.size
+                view.findViewById<EditText>(R.id.drawer_search).setText("unrelated fixture")
+                shortcut.performClick()
+                systemAction.performClick()
+                assertEquals(listOf(published.key), platform.starts.toList())
+                assertEquals(before, localIntents.size)
+            }
+            scenario!!.close()
+            scenario = null
+            localIntents.clear()
+        }
+    }
+
+    @Test
+    fun calendarFallbackRemainsForOtherPublishersAndWithoutAnAppCard() {
+        val title = context.getString(R.string.feed_calendar_title)
+        val event = context.getString(R.string.feed_calendar_new_event)
+        val app = app("calendar", title)
+        platform = FakePlatform(serial).apply {
+            publisher = title
+            candidates = listOf(
+                candidate("event", "$event +", packageName = app.key.packageName),
+                candidate("other", event, packageName = "fixture.other"),
+            )
+        }
+        open(LauncherSearchMode.WINDOW, listOf(app))
+        onDrawer { view ->
+            view.calendarAppHandlesInsert = { it == app.key.packageName }
+            view.onEditAppCard = {}
+            view.openSearch()
+            view.findViewById<EditText>(R.id.drawer_search).setText(title)
+        }
+        assertTrue(until {
+            var ready = false
+            onDrawer { view ->
+                val card = calendar(view)
+                ready = entries(view).any { it is DrawerEntry.Shortcut && (it.entry as? ShortcutSearchEntry.AndroidShortcut)?.key?.packageName == "fixture.other" } &&
+                    entries(view).any { it is DrawerEntry.Shortcut && it.cardPosition == ShortcutCardPosition.MIDDLE && it.label == "$event +" } &&
+                    card?.isShown == true && card.actionButton(R.string.feed_calendar_new_event).isShown
+            }
+            ready
+        })
+        onDrawer { view ->
+            view.calendarAppHandlesInsert = { false }
+            view.submitApps(listOf(app))
+        }
+        assertTrue(until {
+            var standalone = false
+            onDrawer { view ->
+                val card = calendar(view)
+                standalone = card?.isShown == true && card.descendants.filterIsInstance<TextView>()
+                    .first { it.text.toString() == title }.visibility == View.VISIBLE
+            }
+            standalone
+        })
+        onDrawer { it.submitApps(emptyList()) }
+        // The adapter commits the list before the pre-draw that restores the standalone heading.
+        assertTrue(until {
+            var ready = false
+            onDrawer { view ->
+                val card = calendar(view)
+                ready = entries(view).none { it is DrawerEntry.App } && card?.isShown == true &&
+                    card.actionButton(R.string.feed_calendar_new_event).isShown &&
+                    card.descendants.filterIsInstance<TextView>().any { it.text.toString() == title && it.isShown }
+            }
+            ready
+        })
+    }
+
+    @Test
+    fun standaloneCalendarKeepsSameNamedPublishedAndSystemActions() {
+        val title = context.getString(R.string.feed_calendar_title)
+        val event = context.getString(R.string.feed_calendar_new_event)
+        val published = candidate("event", event, packageName = "fixture.calendar")
+        platform = FakePlatform(serial).apply { publisher = title; candidates = listOf(published) }
+        open(LauncherSearchMode.WINDOW, emptyList())
+        onDrawer { view ->
+            view.calendarAppHandlesInsert = { it == published.key.packageName }
+            view.closeOnLaunch = { false }
+            view.openSearch()
+            view.findViewById<EditText>(R.id.drawer_search).setText(title)
+        }
+        awaitRow("$title: $event")
+        assertTrue(until {
+            var fullyVisible = false
+            onDrawer { view ->
+                val current = row(view, "$title: $event")
+                val rect = android.graphics.Rect()
+                fullyVisible = current?.isShown == true && current.getGlobalVisibleRect(rect) &&
+                    rect.width() == current.width && rect.height() == current.height
+            }
+            fullyVisible
+        })
+        onDrawer { view ->
+            val shortcut = requireNotNull(row(view, "$title: $event"))
+            val rect = android.graphics.Rect()
+            assertTrue(shortcut.isShown && shortcut.getGlobalVisibleRect(rect))
+            assertEquals(shortcut.width, rect.width())
+            assertEquals(shortcut.height, rect.height())
+            assertTrue(shortcut.performClick())
+            assertEquals(listOf(published.key), platform.starts.toList())
+        }
+        val card = awaitCalendar()
+        onDrawer { view ->
+            assertTrue(card.descendants.filterIsInstance<TextView>().first { it.text.toString() == title }.isShown)
+            val list = view.findViewById<RecyclerView>(R.id.drawer_list)
+            list.scrollBy(0, list.height)
+        }
+        assertTrue(until {
+            var visible = false
+            onDrawer { view ->
+                val currentCard = calendar(view)
+                val button = currentCard?.actionButton(R.string.feed_calendar_new_event)
+                val rect = android.graphics.Rect()
+                visible = button?.isShown == true && button.getGlobalVisibleRect(rect) &&
+                    rect.width() == button.width && rect.height() == button.height
+            }
+            visible
+        })
+        onDrawer { view ->
+            val currentCard = requireNotNull(calendar(view))
+            val currentButton = currentCard.actionButton(R.string.feed_calendar_new_event)
+            val rect = android.graphics.Rect()
+            assertTrue(currentButton.isShown)
+            assertTrue(currentButton.getGlobalVisibleRect(rect))
+            assertEquals(currentButton.width, rect.width())
+            assertEquals(currentButton.height, rect.height())
+            assertTrue(currentButton.performClick())
+            assertEquals(Intent.ACTION_INSERT, localIntents.single().action)
+            assertEquals(CalendarContract.Events.CONTENT_URI, localIntents.single().data)
+        }
+    }
+
+    @Test
+    fun workCalendarAppDoesNotAbsorbPersonalCalendarPanel() {
+        val title = context.getString(R.string.feed_calendar_title)
+        val work = LauncherApp(AppKey("fixture.calendar", "Main", workSerial), title)
+        platform = FakePlatform(serial).apply { host = false }
+        open(LauncherSearchMode.WINDOW, listOf(work))
+        onDrawer { view ->
+            view.calendarAppHandlesInsert = { true }
+            view.onEditAppCard = {}
+            view.tabBarPlacement = DrawerTabBarPlacement.TOP
+            view.workAppsInOwnTab = false
+            view.openSearch()
+            view.findViewById<EditText>(R.id.drawer_search).setText(title)
+        }
+        val card = awaitCalendar()
+        onDrawer { view ->
+            assertTrue(entries(view).any { it is DrawerEntry.App && it.asCard && it.app.key == work.key })
+            assertTrue(card.descendants.filterIsInstance<TextView>().first { it.text.toString() == title }.isShown)
+            assertTrue(card.actionButton(R.string.feed_calendar_new_event).isShown)
+        }
+    }
+
     private fun open(mode: LauncherSearchMode, apps: List<LauncherApp>, hidden: Set<AppKey> = emptySet()) {
-        check(directory.exists() || directory.mkdirs())
         val sourceContext = object : ContextWrapper(context) {
             override fun getApplicationContext(): Context = this
             override fun startActivity(intent: Intent) { localIntents.add(Intent(intent)) }
@@ -814,6 +1590,8 @@ class DrawerShortcutSearchTest {
             current.onActivity { activity ->
                 val isolated = object : ContextWrapper(activity) {
                     private var inflater: LayoutInflater? = null
+                    override fun getNoBackupFilesDir(): File = directory
+                    override fun startActivity(intent: Intent) { localIntents.add(Intent(intent)) }
                     override fun getSystemService(name: String): Any? = if (name == Context.LAYOUT_INFLATER_SERVICE) {
                         inflater ?: LayoutInflater.from(activity).cloneInContext(this).also { inflater = it }
                     } else super.getSystemService(name)
@@ -852,6 +1630,33 @@ class DrawerShortcutSearchTest {
     private fun onDrawer(block: (DrawerView) -> Unit) = requireNotNull(scenario).onActivity { block(drawer) }
     private fun entries(view: DrawerView): List<DrawerEntry> =
         (view.findViewById<RecyclerView>(R.id.drawer_list).adapter as DrawerAppsAdapter).currentList
+    private fun calendar(view: DrawerView): FeedCalendarCard? {
+        val list = view.findViewById<RecyclerView>(R.id.drawer_list)
+        val host = (list.adapter as DrawerAppsAdapter).actionsView ?: return null
+        return (0 until host.childCount).map(host::getChildAt).filterIsInstance<FeedCalendarCard>().firstOrNull()
+    }
+
+    private fun FeedCalendarCard.actionButton(label: Int): TextView =
+        descendants.filterIsInstance<TextView>()
+            .single { it.text.toString() == context.getString(label) }
+
+    private fun awaitCalendar(): FeedCalendarCard {
+        var found: FeedCalendarCard? = null
+        assertTrue(until {
+            onDrawer { view ->
+                val list = view.findViewById<RecyclerView>(R.id.drawer_list)
+                val position = entries(view).indexOf(DrawerEntry.Actions)
+                if (position >= 0) list.scrollToPosition(position)
+                found = calendar(view)?.takeIf {
+                    it.isAttachedToWindow && it.isShown && it.width > 0 && it.height > 0 &&
+                        it.getGlobalVisibleRect(android.graphics.Rect())
+                }
+            }
+            found != null
+        })
+        return requireNotNull(found)
+    }
+
     private fun row(view: DrawerView, description: String): View? {
         val list = view.findViewById<RecyclerView>(R.id.drawer_list)
         return (0 until list.childCount).map(list::getChildAt).firstOrNull { it.contentDescription?.toString() == description }
@@ -908,6 +1713,7 @@ class DrawerShortcutSearchTest {
     }
 
     private class FakePlatform(private val serial: Long) : ShortcutSearchPlatform {
+        @Volatile var publisher = "Publisher"
         @Volatile var host: Boolean? = true
         @Volatile var available = true
         @Volatile var startSucceeds = true
@@ -932,7 +1738,7 @@ class DrawerShortcutSearchTest {
             gate?.await(5, TimeUnit.SECONDS)
             return result
         }
-        override fun publisherLabel(packageName: String): String = "Publisher"
+        override fun publisherLabel(packageName: String): String = publisher
         override fun shortcutIcon(candidate: ShortcutSearchCandidate, density: Int): Drawable {
             iconCalls.incrementAndGet()
             val gate = iconGate

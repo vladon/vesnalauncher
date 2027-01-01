@@ -181,11 +181,12 @@ class DrawerColorPickerSheetTest {
             }
             toggleAutomatic(false)
             openAdvanced()
-            clickAction(R.string.drawer_color_hex)
+            openHex()
             val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "12x") }
             assertTrue(await("hex field") { fieldOrNull() }.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args))
             assertTrue(until { fieldOrNull()?.text?.toString() == "12" })
             recreate(scenario)
+            awaitHexDialog()
             assertTrue(until { fieldOrNull()?.text?.toString() == "12" })
             clickAction(android.R.string.cancel)
             awaitAdvancedWindow()
@@ -274,6 +275,52 @@ class DrawerColorPickerSheetTest {
         }
     }
 
+    private fun openHex() {
+        val info = automation.serviceInfo
+        val flags = info.flags
+        info.flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        automation.serviceInfo = info
+        try {
+            val hex = context.getString(R.string.drawer_color_hex)
+            assertTrue("Advanced sheet did not gain window focus", until(10_000) {
+                applicationWindows().any { (window, nodes) ->
+                    window.isFocused && nodes.any {
+                        it.isClickable && !it.isEditable && it.contentDescription?.toString() == hex
+                    }
+                }
+            })
+            val target = button(R.string.drawer_color_hex)
+            if (!target.isFocused) assertTrue(target.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
+            assertTrue("Hex did not gain keyboard focus", until { hexButtonOrNull()?.isFocused == true })
+            clickAction(R.string.drawer_color_hex)
+            awaitHexDialog()
+        } finally {
+            info.flags = flags
+            automation.serviceInfo = info
+        }
+    }
+
+    private fun awaitHexDialog() {
+        val info = automation.serviceInfo
+        val flags = info.flags
+        info.flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        automation.serviceInfo = info
+        try {
+            val hex = context.getString(R.string.drawer_color_hex)
+            assertTrue("Hex editor did not gain focus", until(10_000) {
+                val windows = applicationWindows()
+                windows.any { (window, nodes) ->
+                    window.isFocused && nodes.any {
+                        it.isEditable && it.isFocused && it.contentDescription?.toString() == hex
+                    }
+                }
+            })
+        } finally {
+            info.flags = flags
+            automation.serviceInfo = info
+        }
+    }
+
     private fun awaitAdvancedWindow() {
         val info = automation.serviceInfo
         val flags = info.flags
@@ -324,7 +371,7 @@ class DrawerColorPickerSheetTest {
     }
 
     private fun setHex(value: String) {
-        clickAction(R.string.drawer_color_hex)
+        openHex()
         val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value) }
         assertTrue(await("hex field") { fieldOrNull() }.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args))
         assertTrue(until { fieldOrNull()?.text?.toString() == value })

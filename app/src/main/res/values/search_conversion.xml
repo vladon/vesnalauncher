@@ -1,0 +1,17 @@
+<resources>
+    <string name="search_copy_conversion">%1$s from %2$s. Copy %3$s</string>
+    <string name="search_unit_millimetre">millimeter</string>
+    <string name="search_unit_centimetre">centimeter</string>
+    <string name="search_unit_metre">meter</string>
+    <string name="search_unit_kilometre">kilometer</string>
+    <string name="search_unit_inch">inch</string>
+    <string name="search_unit_foot">foot</string>
+    <string name="search_unit_yard">yard</string>
+    <string name="search_unit_mile">mile</string>
+    <string name="search_unit_gram">gram</string>
+    <string name="search_unit_kilogram">kilogram</string>
+    <string name="search_unit_pound">pound</string>
+    <string name="search_unit_ounce">ounce</string>
+    <string name="search_unit_millilitre">milliliter</string>
+    <string name="search_unit_litre">liter</string>
+</resources>

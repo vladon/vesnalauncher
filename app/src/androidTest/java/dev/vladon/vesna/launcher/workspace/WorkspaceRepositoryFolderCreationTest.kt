@@ -57,7 +57,7 @@ class WorkspaceRepositoryFolderCreationTest {
             Context.MODE_PRIVATE,
         )
         dao = db.workspaceItemDao()
-        repo = WorkspaceRepository(dao, db, db.folderDao(), prefs)
+        repo = WorkspaceRepository(dao, db, db.folderDao(), prefs) { 0L }
     }
 
     @After

@@ -189,9 +189,9 @@ internal fun SettingsGraphic(glyph: SettingsGlyph, color: Color = MaterialTheme.
 }
 
 @Composable
-internal fun SettingsTabs(styleSelected: Boolean, rootDirectory: Boolean, onSelect: (SettingsPage) -> Unit) {
+internal fun SettingsTabs(styleSelected: Boolean, rootDirectory: Boolean, chrome: SettingsSystemChrome? = null, onSelect: (SettingsPage) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    NavigationBar(containerColor = colors.surfaceContainer, tonalElevation = 0.dp) {
+    NavigationBar(containerColor = chrome?.bar ?: colors.surfaceContainer, tonalElevation = 0.dp) {
         NavigationBarItem(
             selected = !styleSelected,
             onClick = { if (styleSelected) onSelect(SettingsPage.ROOT) },
@@ -205,8 +205,8 @@ internal fun SettingsTabs(styleSelected: Boolean, rootDirectory: Boolean, onSele
             },
             modifier = Modifier.vesnaFocusRing(),
             colors = NavigationBarItemDefaults.colors(
-                indicatorColor = colors.secondaryContainer,
-                selectedIconColor = colors.onSecondaryContainer,
+                indicatorColor = chrome?.indicator ?: colors.secondaryContainer,
+                selectedIconColor = chrome?.indicatorInk ?: colors.onSecondaryContainer,
                 unselectedIconColor = colors.onSurfaceVariant,
             ),
         )
@@ -222,8 +222,8 @@ internal fun SettingsTabs(styleSelected: Boolean, rootDirectory: Boolean, onSele
             },
             modifier = Modifier.vesnaFocusRing(),
             colors = NavigationBarItemDefaults.colors(
-                indicatorColor = colors.secondaryContainer,
-                selectedIconColor = colors.onSecondaryContainer,
+                indicatorColor = chrome?.indicator ?: colors.secondaryContainer,
+                selectedIconColor = chrome?.indicatorInk ?: colors.onSecondaryContainer,
                 unselectedIconColor = colors.onSurfaceVariant,
             ),
         )

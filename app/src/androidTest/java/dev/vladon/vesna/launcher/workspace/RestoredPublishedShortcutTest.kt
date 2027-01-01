@@ -107,6 +107,7 @@ class RestoredPublishedShortcutTest {
         repository = WorkspaceRepository(
             db.workspaceItemDao(), db, db.folderDao(), context.getSharedPreferences("vesna_launcher", Context.MODE_PRIVATE),
             targetStore,
+            personalProfileSerial = { 0L },
         )
         launcher = AppLauncher(context, platform)
         platform.setProfile(0, true)
@@ -393,7 +394,7 @@ class RestoredPublishedShortcutTest {
             controller.insertWorkspaceAtPosition(shortcut, secondPage, 0f, 0f, expectedSource = source)
         })
         assertTrue(controller.commitWorkspaceGesture(epoch) {
-            controller.dropPublishedShortcutIntoDock(shortcut, source, DockPlacementExpectation(0, null, 3, 1), null)
+            controller.dropShortcutIntoDock(shortcut, source, DockPlacementExpectation(0, null, 3, 1), null)
         })
         assertTrue(controller.commitWorkspaceGesture(epoch) {
             controller.createFolderAtPosition(shortcut, targetId, firstPage, 2, null, null, 2f, 0f, "Tools",

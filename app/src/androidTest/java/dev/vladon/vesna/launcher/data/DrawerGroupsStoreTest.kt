@@ -89,6 +89,145 @@ class DrawerGroupsStoreTest {
     }
 
     @Test
+    fun mainTabOverridesRoundTripFreezeAndKeepUnavailableActivities() {
+        val store = DrawerGroupsStore(file)
+        val missing = AppKey("missing.app", "Main", 42)
+        val alternate = personal.copy(className = "Other")
+        val overrides = linkedMapOf(personal to true, work to false, alternate to false, missing to true)
+        val folder = DrawerFolder(id = "folder", title = "Folder", includedApps = listOf(personal, work))
+        val tab = DrawerTab(id = "tab", title = "Tab", keepAppsInMain = true, apps = listOf(alternate), folderIds = listOf(folder.id))
+        val saved = store.update { it.addingFolder(folder).addingTab(tab).copy(mainTabOverrides = overrides) }
+        overrides.clear()
+        assertEquals(mapOf(personal to true, work to false, alternate to false, missing to true), saved.mainTabOverrides)
+        assertThrows(UnsupportedOperationException::class.java) {
+            (saved.mainTabOverrides as MutableMap<AppKey, Boolean>).clear()
+        }
+        assertEquals(saved, reopen("overrides-roundtrip.json"))
+        assertEquals(listOf(personal), saved.mainTabApps(listOf(personal, work, alternate), emptyMap()))
+        assertEquals(setOf(10L, 11L, 42L), saved.requiredProfileSerials())
+
+        val updated = store.update { it.withMainTabOverride(personal, null).withMainTabOverride(other, false) }
+        assertEquals(mapOf(work to false, alternate to false, missing to true, other to false), updated.mainTabOverrides)
+        assertEquals(folder, updated.folders.single { it.id == folder.id })
+        assertEquals(tab, updated.tabs.single())
+        assertEquals(updated, reopen("overrides-after-clear.json"))
+        val partial = DrawerGroupDiscovery(
+            DrawerSmartCategory.entries.associateWith { emptyList<AppKey>() },
+            complete = true,
+            observedKeys = setOf(personal, work),
+            profileSerials = setOf(10L, 11L),
+        )
+        assertEquals(updated, store.recordAutoDiscovery(partial))
+        val complete = partial.copy(profileSerials = setOf(10L, 11L, 42L))
+        val discovered = store.recordAutoDiscovery(complete)
+        assertEquals(updated.mainTabOverrides, discovered.mainTabOverrides)
+        assertEquals(discovered, reopen("overrides-after-discovery.json"))
+    }
+
+    @Test
+    fun versionTenMigratesOverridesWithoutLosingExistingData() {
+        val legacy = """
+            {"version":10,"smartFoldersEnabled":true,"appsTabTitle":"Personal","appsTabColor":-65536,
+             "tabs":[{"id":"tab","title":"Tab","keepAppsInMain":false,"color":null,
+               "apps":[{"packageName":"example.calendar","className":"Main","userSerial":10,"shortcutId":null}],
+               "folderIds":["folder"]}],
+             "orderedTabIds":["builtin:work","tab","builtin:apps"],
+             "folders":[{"id":"folder","title":"Folder","enabled":true,"keepAppsInMain":false,"color":null,
+               "smartCategory":null,"includedApps":[{"packageName":"example.calendar","className":"Main","userSerial":11,"shortcutId":null}],
+               "excludedApps":[],"memberOrder":[],"folderIds":[]}],
+             "autoMembers":[{"category":"GAMES","apps":[{"packageName":"missing.app","className":"Main","userSerial":11,"shortcutId":"saved-action"}]}],
+             "knownProfileSerials":[10,11],"knownWorkProfileSerials":[11]}
+        """.trimIndent()
+        file.writeText(legacy)
+        val store = DrawerGroupsStore(file)
+        val original = store.state.value
+        assertTrue(original.mainTabOverrides.isEmpty())
+        assertEquals(legacy, file.readText())
+        assertEquals(original, store.update { it })
+        assertEquals(legacy, file.readText())
+        val migrated = store.update { it.withMainTabOverride(personal, true).withMainTabOverride(work, false) }
+        assertEquals(original.copy(mainTabOverrides = mapOf(personal to true, work to false)), migrated)
+        assertTrue(file.readText().contains("\"version\":11"))
+        assertEquals(migrated, reopen("overrides-v10-migrated.json"))
+        val cleared = store.update { it.withMainTabOverride(personal, null).withMainTabOverride(work, null) }
+        assertEquals(original, cleared)
+        assertEquals(original, reopen("overrides-v10-cleared.json"))
+    }
+
+    @Test
+    fun malformedMainTabOverridesNeverOverwriteFiles() {
+        val key = """{"packageName":"example.calendar","className":"Main","userSerial":10,"shortcutId":null}"""
+        val entry = """{"key":$key,"visible":true}"""
+        val valid = """{"version":11,"smartFoldersEnabled":true,"tabs":[],"orderedTabIds":["builtin:apps","builtin:work"],"folders":[],"autoMembers":[],"knownProfileSerials":[],"knownWorkProfileSerials":[],"appsTabTitle":null,"appsTabColor":null,"mainTabOverrides":[$entry]}"""
+        val invalid = listOf(
+            valid.replace(",\"mainTabOverrides\":[$entry]", ""),
+            valid.replace("[$entry]", "null"),
+            valid.replace("[$entry]", "[true]"),
+            valid.replace(entry, """{"visible":true}"""),
+            valid.replace(entry, """{"key":$key}"""),
+            valid.replace(entry, """{"key":$key,"visible":null}"""),
+            valid.replace(entry, """{"key":$key,"visible":"true"}"""),
+            valid.replace(entry, """{"key":$key,"visible":true,"visible":false}"""),
+            valid.replace(entry, """{"key":$key,"visible":true,"extra":1}"""),
+            valid.replace("[$entry]", "[$entry,$entry]"),
+            valid.replace("[$entry]", """[$entry,{"key":$key,"visible":false}]"""),
+            valid.replace("\"mainTabOverrides\":[$entry]", "\"mainTabOverrides\":[$entry],\"mainTabOverrides\":[]"),
+            valid.replace("\"packageName\":\"example.calendar\"", "\"packageName\":\"\""),
+            valid.replace("\"className\":\"Main\"", "\"className\":\" \""),
+            valid.replace("\"userSerial\":10", "\"userSerial\":-1"),
+            valid.replace("\"userSerial\":10", "\"userSerial\":1.5"),
+            valid.replace("\"userSerial\":10", "\"userSerial\":\"10\""),
+            valid.replace("\"shortcutId\":null", "\"shortcutId\":\"action\""),
+            valid.replace("\"shortcutId\":null", "\"shortcutId\":null,\"legacyId\":\"legacy\""),
+            valid.replace("\"className\":\"Main\"", "\"className\":\"Main\",\"className\":\"Other\""),
+            valid.replace("\"version\":11", "\"version\":10"),
+        )
+        invalid.forEachIndexed { index, json ->
+            val invalidFile = File(directory, "invalid-override-$index.json")
+            invalidFile.writeText(json)
+            assertThrows(IOException::class.java) { DrawerGroupsStore(invalidFile) }
+            assertEquals(json, invalidFile.readText())
+        }
+    }
+
+    @Test
+    fun versionElevenRejectsMalformedUtf8WithoutOverwritingIt() {
+        val corrupt = byteArrayOf(0x7b, 0xc3.toByte(), 0x28, 0x7d)
+        file.writeBytes(corrupt)
+        assertThrows(IOException::class.java) { DrawerGroupsStore(file) }
+        assertTrue(corrupt.contentEquals(file.readBytes()))
+    }
+
+    @Test
+    fun failedOverrideUpdatesLeaveStateAndFileUntouched() {
+        val store = DrawerGroupsStore(file)
+        val before = store.update { it.withMainTabOverride(personal, true).withMainTabOverride(work, false) }
+        val bytes = file.readBytes()
+        assertThrows(IllegalArgumentException::class.java) {
+            store.update { it.copy(mainTabOverrides = mapOf(shortcut to true)) }
+        }
+        assertEquals(before, store.state.value)
+        assertTrue(bytes.contentEquals(file.readBytes()))
+
+        val blocker = File(file.path + ".new")
+        check(blocker.mkdir())
+        File(blocker, "blocker").writeText("occupied")
+        try {
+            assertThrows(IOException::class.java) { store.update { it.withMainTabOverride(personal, null) } }
+            assertEquals(before, store.state.value)
+            assertTrue(bytes.contentEquals(file.readBytes()))
+        } finally {
+            blocker.deleteRecursively()
+        }
+        assertEquals(before, reopen("override-after-failure.json"))
+        val foreign = """{"version":99,"foreign":true}"""
+        file.writeText(foreign)
+        assertThrows(IOException::class.java) { store.update { it.withMainTabOverride(personal, false) } }
+        assertEquals(before, store.state.value)
+        assertEquals(foreign, file.readText())
+    }
+
+    @Test
     fun editingVisibleSelectionsDoesNotRemoveUnavailableProfileMembers() {
         val store = DrawerGroupsStore(file)
         val folder = DrawerFolder(title = "People", includedApps = listOf(personal, work, unavailable))
@@ -411,8 +550,120 @@ class DrawerGroupsStoreTest {
     }
 
     @Test
+    fun versionNineMigratesAppsTabMetadataWithoutLosingGroups() {
+        val legacy = """
+            {"version":9,"smartFoldersEnabled":true,
+             "tabs":[
+               {"id":"tab:first","title":"First","keepAppsInMain":false,"color":-65536,
+                "apps":[
+                  {"packageName":"example.calendar","className":"Main","userSerial":10,"shortcutId":null},
+                  {"packageName":"example.calendar","className":"Main","userSerial":10,"shortcutId":"new-event"}
+                ],"folderIds":["folder:parent"]},
+               {"id":"tab:second","title":"Second","keepAppsInMain":true,"color":null,
+                "apps":[{"packageName":"example.calendar","className":"Main","userSerial":11,"shortcutId":null}],
+                "folderIds":[]}
+             ],
+             "orderedTabIds":["tab:first","builtin:work","builtin:apps","tab:second"],
+             "folders":[
+               {"id":"folder:child","title":"Child","enabled":true,"keepAppsInMain":true,"color":-16776961,
+                "smartCategory":null,"includedApps":[
+                  {"packageName":"example.calendar","className":"Main","userSerial":11,"shortcutId":null}
+                ],"excludedApps":[],"memberOrder":[],"folderIds":[]},
+               {"id":"folder:parent","title":"Parent","enabled":true,"keepAppsInMain":false,"color":null,
+                "smartCategory":null,"includedApps":[
+                  {"packageName":"example.calendar","className":"Main","userSerial":10,"shortcutId":null},
+                  {"packageName":"example.calendar","className":"Main","userSerial":10,"shortcutId":"new-event"}
+                ],"excludedApps":[],"memberOrder":[
+                  {"packageName":"example.calendar","className":"Main","userSerial":10,"shortcutId":"new-event"},
+                  {"packageName":"example.calendar","className":"Main","userSerial":10,"shortcutId":null}
+                ],"folderIds":["folder:child"]}
+             ],
+             "autoMembers":[{"category":"GAMES","apps":[
+               {"packageName":"missing.app","className":"Main","userSerial":11,"shortcutId":"saved-action"}
+             ]}],"knownProfileSerials":[10,11],"knownWorkProfileSerials":[11]}
+        """.trimIndent()
+        file.writeText(legacy)
+        val store = DrawerGroupsStore(file)
+        val original = store.state.value
+        assertNull(original.appsTabTitle)
+        assertNull(original.appsTabColor)
+        assertEquals(listOf("tab:first", DRAWER_WORK_TAB_ID, DRAWER_APPS_TAB_ID, "tab:second"), original.orderedTabIds)
+        assertEquals(listOf(personal, shortcut), original.tabs.first().apps)
+        assertEquals(listOf(work), original.tabs.last().apps)
+        assertEquals(0xFFFF0000.toInt(), original.tabs.first().color)
+        assertEquals(listOf("folder:parent"), original.tabs.first().folderIds)
+        assertEquals(listOf("folder:child"), original.folders.last().folderIds)
+        assertEquals(listOf(shortcut, personal), original.folders.last().memberOrder)
+        assertEquals(listOf(unavailable), original.autoMembers[DrawerSmartCategory.GAMES])
+        assertEquals(listOf(10L, 11L), original.knownProfileSerials)
+        assertEquals(listOf(11L), original.knownWorkProfileSerials)
+        assertEquals(legacy, file.readText())
+        assertEquals(original, store.update { it })
+        assertEquals(legacy, file.readText())
+
+        val migrated = store.update { it.copy(smartFoldersEnabled = false) }
+        assertEquals(original.copy(smartFoldersEnabled = false), migrated)
+        assertEquals(migrated, reopen("apps-v9-migrated.json"))
+        val migratedJson = file.readText()
+        assertTrue(migratedJson.contains("\"version\":11"))
+        assertTrue(migratedJson.contains("\"appsTabTitle\":null"))
+        assertTrue(migratedJson.contains("\"appsTabColor\":null"))
+
+        val unnamed = store.update { it.copy(appsTabTitle = "", appsTabColor = 0xFF123456.toInt()) }
+        assertEquals(migrated.copy(appsTabTitle = "", appsTabColor = 0xFF123456.toInt()), unnamed)
+        assertEquals(unnamed, reopen("apps-unnamed.json"))
+        val named = store.update { it.copy(appsTabTitle = "Personal", appsTabColor = null) }
+        assertEquals(unnamed.copy(appsTabTitle = "Personal", appsTabColor = null), named)
+        assertEquals(named, reopen("apps-named.json"))
+        val reset = store.update { it.copy(appsTabTitle = null, appsTabColor = null) }
+        assertEquals(migrated, reset)
+        assertEquals(reset, reopen("apps-reset.json"))
+
+        val before = file.readBytes()
+        for (color in listOf(0x00123456, 0xFE123456.toInt())) {
+            assertThrows(IllegalArgumentException::class.java) {
+                store.update { it.copy(appsTabTitle = "Not saved", appsTabColor = color) }
+            }
+            assertEquals(reset, store.state.value)
+            assertTrue(before.contentEquals(file.readBytes()))
+        }
+        assertEquals(reset, reopen("apps-after-invalid.json"))
+    }
+
+    @Test
+    fun malformedAppsTabFieldsAndLegacyExtrasNeverOverwriteData() {
+        val valid = """{"version":10,"smartFoldersEnabled":true,"tabs":[],"orderedTabIds":["builtin:apps","builtin:work"],"folders":[],"autoMembers":[],"knownProfileSerials":[],"knownWorkProfileSerials":[],"appsTabTitle":null,"appsTabColor":null}"""
+        val old = valid.replace("\"version\":10", "\"version\":9")
+        val invalid = listOf(
+            valid.replace(",\"appsTabTitle\":null", ""),
+            valid.replace(",\"appsTabColor\":null", ""),
+            valid.replace("\"appsTabTitle\":null", "\"appsTabTitle\":false"),
+            valid.replace("\"appsTabTitle\":null", "\"appsTabTitle\":42"),
+            valid.replace("\"appsTabTitle\":null", "\"appsTabTitle\":null,\"appsTabTitle\":\"duplicate\""),
+            valid.replace("\"appsTabColor\":null", "\"appsTabColor\":0"),
+            valid.replace("\"appsTabColor\":null", "\"appsTabColor\":-2147483648"),
+            valid.replace("\"appsTabColor\":null", "\"appsTabColor\":2147483648"),
+            valid.replace("\"appsTabColor\":null", "\"appsTabColor\":-2147483649"),
+            valid.replace("\"appsTabColor\":null", "\"appsTabColor\":1.5"),
+            valid.replace("\"appsTabColor\":null", "\"appsTabColor\":\"red\""),
+            valid.replace("\"appsTabColor\":null", "\"appsTabColor\":true"),
+            valid.replace("\"appsTabColor\":null", "\"appsTabColor\":null,\"appsTabColor\":-65536"),
+            valid.replace("\"appsTabColor\":null", "\"appsTabColor\":null,\"extra\":true"),
+            old,
+            old.replace(",\"appsTabTitle\":null", ""),
+            old.replace(",\"appsTabColor\":null", ""),
+        )
+        invalid.forEachIndexed { index, json ->
+            val invalidFile = File(directory, "invalid-apps-tab-$index.json")
+            invalidFile.writeText(json)
+            assertThrows(IOException::class.java) { DrawerGroupsStore(invalidFile) }
+            assertEquals(json, invalidFile.readText())
+        }
+    }
+
+    @Test
     fun unnamedGroupsSurviveEverySchemaMigrationAndIndependentRemoval() {
-        for (version in 1..8) {
+        for (version in 1..10) {
             val legacy = File(directory, "unnamed-v$version.json")
             val order = if (version >= 2) {
                 """, "orderedTabIds":["builtin:apps","builtin:work","legacy:first","legacy:second"]"""
@@ -423,6 +674,8 @@ class DrawerGroupsStoreTest {
             val children = if (version >= 6) """, "folderIds":[]""" else ""
             val color = if (version >= 7) """, "color":null""" else ""
             val identities = if (version >= 8) """, "knownWorkProfileSerials":[11]""" else ""
+            val folderColor = if (version >= 9) """, "color":null""" else ""
+            val apps = if (version >= 10) """, "appsTabTitle":null,"appsTabColor":null""" else ""
             val json = """
                 {"version":$version,
                  "tabs":[
@@ -432,11 +685,14 @@ class DrawerGroupsStoreTest {
                    {"id":"legacy:second","title":"","keepAppsInMain":false,
                     "apps":[{"packageName":"example.calendar","className":"Main","userSerial":10,"shortcutId":null}],
                     "folderIds":[]$color}],
-                 "folders":[{"id":"legacy:folder","title":"","enabled":true,"keepAppsInMain":false,"smartCategory":null,"includedApps":[],"excludedApps":[]$members$children}]$order$discovery$smart$identities}
+                 "folders":[{"id":"legacy:folder","title":"","enabled":true,"keepAppsInMain":false,"smartCategory":null,"includedApps":[],"excludedApps":[]$members$children$folderColor}]$order$discovery$smart$identities$apps}
             """.trimIndent()
             legacy.writeText(json)
             val store = DrawerGroupsStore(legacy)
             val original = store.state.value
+            assertTrue(original.mainTabOverrides.isEmpty())
+            assertNull(original.appsTabTitle)
+            assertNull(original.appsTabColor)
             assertEquals(listOf("", ""), original.tabs.map { it.title })
             assertEquals(listOf("legacy:first", "legacy:second"), original.tabs.map { it.id })
             assertEquals("", original.folders.single().title)
@@ -568,7 +824,7 @@ class DrawerGroupsStoreTest {
             assertEquals(original.copy(folders = original.folders.map {
                 it.copy(color = if (it.smartCategory == null) 0xFFFF0000.toInt() else 0xFF009688.toInt())
             }), saved)
-            assertTrue(legacy.readText().contains("\"version\":9"))
+            assertTrue(legacy.readText().contains("\"version\":11"))
             val copy = File(directory, "folder-color-v$version-reopened.json")
             legacy.copyTo(copy)
             assertEquals(saved, DrawerGroupsStore(copy).state.value)
@@ -791,7 +1047,7 @@ class DrawerGroupsStoreTest {
     fun unknownCorruptAndExternallyChangedFilesAreNeverOverwritten() {
         val invalidFiles = listOf(
             "{\"version\":3,\"tabs\":[],\"folders\":[]}",
-            "{\"version\":10,\"tabs\":[],\"folders\":[]}",
+            "{\"version\":12,\"smartFoldersEnabled\":true,\"tabs\":[],\"orderedTabIds\":[\"builtin:apps\",\"builtin:work\"],\"folders\":[],\"autoMembers\":[],\"knownProfileSerials\":[],\"knownWorkProfileSerials\":[],\"appsTabTitle\":null,\"appsTabColor\":null,\"mainTabOverrides\":[]}",
             "{\"version\":4,\"tabs\":[],\"orderedTabIds\":[\"builtin:apps\",\"builtin:work\"],\"folders\":[],\"autoMembers\":[],\"knownProfileSerials\":[]}",
             "{\"version\":4,\"smartFoldersEnabled\":\"true\",\"tabs\":[],\"orderedTabIds\":[\"builtin:apps\",\"builtin:work\"],\"folders\":[],\"autoMembers\":[],\"knownProfileSerials\":[]}",
             "{\"version\":3,\"smartFoldersEnabled\":true,\"tabs\":[],\"orderedTabIds\":[\"builtin:apps\",\"builtin:work\"],\"folders\":[],\"autoMembers\":[],\"knownProfileSerials\":[]}",

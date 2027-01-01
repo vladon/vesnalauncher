@@ -10,7 +10,12 @@
     <string name="search_settings_folders">Folders</string>
     <string name="search_settings_folders_detail">Search for your app drawer folders.</string>
     <string name="search_settings_microresults">Microresults</string>
-    <string name="search_settings_microresults_detail">Show on-device arithmetic results in search.</string>
+    <string name="search_settings_microresults_detail">Show calculations, unit conversions, web links and UPS tracking links. Recognition runs on your device.</string>
+    <string name="search_microresults_examples">Search examples</string>
+    <string name="search_microresults_help">Try 12 + 4, 70F or 10 km to mi. Tap an answer to copy the full value.\n\nEnter a web address or a UPS tracking number starting with 1Z. Vesna only opens the site when you tap the link.</string>
+    <string name="search_track_ups">Track shipment on www.ups.com</string>
+    <string name="search_open_url">Open %1$s</string>
+    <string name="search_url_unavailable">Can\'t open this link. Check that a browser is available.</string>
     <string name="search_settings_shortcuts">Shortcut Search</string>
     <string name="search_settings_shortcuts_detail">Show available app shortcuts in search results.</string>
     <string name="search_shortcuts_unavailable">Other app shortcuts are unavailable.</string>

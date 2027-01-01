@@ -31,8 +31,8 @@ import java.util.UUID
 /**
  * Room migration verification through the unmodified production
  * [LauncherDatabase.build]: authentic historical schemas are seeded into a
- * unique disposable test file and migrated to version 20 (1→2→…→20, 2→3→…→20,
- * 3→4→…→20, 5→6→…→20), and a fresh install exercises Room's on-create path.
+ * unique disposable test file and migrated to version 21. A fresh install
+ * exercises Room's on-create path.
  * Migration and Room's own post-migration schema + identity validation run
  * inside Room; any failure throws uncaught and fails the test.
  *
@@ -53,7 +53,7 @@ import java.util.UUID
  *
  * Kept checks (not duplicated by Room): isolation fails fast before Room opens
  * (seeded file absent, production path/dir distinct, opened file IS the seeded
- * one), `PRAGMA user_version` = 20, surviving `(packageName, className)` index
+ * one), `PRAGMA user_version` = 21, surviving `(packageName, className)` index
  * columns plus the 3→4 `pageId` indices, row identity/container/cell/
  * userSerial/folderId, derived `pageId` (default page for top-level non-DOCK
  * rows, null for dock rows and folder members), folders on the default page,
@@ -285,7 +285,7 @@ class RoomMigrationQaTest {
             raw.execSQL("UPDATE room_master_table SET identity_hash = '1e9c0d6bcf6fe6f05d76615049616136' WHERE id = 42")
         }
         withOpenedDatabase { db ->
-            assertEquals(20, pragmaUserVersion(db))
+            assertEquals(21, pragmaUserVersion(db))
             assertEquals(10L, readItems(db).single { it.id == 2L }.userSerial)
             assertEquals(7L, readItems(db).single { it.id == 3L }.folderId)
             assertNull(readItems(db).single { it.id == 1L }.exactY)
@@ -323,7 +323,7 @@ class RoomMigrationQaTest {
     fun migrationFromProductionV9PreservesWidgetAndLayout() {
         seedDualV9(hasContainer = false, hasOwnerToken = true)
         withOpenedDatabase { db ->
-            assertEquals(20, pragmaUserVersion(db))
+            assertEquals(21, pragmaUserVersion(db))
             db.openHelper.writableDatabase.query(SimpleSQLiteQuery("SELECT id, appWidgetId, ownerToken FROM widgets")).use { cursor ->
                 assertTrue(cursor.moveToFirst())
                 assertEquals(41L, cursor.getLong(0))
@@ -347,7 +347,7 @@ class RoomMigrationQaTest {
         seedDualV9(false, true)
         advanceSeedTo(19)
         withOpenedDatabase { db ->
-            assertEquals(20, pragmaUserVersion(db))
+            assertEquals(21, pragmaUserVersion(db))
             assertWidgetAndMembership(db, "install:owned")
         }
         withOpenedDatabase { db -> assertWidgetAndMembership(db, "install:owned") }
@@ -358,10 +358,65 @@ class RoomMigrationQaTest {
         seedDualV9(true, false)
         advanceSeedTo(19)
         withOpenedDatabase { db ->
-            assertEquals(20, pragmaUserVersion(db))
+            assertEquals(21, pragmaUserVersion(db))
             assertWidgetAndMembership(db, null)
         }
         withOpenedDatabase { db -> assertWidgetAndMembership(db, null) }
+    }
+
+    @Test
+    fun migrationFromReleasedV20PreservesOwnedWidgetAndAddsDrawerOverrides() {
+        seedDualV9(hasContainer = false, hasOwnerToken = true)
+        advanceSeedTo(20)
+        SQLiteDatabase.openDatabase(seededDbFile.path, null, SQLiteDatabase.OPEN_READWRITE).use { raw ->
+            assertEquals(20, raw.version)
+            raw.execSQL("UPDATE room_master_table SET identity_hash = '15231bfe5e19ebb10956e8ecc8250b5d' WHERE id = 42")
+        }
+        val entry = DrawerAppOverrideEntity("personal", "Main", 0, "Drawer label", null)
+        withOpenedDatabase { db ->
+            assertEquals(21, pragmaUserVersion(db))
+            assertWidgetAndMembership(db, "install:owned")
+            runBlocking {
+                assertTrue(db.drawerAppOverrideDao().getAll().isEmpty())
+                db.drawerAppOverrideDao().put(entry)
+            }
+        }
+        withOpenedDatabase { db ->
+            assertWidgetAndMembership(db, "install:owned")
+            assertEquals("kept label", readItems(db).single { it.id == 1L }.customLabel)
+            assertEquals(listOf(entry), runBlocking { db.drawerAppOverrideDao().getAll() })
+        }
+    }
+
+    @Test
+    fun migrationFromVisualV20KeepsDrawerOverridesAndQuarantinesGestures() {
+        seedDualV9(hasContainer = true, hasOwnerToken = false)
+        advanceSeedTo(19)
+        val icon = """{"type":"builtin","name":"clock"}"""
+        val entry = DrawerAppOverrideEntity("member", "Main", 10, "Work label", icon)
+        SQLiteDatabase.openDatabase(seededDbFile.path, null, SQLiteDatabase.OPEN_READWRITE).use { raw ->
+            raw.execSQL(
+                "CREATE TABLE drawer_app_overrides (" +
+                    "packageName TEXT NOT NULL, className TEXT NOT NULL, userSerial INTEGER NOT NULL, " +
+                    "customLabel TEXT, iconOverride TEXT, PRIMARY KEY(packageName, className, userSerial))"
+            )
+            raw.execSQL(
+                "INSERT INTO drawer_app_overrides VALUES ('member', 'Main', 10, 'Work label', ?)",
+                arrayOf(icon)
+            )
+            raw.execSQL("UPDATE workspace_items SET swipePackage = 'work.target', swipeClass = 'Work', swipeUserSerial = 10 WHERE id = 1")
+            raw.execSQL("UPDATE room_master_table SET identity_hash = '5bd4d6c5720539a7dcd7c65041c85b1d' WHERE id = 42")
+            raw.version = 20
+        }
+        repeat(2) {
+            withOpenedDatabase { db ->
+                assertEquals(21, pragmaUserVersion(db))
+                assertWidgetAndMembership(db, null)
+                assertEquals(listOf(entry), runBlocking { db.drawerAppOverrideDao().getAll() })
+                assertQuarantinedUp(readItems(db).single { it.id == 1L }, "work.target", "Work", 10L)
+                LauncherDatabase.requireProtectedGestureTargets(db.openHelper.writableDatabase)
+            }
+        }
     }
 
     private fun assertWidgetAndMembership(db: LauncherDatabase, token: String?) {
@@ -629,7 +684,7 @@ class RoomMigrationQaTest {
             raw.version = 12
         }
         withOpenedDatabase { db ->
-            assertEquals(20, pragmaUserVersion(db))
+            assertEquals(21, pragmaUserVersion(db))
             val items = readItems(db)
             assertEquals(3, items.size)
             val personal = items.single { it.id == 1L }
@@ -709,7 +764,7 @@ class RoomMigrationQaTest {
             raw.version = 16
         }
         withOpenedDatabase { db ->
-            assertEquals(20, pragmaUserVersion(db))
+            assertEquals(21, pragmaUserVersion(db))
             val folder = readFolders(db).single()
             assertEquals(7L, folder.id)
             assertEquals("Tools", folder.title)
@@ -744,7 +799,7 @@ class RoomMigrationQaTest {
             raw.version = 15
         }
         withOpenedDatabase { db ->
-            assertEquals(20, pragmaUserVersion(db))
+            assertEquals(21, pragmaUserVersion(db))
             val items = readItems(db)
             val personal = items.single { it.id == 1L }
             assertEquals("personal", personal.packageName)
@@ -849,7 +904,7 @@ class RoomMigrationQaTest {
         }
 
         withOpenedDatabase { db ->
-            assertEquals(20, pragmaUserVersion(db))
+            assertEquals(21, pragmaUserVersion(db))
             verifyPlacements(db)
             val columns = db.openHelper.writableDatabase.query(SimpleSQLiteQuery("PRAGMA table_info(workspace_items)")).use { cursor ->
                 val names = mutableSetOf<String>()
@@ -890,7 +945,7 @@ class RoomMigrationQaTest {
         }
 
         fun verifyRows(db: LauncherDatabase) {
-            assertEquals(20, pragmaUserVersion(db))
+            assertEquals(21, pragmaUserVersion(db))
             val items = readItems(db)
             assertEquals(3, items.size)
             val personal = items.single { it.id == 1L }
@@ -1424,9 +1479,10 @@ class RoomMigrationQaTest {
 
         withOpenedDatabase { db ->
             assertEquals(seededDbFile.canonicalPath, File(db.openHelper.writableDatabase.path).canonicalPath)
-            assertEquals(20, pragmaUserVersion(db))
+            assertEquals(21, pragmaUserVersion(db))
             assertEquals(emptyList<WorkspaceItemEntity>(), readItems(db))
             assertEquals(emptyList<FolderEntity>(), readFolders(db))
+            assertTrue(runBlocking { db.drawerAppOverrideDao().getAll().isEmpty() })
             assertEquals(listOf(WorkspacePageEntity(id = 1, rank = 0)), readPages(db))
         }
     }
@@ -1631,7 +1687,9 @@ class RoomMigrationQaTest {
     }
 
     private fun advanceSeedTo(version: Int) {
-        val configuration = SupportSQLiteOpenHelper.Configuration.builder(IsolatedDbContext(appContext, seededDbFile))
+        val isolated = IsolatedDbContext(appContext, seededDbFile)
+        val protectedTargets = isolated.getSharedPreferences("gesture_work_targets", Context.MODE_PRIVATE)
+        val configuration = SupportSQLiteOpenHelper.Configuration.builder(isolated)
             .name(BUILDER_DB_NAME)
             .callback(object : SupportSQLiteOpenHelper.Callback(version) {
                 override fun onCreate(db: SupportSQLiteDatabase) {
@@ -1643,11 +1701,12 @@ class RoomMigrationQaTest {
                         LauncherDatabase.migration11to12(5),
                         LauncherDatabase.MIGRATION_12_13,
                         LauncherDatabase.MIGRATION_13_14,
-                        LauncherDatabase.migration14to15(IsolatedDbContext(appContext, seededDbFile).getSharedPreferences("gesture_work_targets", Context.MODE_PRIVATE)),
+                        LauncherDatabase.migration14to15(protectedTargets),
                         LauncherDatabase.MIGRATION_15_16,
                         LauncherDatabase.MIGRATION_16_17,
                         LauncherDatabase.MIGRATION_17_18,
                         LauncherDatabase.MIGRATION_18_19,
+                        LauncherDatabase.migration19to20(protectedTargets),
                     )
                     migrations.filter { it.startVersion >= oldVersion && it.endVersion <= newVersion }
                         .forEach { it.migrate(db) }
@@ -1742,7 +1801,7 @@ class RoomMigrationQaTest {
 
         withOpenedDatabase { db ->
             assertEquals(seededDbFile.canonicalPath, File(db.openHelper.writableDatabase.path).canonicalPath)
-            assertEquals(20, pragmaUserVersion(db))
+            assertEquals(21, pragmaUserVersion(db))
             assertEquals(listOf("packageName", "className"), pragmaIndexColumns(db, INDEX_ITEMS_LEGACY))
             assertEquals(listOf("pageId"), pragmaIndexColumns(db, INDEX_ITEMS_PAGE))
             assertEquals(listOf("pageId"), pragmaIndexColumns(db, INDEX_FOLDERS_PAGE))

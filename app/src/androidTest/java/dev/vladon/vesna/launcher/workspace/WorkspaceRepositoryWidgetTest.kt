@@ -36,7 +36,7 @@ class WorkspaceRepositoryWidgetTest {
         db = Room.inMemoryDatabaseBuilder(context, LauncherDatabase::class.java)
             .addCallback(LauncherDatabase.DEFAULT_PAGE_SEED_CALLBACK).build()
         preferences = context.getSharedPreferences("widget-test-${UUID.randomUUID()}", Context.MODE_PRIVATE)
-        repo = WorkspaceRepository(db.workspaceItemDao(), db, db.folderDao(), preferences)
+        repo = WorkspaceRepository(db.workspaceItemDao(), db, db.folderDao(), preferences) { 0L }
     }
 
     @After fun tearDown() = db.close()

@@ -1,0 +1,9 @@
+<resources>
+    <string name="settings_drawer_horizontal_scroll">Horizontal scrolling</string>
+    <string name="settings_drawer_horizontal_scroll_detail">Choose how pages move in the horizontal app drawer.</string>
+    <string name="settings_drawer_infinite_scroll">Infinite scroll</string>
+    <string name="settings_drawer_infinite_scroll_detail">Swipe between the last and first pages.</string>
+    <string name="settings_drawer_page_transition_detail">Animation between app drawer pages</string>
+    <string name="settings_drawer_advanced">Advanced</string>
+    <string name="settings_drawer_advanced_detail">Closing the drawer, scroll position, search, notifications and background</string>
+</resources>

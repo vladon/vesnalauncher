@@ -2,8 +2,10 @@ package dev.vladon.vesna.launcher.settings
 
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.os.Build
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
@@ -20,6 +22,7 @@ import java.util.UUID
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -253,6 +256,132 @@ class PaletteSourcesTest {
         assertEquals(base.surface, blue.surface)
         assertNotEquals(blue.surfaceContainerHigh, red.surfaceContainerHigh)
         assertNotEquals(blue.secondaryContainer, red.secondaryContainer)
+    }
+
+    @Test
+    fun systemSettingsUseDeviceTonesAndHonorOverrides() = isolated { context ->
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return@isolated
+        val resolved = loadPalette(context, LauncherPalette.SYSTEM)
+        for (dark in listOf(false, true)) {
+            val page = context.getColor(if (dark) android.R.color.system_accent2_900 else android.R.color.system_neutral1_10)
+            val title = context.getColor(if (dark) android.R.color.system_neutral1_10 else android.R.color.system_accent1_800)
+            val accent = context.getColor(if (dark) android.R.color.system_accent1_200 else android.R.color.system_accent1_600)
+            val base = settingsBaseColors(dark, LauncherPalette.SYSTEM, resolved, context)
+            val colors = base.withSettingsStyle(SurfaceStyle())
+            assertEquals(page, colors.surface.toArgb())
+            assertEquals(readableStyleColor(title, page), colors.onSurface.toArgb())
+            assertEquals(readableStyleColor(accent, page), colors.primary.toArgb())
+            assertEquals(colors.surface, colors.background)
+            assertEquals(colors.onSurface, colors.onBackground)
+            assertTrue(ColorUtils.calculateContrast(colors.onSurface.toArgb(), page) >= 4.5)
+            assertTrue(ColorUtils.calculateContrast(colors.onSurfaceVariant.toArgb(), colors.surfaceContainerHigh.toArgb()) >= 4.5)
+            val style = SurfaceStyle(surface = 0xFFFAF6EE.toInt(), text = 0xFF371946.toInt(),
+                accent = 0xFF234682.toInt(), minimumTextContrast = 70)
+            val overridden = base.withSettingsStyle(style)
+            assertEquals(style.surface, overridden.surface.toArgb())
+            assertEquals(style.text, overridden.onSurface.toArgb())
+            assertEquals(style.accent, overridden.primary.toArgb())
+            assertTrue(ColorUtils.calculateContrast(overridden.onSurface.toArgb(), overridden.surface.toArgb()) >= 7.0)
+            assertTrue(ColorUtils.calculateContrast(overridden.onSurface.toArgb(), overridden.surfaceContainerHigh.toArgb()) >= 7.0)
+        }
+    }
+
+    @Test
+    fun systemChromeTracksPaletteAndPreservesReadabilityAndOverrides() {
+        fun contrast(foreground: Color, background: Color) =
+            ColorUtils.calculateContrast(foreground.toArgb(), background.toArgb())
+        fun toneDifference(first: Color, second: Color) = kotlin.math.abs(
+            ColorUtils.calculateLuminance(first.toArgb()).let { luminance ->
+                if (luminance <= 216.0 / 24389.0) luminance * 24389.0 / 27.0
+                else 116.0 * Math.cbrt(luminance) - 16.0
+            } - ColorUtils.calculateLuminance(second.toArgb()).let { luminance ->
+                if (luminance <= 216.0 / 24389.0) luminance * 24389.0 / 27.0
+                else 116.0 * Math.cbrt(luminance) - 16.0
+            }
+        )
+        for (dark in listOf(false, true)) {
+            val searches = mutableListOf<Color>()
+            for (seed in listOf(0xFF375DDF.toInt(), 0xFFB54135.toInt())) {
+                val colors = seedPalette(seed, dark).withSettingsStyle(SurfaceStyle())
+                val chrome = requireNotNull(settingsSystemChrome(colors, SurfaceStyle(), LauncherPalette.SYSTEM, 31))
+                for (fill in listOf(chrome.search, chrome.result, chrome.bar, chrome.indicator)) {
+                    assertEquals(255, android.graphics.Color.alpha(fill.toArgb()))
+                }
+                assertNotEquals(chrome.search, chrome.result)
+                searches.add(chrome.search)
+                for (fill in listOf(chrome.search, chrome.result)) {
+                    for (foreground in listOf(colors.onSurface, colors.onSurfaceVariant, colors.primary, colors.secondary)) {
+                        assertTrue(contrast(foreground, fill) >= 4.5)
+                    }
+                }
+                assertTrue(contrast(chrome.indicatorInk, chrome.indicator) >= 4.5)
+                for (foreground in listOf(colors.onSurface, colors.onSurfaceVariant, colors.secondary)) {
+                    assertTrue(contrast(foreground, chrome.bar) >= 4.5)
+                }
+            }
+            assertNotEquals(searches[0], searches[1])
+
+            val style = SurfaceStyle(text = if (dark) 0xFFF6F6F6.toInt() else 0xFF080808.toInt(),
+                minimumTextContrast = 70, minimumTextToneDifference = 50, minimumAccentContrast = 50)
+            val colors = seedPalette(0xFF375DDF.toInt(), dark).withSettingsStyle(style)
+            val chrome = requireNotNull(settingsSystemChrome(colors, style, LauncherPalette.SYSTEM, 31))
+            for (fill in listOf(chrome.search, chrome.result, chrome.bar, chrome.indicator)) {
+                assertEquals(255, android.graphics.Color.alpha(fill.toArgb()))
+            }
+            for (fill in listOf(chrome.search, chrome.result)) {
+                for (foreground in listOf(colors.onSurface, colors.onSurfaceVariant)) {
+                    assertTrue(contrast(foreground, fill) >= 7.0)
+                    assertTrue(toneDifference(foreground, fill) + 0.001 >= 50.0)
+                }
+                for (foreground in listOf(colors.primary, colors.secondary)) {
+                    assertTrue(contrast(foreground, fill) >= 4.5)
+                    assertTrue(toneDifference(foreground, fill) + 0.001 >= 50.0)
+                }
+            }
+            assertTrue(contrast(chrome.indicatorInk, chrome.indicator) >= 7.0)
+        }
+        val colors = seedPalette(0xFF375DDF.toInt(), false)
+        assertNull(settingsSystemChrome(colors, SurfaceStyle(), LauncherPalette.SYSTEM, 30))
+        assertNull(settingsSystemChrome(colors, SurfaceStyle(), LauncherPalette.CUSTOM, 31))
+        assertNull(settingsSystemChrome(colors, SurfaceStyle(surface = 0xFFFFFFFF.toInt()), LauncherPalette.SYSTEM, 31))
+        assertNull(settingsSystemChrome(colors, SurfaceStyle(accent = 0xFF375DDF.toInt()), LauncherPalette.SYSTEM, 31))
+    }
+
+    @Test
+    fun systemSettingsTrackChangedTonesAndKeepOtherSourcesAndPre31Fallback() {
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val tones = mutableMapOf(
+            android.R.color.system_neutral1_10 to 0xFFF7FAFA.toInt(),
+            android.R.color.system_accent2_900 to 0xFF172C28.toInt(),
+            android.R.color.system_accent1_800 to 0xFF183B33.toInt(),
+            android.R.color.system_accent1_600 to 0xFF2B6256.toInt(),
+            android.R.color.system_accent1_200 to 0xFFB5DCD2.toInt(),
+        )
+        val resources = object : Resources(target.resources.assets, target.resources.displayMetrics, target.resources.configuration) {
+            override fun getColor(id: Int, theme: Resources.Theme?): Int = tones[id] ?: super.getColor(id, theme)
+        }
+        val context = object : ContextWrapper(target) {
+            override fun getResources(): Resources = resources
+        }
+        val resolved = resolvePalette(LauncherPalette.SYSTEM, 0xFF3276B8.toInt(), null, lightColorScheme() to darkColorScheme())
+        fun checkTones() {
+            for (dark in listOf(false, true)) {
+                val colors = settingsBaseColors(dark, LauncherPalette.SYSTEM, resolved, context, 31)
+                assertEquals(tones.getValue(if (dark) android.R.color.system_accent2_900 else android.R.color.system_neutral1_10), colors.surface.toArgb())
+                assertEquals(tones.getValue(if (dark) android.R.color.system_neutral1_10 else android.R.color.system_accent1_800), colors.onSurface.toArgb())
+                assertEquals(tones.getValue(if (dark) android.R.color.system_accent1_200 else android.R.color.system_accent1_600), colors.primary.toArgb())
+            }
+        }
+        checkTones()
+        tones[android.R.color.system_neutral1_10] = 0xFFFAF5FF.toInt()
+        tones[android.R.color.system_accent2_900] = 0xFF24182E.toInt()
+        tones[android.R.color.system_accent1_800] = 0xFF391C4C.toInt()
+        tones[android.R.color.system_accent1_600] = 0xFF6A397D.toInt()
+        tones[android.R.color.system_accent1_200] = 0xFFE1B8EF.toInt()
+        checkTones()
+        assertEquals(resolved.light, settingsBaseColors(false, LauncherPalette.SYSTEM, resolved, context, 30))
+        val custom = resolvePalette(LauncherPalette.CUSTOM, 0xFF3276B8.toInt(), null, null)
+        assertEquals(custom.light, settingsBaseColors(false, LauncherPalette.CUSTOM, custom, context, 31))
     }
 
     @Test

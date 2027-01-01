@@ -32,6 +32,23 @@ internal data class AppWidgetPickerContent(
     val isEmpty: Boolean get() = widgets.isEmpty() && shortcuts.isEmpty()
 }
 
+internal fun List<WidgetPickerEntry>.forWorkspace(
+    locale: java.util.Locale,
+    spans: (AppWidgetProviderInfo) -> Pair<Int, Int>,
+): List<WidgetPickerEntry> {
+    val rows = mapTo(ArrayList(size)) { entry ->
+        val size = spans(entry.info)
+        if (entry.spans == size) entry else entry.copy(spans = size)
+    }
+    if (rows.size > 1) {
+        val labels = java.text.Collator.getInstance(locale)
+        rows.sortWith(compareBy<WidgetPickerEntry> { it.spans.first }
+            .thenBy { it.spans.second }
+            .thenBy(labels) { it.widgetLabel })
+    }
+    return rows
+}
+
 /** Query only the selected package and profile; never allocate a widget ID here. */
 internal fun loadAppWidgetPicker(context: Context, key: AppKey): AppWidgetPickerContent? {
     if (key.shortcutId != null || key.legacyId != null) return null
@@ -61,32 +78,21 @@ internal fun loadAppWidgetPicker(context: Context, key: AppKey): AppWidgetPicker
             .mapNotNull { info ->
                 try {
                     val label = info.loadLabel(pm)?.toString() ?: info.provider.shortClassName
-                    WidgetPickerEntry(info, pm.getUserBadgedLabel(label, profile).toString(), widgetSpanText(info))
+                    WidgetPickerEntry(info, pm.getUserBadgedLabel(label, profile).toString(), widgetSpans(info), widgetDescription(context, info))
                 } catch (_: Resources.NotFoundException) {
                     null
                 }
             }
-        val shortcuts = try {
-            if (shortcutConfigProfileAccessible(context, profile) && launcher.hasShortcutHostPermission()) {
-                val queried = launcher.getShortcutConfigActivityList(key.packageName, profile).filter {
-                    it.user == profile && it.componentName.packageName == key.packageName &&
-                        launcher.isActivityEnabled(it.componentName, profile)
-                }
-                if (shortcutConfigProfileAccessible(context, profile) && launcher.hasShortcutHostPermission()) {
-                    queried
-                } else emptyList()
-            } else emptyList()
-        } catch (_: SecurityException) {
-            emptyList()
-        } catch (_: IllegalStateException) {
-            emptyList()
-        } catch (_: IllegalArgumentException) {
-            emptyList()
-        }
+        val shortcuts = shortcutConfigActivities(context, launcher, profile, key.packageName)
         val firstInstallTime = launcher.getActivityList(key.packageName, profile)
             .firstOrNull { it.componentName.className == key.className }?.firstInstallTime ?: return null
         if (firstInstallTime <= 0L) return null
-        AppWidgetPickerContent(widgets, shortcuts, icon, firstInstallTime, app.uid, sourceDir)
+        val verifiedShortcuts = shortcuts.filter {
+            it.firstInstallTime == firstInstallTime &&
+                it.applicationInfo.uid == app.uid &&
+                it.applicationInfo.sourceDir == sourceDir
+        }
+        AppWidgetPickerContent(widgets, verifiedShortcuts, icon, firstInstallTime, app.uid, sourceDir)
     } catch (_: SecurityException) {
         null
     } catch (_: IllegalStateException) {
@@ -173,8 +179,9 @@ private fun remoteWidgetPreview(
         val parent = FrameLayout(context)
         val child = remoteViews.apply(context, parent)
         val density = context.resources.displayMetrics.density
-        val width = (280 * density).toInt().coerceIn(1, 512)
-        val maxHeight = (340 * density).toInt().coerceIn(1, 640)
+        // Measure at the displayed size: narrow portrait rasters truncate the provider's layout.
+        val width = minOf((entry.previewWidthDp * density).toInt(), context.resources.displayMetrics.widthPixels - (64 * density).toInt()).coerceIn(1, 768)
+        val maxHeight = width
         child.measure(
             View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(maxHeight, View.MeasureSpec.AT_MOST)

@@ -99,7 +99,7 @@ class HomeSystemBarsTest {
             home.onActivity { it.findViewById<DrawerView>(R.id.drawer).close() }
             assertTrue(await(home) { activity ->
                 val insets = ViewCompat.getRootWindowInsets(activity.window.decorView) ?: return@await false
-                insets.isVisible(WindowInsetsCompat.Type.statusBars()) &&
+                statusBarVisible(activity, insets) &&
                     activity.requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED &&
                     !WindowCompat.getInsetsController(activity.window, activity.window.decorView).isAppearanceLightStatusBars
             })
@@ -118,7 +118,7 @@ class HomeSystemBarsTest {
             home.onActivity { it.findViewById<DrawerView>(R.id.drawer).close() }
             assertTrue(await(home) { activity ->
                 val insets = ViewCompat.getRootWindowInsets(activity.window.decorView) ?: return@await false
-                insets.isVisible(WindowInsetsCompat.Type.statusBars()) &&
+                statusBarVisible(activity, insets) &&
                     insets.isVisible(WindowInsetsCompat.Type.navigationBars())
             })
             home.onActivity { activity ->
@@ -126,7 +126,7 @@ class HomeSystemBarsTest {
             }
             assertTrue(await(home) { activity ->
                 val insets = ViewCompat.getRootWindowInsets(activity.window.decorView) ?: return@await false
-                !insets.isVisible(WindowInsetsCompat.Type.statusBars()) &&
+                !statusBarVisible(activity, insets) &&
                     insets.isVisible(WindowInsetsCompat.Type.navigationBars()) && safeInsetsMatch(activity, insets)
             })
             assertFalse(appearance.showNotificationBar)
@@ -134,7 +134,7 @@ class HomeSystemBarsTest {
             home.moveToState(Lifecycle.State.RESUMED)
             assertTrue(await(home) { activity ->
                 val insets = ViewCompat.getRootWindowInsets(activity.window.decorView) ?: return@await false
-                !insets.isVisible(WindowInsetsCompat.Type.statusBars()) &&
+                !statusBarVisible(activity, insets) &&
                     insets.isVisible(WindowInsetsCompat.Type.navigationBars())
             })
             home.onActivity { activity ->
@@ -142,7 +142,7 @@ class HomeSystemBarsTest {
             }
             assertTrue(await(home) { activity ->
                 val insets = ViewCompat.getRootWindowInsets(activity.window.decorView) ?: return@await false
-                insets.isVisible(WindowInsetsCompat.Type.statusBars()) &&
+                statusBarVisible(activity, insets) &&
                     insets.isVisible(WindowInsetsCompat.Type.navigationBars()) && safeInsetsMatch(activity, insets)
             })
             assertTrue(appearance.showNotificationBar)
@@ -156,7 +156,7 @@ class HomeSystemBarsTest {
             instrumentation.runOnMainSync { appearance.showNotificationBar = false }
             assertTrue("Status bar should hide without hiding navigation", await(home) { activity ->
                 val insets = ViewCompat.getRootWindowInsets(activity.window.decorView) ?: return@await false
-                !insets.isVisible(WindowInsetsCompat.Type.statusBars()) &&
+                !statusBarVisible(activity, insets) &&
                     insets.isVisible(WindowInsetsCompat.Type.navigationBars()) && safeInsetsMatch(activity, insets)
             })
 
@@ -168,7 +168,7 @@ class HomeSystemBarsTest {
             }
             assertTrue("Opaque bars and dark status icons should reach the actual window", await(home) { activity ->
                 val insets = ViewCompat.getRootWindowInsets(activity.window.decorView) ?: return@await false
-                insets.isVisible(WindowInsetsCompat.Type.statusBars()) &&
+                statusBarVisible(activity, insets) &&
                     WindowCompat.getInsetsController(activity.window, activity.window.decorView).isAppearanceLightStatusBars &&
                     !WindowCompat.getInsetsController(activity.window, activity.window.decorView).isAppearanceLightNavigationBars &&
                     safeInsetsMatch(activity, insets) && barPixelsMatch(activity, insets, Color.WHITE, Color.BLACK)
@@ -193,7 +193,7 @@ class HomeSystemBarsTest {
             home.moveToState(Lifecycle.State.RESUMED)
             assertTrue(await(home) { activity ->
                 val insets = ViewCompat.getRootWindowInsets(activity.window.decorView) ?: return@await false
-                insets.isVisible(WindowInsetsCompat.Type.statusBars()) &&
+                statusBarVisible(activity, insets) &&
                     WindowCompat.getInsetsController(activity.window, activity.window.decorView).isAppearanceLightStatusBars &&
                     barPixelsMatch(activity, insets, Color.WHITE, Color.BLACK)
             })
@@ -238,7 +238,7 @@ class HomeSystemBarsTest {
             assertTrue(await(home) { activity ->
                 val insets = ViewCompat.getRootWindowInsets(activity.window.decorView) ?: return@await false
                 val top = insets.getInsets(WindowInsetsCompat.Type.statusBars()).top
-                insets.isVisible(WindowInsetsCompat.Type.statusBars()) && top > 0 &&
+                statusBarVisible(activity, insets) && top > 0 &&
                     !WindowCompat.getInsetsController(activity.window, activity.window.decorView).isAppearanceLightStatusBars &&
                     statusPixel(activity, top / 2, Color.WHITE) == Color.BLACK
             })
@@ -329,12 +329,24 @@ class HomeSystemBarsTest {
         }
     }
 
+    private fun statusBarVisible(activity: HomeActivity, insets: WindowInsetsCompat): Boolean {
+        // Pre-30 LAYOUT_STABLE retains the top inset even when the system hides the bar.
+        if (Build.VERSION.SDK_INT < 30 &&
+            activity.window.decorView.windowSystemUiVisibility and View.SYSTEM_UI_FLAG_FULLSCREEN != 0
+        ) return false
+        return insets.isVisible(WindowInsetsCompat.Type.statusBars())
+    }
+
     private fun safeInsetsMatch(activity: HomeActivity, insets: WindowInsetsCompat): Boolean {
         val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
         val workspace = activity.findViewById<View>(R.id.workspace)
         val content = activity.findViewById<View>(R.id.home_content)
         val dock = activity.findViewById<View>(R.id.home_dock_area)
-        return workspace.paddingTop == safe.top && content.paddingLeft == safe.left &&
+        // Legacy decor dispatches the visible top to content but reports the stable top at the root.
+        val top = if (Build.VERSION.SDK_INT < 30 && !statusBarVisible(activity, insets)) {
+            insets.displayCutout?.safeInsetTop ?: 0
+        } else safe.top
+        return workspace.paddingTop == top && content.paddingLeft == safe.left &&
             content.paddingRight == safe.right && dock.paddingBottom == safe.bottom
     }
 

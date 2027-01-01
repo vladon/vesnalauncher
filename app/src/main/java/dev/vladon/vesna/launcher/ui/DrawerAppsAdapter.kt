@@ -4,10 +4,13 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.text.TextUtils
 import android.view.ViewGroup
@@ -32,6 +35,7 @@ internal class DrawerAppsAdapter(
     class Holder(val view: View) : RecyclerView.ViewHolder(view) {
         var iconJob: Job? = null
         var boundShortcut: DrawerEntry.Shortcut? = null
+        var cardHasShortcuts = false
     }
 
     var canShowOptions: ((LauncherApp) -> Boolean)? = null
@@ -40,6 +44,9 @@ internal class DrawerAppsAdapter(
     var isShortcutVisible: ((DrawerEntry.Shortcut) -> Boolean)? = null
     var onShortcutIcon: ((DrawerEntry.Shortcut, ImageView) -> Job?)? = null
     var actionsView: LinearLayout? = null
+    var onEditAppCard: ((LauncherApp) -> Unit)? = null
+    var cardBackground = 0
+    var cardLabelColors: ColorStateList? = null
     var labelStyle = DrawerLabelStyle()
 
     internal var labelColors: ColorStateList? = null
@@ -70,11 +77,12 @@ internal class DrawerAppsAdapter(
             notifyDataSetChanged()
         }
 
-    override fun getItemViewType(position: Int): Int = when (getItem(position)) {
+    override fun getItemViewType(position: Int): Int = when (val entry = getItem(position)) {
         is DrawerEntry.Shortcut -> SHORTCUT
         is DrawerEntry.Status -> STATUS
         is DrawerEntry.Actions -> ACTIONS
-        else -> (if (singleColumn) ROW else TILE) + if (getItem(position) is DrawerEntry.Folder) FOLDER else 0
+        is DrawerEntry.App -> if (entry.asCard) APP_CARD else if (singleColumn) ROW else TILE
+        is DrawerEntry.Folder -> (if (singleColumn) ROW else TILE) + FOLDER
     }
 
     override fun onCurrentListChanged(previousList: List<DrawerEntry>, currentList: List<DrawerEntry>) {
@@ -85,6 +93,21 @@ internal class DrawerAppsAdapter(
         val context = parent.context
         fun dp(value: Int) = (value * context.resources.displayMetrics.density + 0.5f).toInt()
         val view = when (viewType) {
+            APP_CARD -> AppIconView(context).apply {
+                layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    setMargins(dp(12), dp(4), dp(12), dp(8))
+                }
+                useSurfaceLabel()
+                useDrawerListRow()
+                minimumHeight = dp(96)
+                setPaddingRelative(dp(16), dp(12), dp(4), dp(12))
+                addView(ImageButton(context).apply {
+                    setImageResource(R.drawable.ic_home_edit_settings)
+                    setBackgroundResource(R.drawable.app_tile_states)
+                    scaleType = ImageView.ScaleType.CENTER_INSIDE
+                    setPadding(dp(12), dp(12), dp(12), dp(12))
+                }, LinearLayout.LayoutParams(dp(48), dp(48)).apply { gravity = Gravity.TOP })
+            }
             SHORTCUT -> LinearLayout(context).apply {
                 layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                 orientation = LinearLayout.HORIZONTAL
@@ -132,6 +155,7 @@ internal class DrawerAppsAdapter(
                 holder.boundShortcut = entry
                 val row = holder.view as LinearLayout
                 row.visibility = View.VISIBLE
+                styleShortcutRow(row, entry)
                 val image = row.getChildAt(0) as ImageView
                 if (isShortcutVisible?.invoke(entry) != true) {
                     image.setImageDrawable(null)
@@ -143,9 +167,9 @@ internal class DrawerAppsAdapter(
                 image.setImageDrawable(null)
                 image.tag = entry
                 val label = row.context.getString(R.string.search_shortcut_label, entry.entry.publisherLabel, entry.label)
-                text.text = label
+                text.text = if (entry.cardPosition == ShortcutCardPosition.STANDALONE) label else entry.label
                 row.contentDescription = label
-                labelColors?.let { setShortcutLabelColors(row, it) }
+
                 row.setOnClickListener {
                     if (holder.boundShortcut === entry &&
                         holder.bindingAdapterPosition != RecyclerView.NO_POSITION && row.isShown
@@ -171,9 +195,20 @@ internal class DrawerAppsAdapter(
             }
             else -> {
                 val tile = holder.view as AppIconView
-                val height = if (singleColumn || gridCellHeight == 0) ViewGroup.LayoutParams.WRAP_CONTENT else gridCellHeight
+                val height = if (singleColumn || gridCellHeight == 0 || entry is DrawerEntry.App && entry.asCard) ViewGroup.LayoutParams.WRAP_CONTENT else gridCellHeight
                 if (tile.layoutParams.height != height) tile.layoutParams = tile.layoutParams.apply { this.height = height }
                 bindEntry(tile, entry)
+                if (entry is DrawerEntry.App && entry.asCard) {
+                    val edit = tile.getChildAt(tile.childCount - 1) as ImageButton
+                    edit.contentDescription = tile.context.getString(R.string.feed_edit_card, entry.app.accessibilityLabel)
+                    edit.setOnClickListener {
+                        if (edit.isShown && holder.bindingAdapterPosition != RecyclerView.NO_POSITION) {
+                            onEditAppCard?.invoke(entry.app)
+                        }
+                    }
+                    holder.cardHasShortcuts = entry.hasGroupedShortcuts
+                    styleAppCard(tile, holder.cardHasShortcuts)
+                }
             }
         }
     }
@@ -181,11 +216,56 @@ internal class DrawerAppsAdapter(
     override fun onBindViewHolder(holder: Holder, position: Int, payloads: MutableList<Any>) {
         val colors = payloads.lastOrNull() as? ColorStateList ?: return onBindViewHolder(holder, position)
         when (val view = holder.view) {
-            is AppIconView -> view.setDrawerLabelColors(colors)
-            is LinearLayout -> setShortcutLabelColors(view, colors)
+            is AppIconView -> if (holder.itemViewType == APP_CARD) styleAppCard(view, holder.cardHasShortcuts) else view.setDrawerLabelColors(colors)
+            is LinearLayout -> holder.boundShortcut?.let { styleShortcutRow(view, it) }
             is TextView -> view.setTextColor(colors)
             is FrameLayout -> Unit
         }
+    }
+
+    private fun styleAppCard(tile: AppIconView, hasShortcuts: Boolean) {
+        val bottom = if (hasShortcuts) 0 else (8 * tile.resources.displayMetrics.density + 0.5f).toInt()
+        val params = tile.layoutParams as RecyclerView.LayoutParams
+        if (params.bottomMargin != bottom) {
+            params.bottomMargin = bottom
+            tile.layoutParams = params
+        }
+        tile.background = cardDrawable(tile, roundTop = true, roundBottom = !hasShortcuts)
+        cardLabelColors?.let { colors ->
+            tile.setDrawerLabelColors(colors)
+            (tile.getChildAt(tile.childCount - 1) as ImageButton).imageTintList = colors
+        }
+    }
+
+    private fun styleShortcutRow(row: LinearLayout, entry: DrawerEntry.Shortcut) {
+        val grouped = entry.cardPosition != ShortcutCardPosition.STANDALONE
+        val density = row.resources.displayMetrics.density
+        fun dp(value: Int) = (value * density + 0.5f).toInt()
+        val side = if (grouped) dp(12) else 0
+        val bottom = if (entry.cardPosition == ShortcutCardPosition.LAST) dp(8) else 0
+        val params = row.layoutParams as RecyclerView.LayoutParams
+        if (params.leftMargin != side || params.rightMargin != side || params.topMargin != 0 || params.bottomMargin != bottom) {
+            params.setMargins(side, 0, side, bottom)
+            row.layoutParams = params
+        }
+        row.setPaddingRelative(dp(if (grouped) 24 else 16), 0, dp(16), 0)
+        if (grouped) {
+            row.background = cardDrawable(row, roundTop = false, roundBottom = entry.cardPosition == ShortcutCardPosition.LAST)
+        } else {
+            row.setBackgroundResource(R.drawable.app_tile_states)
+        }
+        (if (grouped) cardLabelColors ?: labelColors else labelColors)?.let { setShortcutLabelColors(row, it) }
+    }
+
+    private fun cardDrawable(view: View, roundTop: Boolean, roundBottom: Boolean): Drawable {
+        val radius = 16 * view.resources.displayMetrics.density
+        val top = if (roundTop) radius else 0f
+        val bottom = if (roundBottom) radius else 0f
+        val fill = GradientDrawable().apply {
+            setColor(cardBackground)
+            cornerRadii = floatArrayOf(top, top, top, top, bottom, bottom, bottom, bottom)
+        }
+        return LayerDrawable(arrayOf(fill, requireNotNull(view.context.getDrawable(R.drawable.app_tile_states))))
     }
 
     private fun setShortcutLabelColors(row: LinearLayout, colors: ColorStateList) {
@@ -282,6 +362,7 @@ internal class DrawerAppsAdapter(
         const val SHORTCUT = 4
         const val STATUS = 5
         const val ACTIONS = 6
+        const val APP_CARD = 7
 
         val DIFF = object : DiffUtil.ItemCallback<DrawerEntry>() {
             override fun areItemsTheSame(oldItem: DrawerEntry, newItem: DrawerEntry): Boolean =
@@ -300,7 +381,8 @@ internal class DrawerAppsAdapter(
             override fun areContentsTheSame(oldItem: DrawerEntry, newItem: DrawerEntry): Boolean =
                 when {
                     oldItem is DrawerEntry.App && newItem is DrawerEntry.App ->
-                        oldItem.app.label == newItem.app.label &&
+                        oldItem.asCard == newItem.asCard && oldItem.hasGroupedShortcuts == newItem.hasGroupedShortcuts &&
+                            oldItem.app.label == newItem.app.label &&
                             oldItem.app.accessibilityLabel == newItem.app.accessibilityLabel &&
                             sameIconArtwork(oldItem.app.icon, newItem.app.icon)
                     oldItem is DrawerEntry.Folder && newItem is DrawerEntry.Folder -> oldItem == newItem

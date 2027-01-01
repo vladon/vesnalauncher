@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shortcut_picker_close">Go back without adding</string>
+    <string name="shortcut_picker_add_apps">Add apps</string>
+    <string name="shortcut_picker_selected">Selected: %1$d</string>
+    <string name="shortcut_picker_folder">Create folder</string>
+    <string name="shortcut_picker_individual">Add</string>
+    <string name="shortcut_picker_no_matches">No results for “%1$s”</string>
+    <string name="shortcut_picker_no_apps">No apps are available to add.</string>
+    <string name="shortcut_picker_no_screens">No app screens are available to add.</string>
+    <string name="shortcut_picker_loading">Finding app screens…</string>
+    <string name="shortcut_picker_expanded">Expanded</string>
+    <string name="shortcut_picker_collapsed">Collapsed</string>
+    <plurals name="shortcut_picker_screens">
+        <item quantity="one">%1$d screen</item>
+        <item quantity="other">%1$d screens</item>
+    </plurals>
+</resources>

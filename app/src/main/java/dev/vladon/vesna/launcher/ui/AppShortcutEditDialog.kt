@@ -33,7 +33,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.maxLength
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -42,6 +44,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -87,13 +90,18 @@ import androidx.core.view.WindowInsetsCompat
 import dev.vladon.vesna.launcher.R
 import dev.vladon.vesna.launcher.apps.AppKey
 import dev.vladon.vesna.launcher.apps.LauncherApp
+import dev.vladon.vesna.launcher.data.DRAWER_LABEL_MAX_CHARS
 import kotlinx.coroutines.flow.first
+
+private val drawerLabelLimit = InputTransformation.maxLength(DRAWER_LABEL_MAX_CHARS)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AppShortcutEditDialog(
     app: LauncherApp,
     editor: RenameEditorState,
+    systemBars: HomeSystemBars? = null,
+    coveredWindow: (() -> Window)? = null,
     apps: List<LauncherApp>,
     up: AppKey?,
     down: AppKey?,
@@ -107,6 +115,9 @@ internal fun AppShortcutEditDialog(
     onDismiss: () -> Unit,
     onSave: (String) -> Unit,
     onReset: () -> Unit,
+    showSwipe: Boolean = true,
+    groupEditor: DrawerAppGroupEditor? = null,
+    saveErrorRes: Int = R.string.rename_save_retry,
 ) {
     val title = stringResource(R.string.folder_shortcut_edit_title)
     val fieldLabel = stringResource(R.string.folder_shortcut_app_label)
@@ -116,6 +127,7 @@ internal fun AppShortcutEditDialog(
     val cancel = stringResource(android.R.string.cancel)
     val options = stringResource(R.string.icon_swipe_edit_options)
     val changeIconLabel = stringResource(R.string.pin_icon_change)
+    val busy = editor.saving || groupEditor?.draft?.saving == true
     val locale = LocalConfiguration.current.locales[0]
     var dialogWindow by remember { mutableStateOf<Window?>(null) }
     val focusRequester = remember { FocusRequester() }
@@ -123,7 +135,7 @@ internal fun AppShortcutEditDialog(
     var optionsOpen by remember { mutableStateOf(false) }
     var focused by remember { mutableStateOf(false) }
     val submit: () -> Unit = {
-        if (!editor.saving) {
+        if (!busy) {
             val value = editor.draft.text.toString().trim()
             if (value.isEmpty()) {
                 editor.showValueError = true
@@ -146,7 +158,7 @@ internal fun AppShortcutEditDialog(
         if (window != null && ViewCompat.getRootWindowInsets(window.decorView)?.isVisible(WindowInsetsCompat.Type.ime()) == true) {
             editor.keyboardRequested = false
             WindowCompat.getInsetsController(window, window.decorView).hide(WindowInsetsCompat.Type.ime())
-        } else if (!editor.saving) onDismiss()
+        } else if (!busy) onDismiss()
     }
     Dialog(
         onDismissRequest = handleBack,
@@ -154,6 +166,12 @@ internal fun AppShortcutEditDialog(
             decorFitsSystemWindows = false, windowTitle = title),
     ) {
         val window = (LocalView.current.parent as DialogWindowProvider).window
+        if (systemBars != null) {
+            DisposableEffect(window, systemBars) {
+                systemBars.followDialog(window, requireNotNull(coveredWindow))
+                onDispose { systemBars.unfollowDialog(window) }
+            }
+        }
         val focusManager = LocalFocusManager.current
         val keyboard = LocalSoftwareKeyboardController.current
         val windowInfo = LocalWindowInfo.current
@@ -162,8 +180,13 @@ internal fun AppShortcutEditDialog(
         BackHandler(onBack = handleBack)
         SideEffect {
             dialogWindow = window
-            window.setDimAmount(.32f)
-            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            if (systemBars != null) {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                systemBars.updateDialog()
+            } else {
+                window.setDimAmount(.32f)
+                window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            }
         }
         Box(Modifier.fillMaxSize().onPreviewKeyEvent { event ->
             if (event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_BACK &&
@@ -172,13 +195,13 @@ internal fun AppShortcutEditDialog(
                 true
             } else if (event.type != KeyEventType.KeyUp || event.nativeKeyEvent.isCanceled) false
             else when (event.nativeKeyEvent.keyCode) {
-                KeyEvent.KEYCODE_ESCAPE -> if (!editor.saving) { onDismiss(); true } else false
-                KeyEvent.KEYCODE_MENU -> if (!editor.saving) { optionsOpen = true; true } else false
-                KeyEvent.KEYCODE_F10 -> if (!editor.saving && event.nativeKeyEvent.isShiftPressed) { optionsOpen = true; true } else false
+                KeyEvent.KEYCODE_ESCAPE -> if (!busy) { onDismiss(); true } else false
+                KeyEvent.KEYCODE_MENU -> if (!busy) { optionsOpen = true; true } else false
+                KeyEvent.KEYCODE_F10 -> if (!busy && event.nativeKeyEvent.isShiftPressed) { optionsOpen = true; true } else false
                 else -> false
             }
         }) {
-            Box(Modifier.matchParentSize().pointerInput(onDismiss, editor.saving) { detectTapGestures { if (!editor.saving) onDismiss() } })
+            Box(Modifier.matchParentSize().pointerInput(onDismiss, busy) { detectTapGestures { if (!busy) onDismiss() } })
             BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().imePadding(), contentAlignment = Alignment.Center) {
                 Surface(
                     modifier = Modifier.padding(top = 44.dp.coerceAtMost(maxHeight / 4)).width((maxWidth - 32.dp).coerceAtLeast(1.dp).coerceAtMost(560.dp))
@@ -189,20 +212,20 @@ internal fun AppShortcutEditDialog(
                 ) {
                     Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, top = 12.dp)) {
                         Box {
-                            Text(title, Modifier.fillMaxWidth().heightIn(min = 48.dp).pointerInput(editor.saving) { detectTapGestures(onLongPress = { if (!editor.saving) optionsOpen = true }) }
+                            Text(title, Modifier.fillMaxWidth().heightIn(min = 48.dp).pointerInput(busy) { detectTapGestures(onLongPress = { if (!busy) optionsOpen = true }) }
                                 .focusRequester(headingFocusRequester)
                                 .focusable()
                                 .semantics {
                                     heading()
-                                    onLongClick(label = options) { if (editor.saving) false else { optionsOpen = true; true } }
-                                    customActions = if (editor.saving) emptyList() else listOf(
+                                    onLongClick(label = options) { if (busy) false else { optionsOpen = true; true } }
+                                    customActions = if (busy) emptyList() else listOf(
                                         CustomAccessibilityAction(reset) { onReset(); true },
                                         CustomAccessibilityAction(cancel) { onDismiss(); true },
                                     )
                                 }, style = MaterialTheme.typography.titleLarge)
                             DropdownMenu(expanded = optionsOpen, onDismissRequest = { optionsOpen = false }) {
-                                DropdownMenuItem(text = { Text(reset) }, onClick = { optionsOpen = false; onReset() }, enabled = !editor.saving)
-                                DropdownMenuItem(text = { Text(cancel) }, onClick = { optionsOpen = false; onDismiss() }, enabled = !editor.saving)
+                                DropdownMenuItem(text = { Text(reset) }, onClick = { optionsOpen = false; onReset() }, enabled = !busy)
+                                DropdownMenuItem(text = { Text(cancel) }, onClick = { optionsOpen = false; onDismiss() }, enabled = !busy)
                             }
                         }
                         BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -211,7 +234,7 @@ internal fun AppShortcutEditDialog(
                             val gap = if (previewSize == 64.dp) 16.dp else 24.dp
                             val preview = @Composable {
                                 Box(Modifier.size(previewSize).background(FolderShortcutPreview, RoundedCornerShape(16.dp))
-                                    .clickable(enabled = !editor.saving, role = Role.Button) { editor.keyboardRequested = false; keyboard?.hide(); focusManager.clearFocus(); onPickIcon() }
+                                    .clickable(enabled = !busy, role = Role.Button) { editor.keyboardRequested = false; keyboard?.hide(); focusManager.clearFocus(); onPickIcon() }
                                     .semantics { contentDescription = changeIconLabel },
                                     contentAlignment = Alignment.Center) {
                                     AndroidView(factory = { context -> ImageView(context).apply {
@@ -225,7 +248,8 @@ internal fun AppShortcutEditDialog(
                                 Spacer(Modifier.height(2.dp))
                                 BasicTextField(
                                     state = editor.draft,
-                                    enabled = !editor.saving,
+                                    inputTransformation = if (groupEditor != null) drawerLabelLimit else null,
+                                    enabled = !busy,
                                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).focusRequester(focusRequester)
                                         .onFocusChanged { focused = it.isFocused; if (it.isFocused && initialized) editor.keyboardRequested = true }
                                         .semantics {
@@ -248,10 +272,12 @@ internal fun AppShortcutEditDialog(
                                     },
                                 )
                                 if (editor.showValueError) Text(errorMessage, color = MaterialTheme.colorScheme.error, style = FolderShortcutCaptionStyle)
-                                if (editor.saveFailed) Text(stringResource(R.string.rename_save_retry), color = MaterialTheme.colorScheme.error, style = FolderShortcutCaptionStyle)
+                                if (editor.saveFailed) Text(stringResource(saveErrorRes), color = MaterialTheme.colorScheme.error, style = FolderShortcutCaptionStyle)
                                 Spacer(Modifier.height(3.dp))
-                                IconSwipeEditorRow(up, apps, R.string.icon_swipe_up, !editor.saving, unavailable = upUnavailable, onClear = onClearUp) { editor.keyboardRequested = false; focusManager.clearFocus(); onPickUp() }
-                                IconSwipeEditorRow(down, apps, R.string.icon_swipe_down, !editor.saving, unavailable = downUnavailable, onClear = onClearDown) { editor.keyboardRequested = false; focusManager.clearFocus(); onPickDown() }
+                                if (showSwipe) {
+                                    IconSwipeEditorRow(up, apps, R.string.icon_swipe_up, !busy, unavailable = upUnavailable, onClear = onClearUp) { editor.keyboardRequested = false; focusManager.clearFocus(); onPickUp() }
+                                    IconSwipeEditorRow(down, apps, R.string.icon_swipe_down, !busy, unavailable = downUnavailable, onClear = onClearDown) { editor.keyboardRequested = false; focusManager.clearFocus(); onPickDown() }
+                                }
                             }
                             if (stacked) Column { preview(); Spacer(Modifier.height(16.dp)); form() }
                             else Row(horizontalArrangement = Arrangement.Start) {
@@ -260,15 +286,16 @@ internal fun AppShortcutEditDialog(
                                 Column(Modifier.weight(1f)) { form() }
                             }
                         }
+                        groupEditor?.let { DrawerAppGroupsContent(it.draft, it.groups, app.key, it.customTabsVisible, it.mainAvailable, editor, it.onApply, it.onReload) }
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                         ) {
-                            TextButton(onClick = onDismiss, enabled = !editor.saving, modifier = Modifier.heightIn(min = 48.dp)) {
+                            TextButton(onClick = onDismiss, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) {
                                 Text(cancel)
                             }
                             Box(Modifier.widthIn(min = 48.dp).heightIn(min = 48.dp)
-                                .vesnaFocusRing(radius = 4.dp).clickable(enabled = !editor.saving, role = Role.Button, onClick = submit)
+                                .vesnaFocusRing(radius = 4.dp).clickable(enabled = !busy, role = Role.Button, onClick = submit)
                                 .semantics { contentDescription = done }, contentAlignment = Alignment.CenterEnd) {
                                 Text(done.uppercase(locale), color = FolderShortcutAccent, style = MaterialTheme.typography.labelLarge)
                             }

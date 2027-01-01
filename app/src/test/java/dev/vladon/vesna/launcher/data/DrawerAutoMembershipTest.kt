@@ -1,11 +1,43 @@
 package dev.vladon.vesna.launcher.data
 
+import android.content.pm.ApplicationInfo
 import dev.vladon.vesna.launcher.apps.AppKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class DrawerAutoMembershipTest {
+    @Test
+    fun unclassifiedImagesLoseOnlyAutomaticMembership() {
+        val included = AppKey("included.app", "Main", 10)
+        val excluded = AppKey("excluded.app", "Main", 10)
+        val unavailable = AppKey("unavailable.app", "Main", 10)
+        val defaults = DrawerGroups()
+        val groups = defaults.copy(
+            folders = defaults.folders.map {
+                if (it.smartCategory == DrawerSmartCategory.ENTERTAINMENT) {
+                    it.copy(enabled = true, includedApps = listOf(included), excludedApps = listOf(excluded))
+                } else it
+            },
+            autoMembers = mapOf(DrawerSmartCategory.ENTERTAINMENT to listOf(included, excluded, unavailable)),
+        )
+        val observed = listOf(included, excluded)
+        val members = DrawerSmartCategory.entries.associateWith { category ->
+            observed.filter { drawerSmartCategory(ApplicationInfo.CATEGORY_IMAGE) == category }
+        }
+        val discovery = DrawerGroupDiscovery(members, true, observed.toSet(), setOf(10L))
+        val updated = groups.withAutoDiscovery(discovery)
+        val folder = updated.folders.first { it.smartCategory == DrawerSmartCategory.ENTERTAINMENT }
+
+        assertEquals(listOf(unavailable), updated.autoMembers[DrawerSmartCategory.ENTERTAINMENT])
+        assertEquals(listOf(included), folder.includedApps)
+        assertEquals(listOf(excluded), folder.excludedApps)
+        assertEquals(
+            listOf(unavailable, included),
+            updated.folderApps(DrawerSmartCategory.ENTERTAINMENT.folderId, updated.cachedAutoMembers()),
+        )
+    }
+
     @Test
     fun unavailableKeysRemainWhileObservedKeysAreReclassifiedOrUnclassified() {
         val personal = AppKey("example.calendar", "Main", 10)

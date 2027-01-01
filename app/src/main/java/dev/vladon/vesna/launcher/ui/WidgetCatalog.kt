@@ -36,10 +36,15 @@ internal fun <W, S> groupWidgetCatalogEntries(
     shortcuts: List<S>,
     widgetKey: (W) -> WidgetProviderKey,
     shortcutKey: (S) -> WidgetProviderKey,
+    localProvider: WidgetProviderKey? = null,
 ): Map<WidgetProviderKey, Pair<List<W>, List<S>>> {
     val groupedWidgets = widgets.groupBy(widgetKey)
     val groupedShortcuts = shortcuts.groupBy(shortcutKey)
-    return (groupedWidgets.keys + groupedShortcuts.keys).associateWith { key ->
+    return buildSet {
+        addAll(groupedWidgets.keys)
+        addAll(groupedShortcuts.keys)
+        if (localProvider != null) add(localProvider)
+    }.associateWith { key ->
         groupedWidgets[key].orEmpty() to groupedShortcuts[key].orEmpty()
     }
 }
@@ -92,6 +97,38 @@ internal fun shortcutConfigProfileAccessible(context: Context, profile: UserHand
         false
     } catch (_: IllegalArgumentException) {
         false
+    }
+}
+
+// Only the current profile can use an explicit CREATE_SHORTCUT intent.
+private fun canStartShortcutConfig(context: Context, component: ComponentName): Boolean = try {
+    context.packageManager.getActivityInfo(component, 0).let {
+        // LauncherApps.isActivityEnabled checks the effective state, including explicit overrides.
+        it.exported && it.applicationInfo.enabled && it.permission == null
+    }
+} catch (_: PackageManager.NameNotFoundException) {
+    false
+}
+
+internal fun shortcutConfigActivities(
+    context: Context,
+    launcher: LauncherApps,
+    profile: UserHandle,
+    packageName: String?,
+): List<LauncherActivityInfo> {
+    if (!shortcutConfigProfileAccessible(context, profile)) return emptyList()
+    return try {
+        val queried = launcher.getShortcutConfigActivityList(packageName, profile).orEmpty().filter {
+            it.user == profile && (packageName == null || it.componentName.packageName == packageName) &&
+                launcher.isActivityEnabled(it.componentName, profile) && canStartShortcutConfig(context, it.componentName)
+        }
+        if (shortcutConfigProfileAccessible(context, profile)) queried else emptyList()
+    } catch (_: SecurityException) {
+        emptyList()
+    } catch (_: IllegalStateException) {
+        emptyList()
+    } catch (_: IllegalArgumentException) {
+        emptyList()
     }
 }
 
@@ -158,29 +195,14 @@ private suspend fun loadWidgetCatalog(context: Context, profiles: List<UserHandl
         } catch (_: IllegalArgumentException) {
             emptyList()
         }.filter { it.provider != null && it.profile == profile }
-        val shortcuts = try {
-            if (shortcutConfigProfileAccessible(context, profile) && launcherApps.hasShortcutHostPermission()) {
-                val activities = launcherApps.getShortcutConfigActivityList(null, profile).orEmpty()
-                if (shortcutConfigProfileAccessible(context, profile) && launcherApps.hasShortcutHostPermission()) {
-                    activities
-                } else emptyList()
-            } else emptyList()
-        } catch (_: SecurityException) {
-            emptyList()
-        } catch (_: IllegalStateException) {
-            emptyList()
-        } catch (_: IllegalArgumentException) {
-            emptyList()
-        }.filter { activity ->
+        val shortcuts = shortcutConfigActivities(context, launcherApps, profile, null).filter { activity ->
             job.ensureActive()
             try {
                 val component = activity.componentName
                 val app = activity.applicationInfo
-                activity.user == profile && component.packageName.isNotBlank() &&
-                    component.className.isNotBlank() && activity.firstInstallTime > 0 &&
-                    app.uid >= 0 && !app.sourceDir.isNullOrBlank() &&
-                    launcherApps.isPackageEnabled(component.packageName, profile) &&
-                    launcherApps.isActivityEnabled(component, profile)
+                component.packageName.isNotBlank() && component.className.isNotBlank() &&
+                    activity.firstInstallTime > 0 && app.uid >= 0 && !app.sourceDir.isNullOrBlank() &&
+                    launcherApps.isPackageEnabled(component.packageName, profile)
             } catch (_: SecurityException) {
                 false
             } catch (_: IllegalStateException) {
@@ -189,17 +211,19 @@ private suspend fun loadWidgetCatalog(context: Context, profiles: List<UserHandl
                 false
             }
         }
+        val localProvider = if (profile == Process.myUserHandle()) WidgetProviderKey(serial, context.packageName) else null
         val groups = groupWidgetCatalogEntries(
             widgets, shortcuts,
             { WidgetProviderKey(serial, it.provider.packageName) },
             { WidgetProviderKey(serial, it.componentName.packageName) },
+            localProvider,
         )
         for ((key, groupedEntries) in groups) {
             job.ensureActive()
             val packageName = key.packageName
             val (entries, shortcutEntries) = groupedEntries
             val app = try {
-                launcherApps.getApplicationInfo(packageName, 0, profile)
+                if (key == localProvider) context.applicationInfo else launcherApps.getApplicationInfo(packageName, 0, profile)
             } catch (_: PackageManager.NameNotFoundException) {
                 continue
             } catch (_: SecurityException) {
@@ -238,6 +262,9 @@ private suspend fun loadWidgetCatalog(context: Context, profiles: List<UserHandl
                 userSerial = serial,
                 label = label,
                 icon = providerIcon,
+                localShortcuts = if (key == localProvider) {
+                    LocalShortcut.entries.map { LocalShortcutEntry(it, context.getString(it.titleRes)) }
+                } else emptyList(),
                 widgets = entries.mapNotNull { info ->
                     job.ensureActive()
                     try {
@@ -245,7 +272,8 @@ private suspend fun loadWidgetCatalog(context: Context, profiles: List<UserHandl
                         WidgetPickerEntry(
                             info = info,
                             widgetLabel = pm.getUserBadgedLabel(widgetLabel, profile).toString(),
-                            spanText = widgetSpanText(info),
+                            spans = widgetSpans(info),
+                            description = widgetDescription(context, info),
                         )
                     } catch (_: SecurityException) {
                         null
@@ -289,13 +317,40 @@ private suspend fun loadWidgetCatalog(context: Context, profiles: List<UserHandl
                     )
                 },
             )
-            if (provider.widgets.isNotEmpty() || provider.shortcuts.isNotEmpty()) result += provider
+            val widget = provider.widgets.singleOrNull()
+            if (packageName != context.packageName &&
+                widget != null && provider.shortcuts.isNotEmpty() &&
+                app.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM != 0 &&
+                widget.widgetLabel != provider.label && !hasLauncherIcon(launcherApps, packageName, profile)
+            ) {
+                // A system host can publish a standalone widget alongside unrelated shortcut tools.
+                result += provider.copy(label = widget.widgetLabel, shortcuts = emptyList(), icon = lazy {
+                    try {
+                        widget.info.loadIcon(context, context.resources.displayMetrics.densityDpi) ?: providerIcon.value
+                    } catch (_: Resources.NotFoundException) {
+                        providerIcon.value
+                    } catch (_: SecurityException) {
+                        providerIcon.value
+                    }
+                })
+                result += provider.copy(widgets = emptyList())
+            } else if (provider.widgets.isNotEmpty() || provider.shortcutCount > 0) {
+                result += provider
+            }
         }
     }
     return result.sortedWith(compareBy<WidgetCatalogProvider> { it.packageName != context.packageName }
         .thenBy(String.CASE_INSENSITIVE_ORDER) { it.label }
         .thenBy { it.userSerial }
         .thenBy { it.packageName })
+}
+
+private fun hasLauncherIcon(launcher: LauncherApps, packageName: String, user: UserHandle): Boolean = try {
+    launcher.getActivityList(packageName, user).isNotEmpty()
+} catch (_: SecurityException) {
+    true
+} catch (_: IllegalStateException) {
+    true
 }
 
 internal fun currentShortcutConfigActivity(
@@ -306,6 +361,7 @@ internal fun currentShortcutConfigActivity(
     applicationUid: Int,
     sourceDir: String,
     sourceActivity: ComponentName? = null,
+    direct: Boolean = false,
 ): LauncherActivityInfo? {
     val launcherApps = context.getSystemService(LauncherApps::class.java) ?: return null
     val users = context.getSystemService(UserManager::class.java) ?: return null
@@ -316,11 +372,14 @@ internal fun currentShortcutConfigActivity(
         fun validProfile(): Boolean =
             users.getSerialNumberForUser(profile) == userSerial &&
                 shortcutConfigProfileAccessible(context, profile) &&
-                launcherApps.hasShortcutHostPermission() &&
+                (direct || launcherApps.hasShortcutHostPermission()) && canStartShortcutConfig(context, component) &&
                 launcherApps.isPackageEnabled(component.packageName, profile) &&
                 launcherApps.isActivityEnabled(component, profile) &&
                 (sourceActivity == null || (sourceActivity.packageName == component.packageName &&
-                    launcherApps.isActivityEnabled(sourceActivity, profile)))
+                    launcherApps.isActivityEnabled(sourceActivity, profile) &&
+                    launcherApps.getActivityList(component.packageName, profile).orEmpty().any {
+                        it.user == profile && it.componentName == sourceActivity
+                    }))
         if (!validProfile()) return null
         val app = launcherApps.getApplicationInfo(component.packageName, 0, profile) ?: return null
         if (app.uid != applicationUid || app.sourceDir != sourceDir) return null
@@ -344,12 +403,25 @@ internal fun currentShortcutConfigActivity(
     }
 }
 
-internal fun widgetSpanText(info: AppWidgetProviderInfo): String {
+internal fun widgetDescription(context: Context, info: AppWidgetProviderInfo): String? {
+    if (Build.VERSION.SDK_INT < 31 || info.descriptionRes == 0) return null
+    return try {
+        info.loadDescription(context)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+    } catch (_: Resources.NotFoundException) {
+        null
+    } catch (_: SecurityException) {
+        null
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+}
+
+internal fun widgetSpans(info: AppWidgetProviderInfo): Pair<Int, Int> {
     if (Build.VERSION.SDK_INT >= 31 && info.targetCellWidth > 0 && info.targetCellHeight > 0) {
-        return "${info.targetCellWidth} × ${info.targetCellHeight}"
+        return info.targetCellWidth to info.targetCellHeight
     }
     val cellDp = 70
     val width = ((info.minWidth + cellDp - 1) / cellDp).coerceAtMost(4)
     val height = ((info.minHeight + cellDp - 1) / cellDp).coerceAtMost(5)
-    return "$width × $height"
+    return width to height
 }

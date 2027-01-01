@@ -19,9 +19,11 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 
+internal const val LAYOUT_MAX_JSON_BYTES = 2 * 1024 * 1024
+
 /** Limits apply to bytes actually read, not sizes supplied by a document or ZIP entry. */
 internal data class BackupReadLimits(
-    val jsonBytes: Long = 2L * 1024 * 1024,
+    val jsonBytes: Long = LAYOUT_MAX_JSON_BYTES.toLong(),
     val archiveBytes: Long = 64L * 1024 * 1024,
     val directoryBytes: Long = 1024L * 1024,
     val entryBytes: Long = 128L * 1024 * 1024,

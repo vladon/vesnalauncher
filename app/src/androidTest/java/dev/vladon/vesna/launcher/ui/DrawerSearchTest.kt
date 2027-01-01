@@ -1,5 +1,6 @@
 package dev.vladon.vesna.launcher.ui
 
+import android.animation.ValueAnimator
 import android.app.SearchManager
 import android.content.Context
 import android.content.ContextWrapper
@@ -16,6 +17,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Parcelable
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.SparseArray
 import android.view.ContextThemeWrapper
 import android.view.KeyEvent
@@ -51,12 +53,14 @@ import dev.vladon.vesna.launcher.settings.DrawerLabelStyle
 import dev.vladon.vesna.launcher.settings.DrawerLayoutMode
 import dev.vladon.vesna.launcher.settings.DrawerPreferences
 import dev.vladon.vesna.launcher.settings.DrawerTabBarPlacement
+import dev.vladon.vesna.launcher.settings.DrawerTransition
 import dev.vladon.vesna.launcher.settings.LabelFont
 import dev.vladon.vesna.launcher.settings.LauncherPalette
 import dev.vladon.vesna.launcher.settings.LauncherSearchMode
 import dev.vladon.vesna.launcher.settings.LauncherSearchPreferences
 import dev.vladon.vesna.launcher.settings.MAX_STYLE_TEXT_CONTRAST
 import dev.vladon.vesna.launcher.settings.MIN_STYLE_TEXT_CONTRAST
+import dev.vladon.vesna.launcher.settings.PageTransition
 import dev.vladon.vesna.launcher.settings.ResolvedPalette
 import dev.vladon.vesna.launcher.settings.SettingsActivity
 import dev.vladon.vesna.launcher.settings.StyleColorRole
@@ -478,14 +482,110 @@ class DrawerSearchTest {
         }
     }
 
+    private fun awaitDrawerState(message: String, ready: (DrawerView) -> Boolean) {
+        val deadline = SystemClock.uptimeMillis() + 5_000
+        do {
+            var matched = false
+            onDrawer { matched = ready(it) }
+            if (matched) return
+            SystemClock.sleep(30)
+        } while (SystemClock.uptimeMillis() < deadline)
+        throw AssertionError(message)
+    }
+
+    @Test
+    fun drawerSearchPlacementKeepsTabsAndGlobalSearchAccessible() {
+        fun bounds(view: View) = Rect().also { view.getGlobalVisibleRect(it) }
+        onDrawer { host ->
+            host.tabBarPlacement = DrawerTabBarPlacement.BOTTOM
+            DrawerPreferences(host.context).searchBarPlacement = DrawerTabBarPlacement.BOTTOM
+            host.applyContentInsets(Insets.of(0, 0, 0, host.height / 3))
+            host.refreshSurfaceStyle()
+        }
+        awaitDrawerState("The bottom search field is above tabs and the keyboard, below apps") { host ->
+            val field = bounds(host.findViewById(R.id.drawer_search))
+            val tabs = bounds(host.findViewById(R.id.drawer_tabs_scroller))
+            val apps = bounds(host.findViewById(R.id.drawer_grid_scroll))
+            !field.isEmpty && !tabs.isEmpty && !apps.isEmpty && field.top >= apps.bottom &&
+                field.bottom <= tabs.top && tabs.bottom <= bounds(host).bottom - host.height / 3
+        }
+        setQuery("elder")
+        assertVisibleLabels(listOf("Elderberry"))
+        onDrawer { host ->
+            val search = host.findViewById<EditText>(R.id.drawer_search)
+            assertTrue(search.requestFocus())
+            DrawerPreferences(host.context).searchBarPlacement = DrawerTabBarPlacement.NONE
+            host.refreshSurfaceStyle()
+            assertFalse(search.isShown)
+            assertFalse(search.hasFocus())
+            assertTrue(search.text.isEmpty())
+            assertFalse(host.findViewById<View>(R.id.drawer_clear_search).isShown)
+            assertTrue(host.findViewById<View>(R.id.drawer_close).isShown)
+        }
+        assertVisibleLabels(fixture.map { it.label })
+        onDrawer { host ->
+            host.applyContentInsets(Insets.NONE)
+            host.tabBarPlacement = DrawerTabBarPlacement.NONE
+            host.workProfileUserSerial = 10L
+            val workSwitch = host.findViewWithTag<View>("drawer:profile-switch")
+            assertTrue(workSwitch.isShown)
+            assertTrue(workSwitch.requestFocusFromTouch())
+            host.workProfileUserSerial = null
+            assertTrue(host.findViewById<View>(R.id.drawer_close).hasFocus())
+            host.openSearch()
+            val search = host.findViewById<EditText>(R.id.drawer_search)
+            assertTrue(search.isShown && search.hasFocus())
+            host.open(showKeyboard = true)
+            assertFalse(search.isShown)
+            assertFalse(search.hasFocus())
+            DrawerPreferences(host.context).searchBarPlacement = DrawerTabBarPlacement.TOP
+            host.refreshSurfaceStyle()
+        }
+        awaitDrawerState("Top puts the field before results again") { host ->
+            val field = bounds(host.findViewById(R.id.drawer_search))
+            !field.isEmpty && field.bottom <= bounds(host.findViewById(R.id.drawer_grid_scroll)).top
+        }
+    }
+
+    @Test
+    fun drawerTransitionsFinishVisibleEvenWhenCloseIsInterrupted() {
+        for (transition in DrawerTransition.entries) {
+            onDrawer { host ->
+                DrawerPreferences(host.context).transition = transition
+                host.close()
+            }
+            awaitDrawerState("$transition did not close") { it.visibility == View.GONE }
+            onDrawer { host ->
+                host.open(showKeyboard = false)
+                when (transition) {
+                    DrawerTransition.SLIDE_UP -> assertTrue(host.translationY > 0f)
+                    DrawerTransition.ZOOM -> assertTrue(host.scaleX < 1f && host.scaleY < 1f)
+                    DrawerTransition.FADE -> assertTrue(host.alpha < 1f && host.scaleX == 1f && host.translationY == 0f)
+                }
+                host.close()
+                host.open(showKeyboard = false)
+            }
+            awaitDrawerState("$transition left the app drawer obscured") {
+                it.isShown && it.translationY == 0f && it.alpha == 1f && it.scaleX == 1f && it.scaleY == 1f &&
+                    it.findViewById<View>(R.id.drawer_list).isShown
+            }
+        }
+    }
+
     @Test
     fun searchNarrowsShowsEmptyStateAndRestore() {
+        onDrawer { host ->
+            host.tabBarPlacement = DrawerTabBarPlacement.TOP
+            assertTrue(host.findViewById<View>(R.id.drawer_tabs_scroller).isShown)
+        }
+
         // The unfiltered drawer preserves the supplied order.
         assertVisibleLabels(fixture.map { it.label })
         assertNoResults(false)
 
         // Mixed-case query narrows to a single entry.
         setQuery("eLd")
+        onDrawer { assertFalse(it.findViewById<View>(R.id.drawer_tabs_scroller).isShown) }
         assertVisibleLabels(listOf("Elderberry"))
         assertNoResults(false)
 
@@ -511,6 +611,7 @@ class DrawerSearchTest {
             clear.performClick()
             assertTrue(host.findViewById<EditText>(R.id.drawer_search).hasFocus())
             assertEquals(View.GONE, clear.visibility)
+            assertTrue(host.findViewById<View>(R.id.drawer_tabs_scroller).isShown)
         }
         assertVisibleLabels(fixture.map { it.label })
         assertNoResults(false)
@@ -556,6 +657,11 @@ class DrawerSearchTest {
         }
         assertVisibleLabels(apps.map { it.label })
         await("Fast scrollbar did not appear", ::shown)
+        awaitDrawerState("The scrollbar must not cover the last column before the first interaction") { host ->
+            val scroll = host.findViewById<HorizontalScrollView>(R.id.drawer_grid_scroll)
+            val bar = rail(host)
+            bar.isShown && scroll.width > 0 && (scroll.right <= bar.left || scroll.left >= bar.right)
+        }
         await("Fast scrollbar missing from accessibility tree") { accessibleRail() != null }
         instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_TAB)
         onDrawer { host ->
@@ -1086,6 +1192,7 @@ class DrawerSearchTest {
                 val visible = Rect()
                 !scroll.canScrollHorizontally(if (scroll.layoutDirection == View.LAYOUT_DIRECTION_RTL) 1 else -1) &&
                     tile != null && tile.contentDescription?.toString() == "Grid 011" &&
+                    tile.height >= drawerGridMinimumRowHeight(host.context, host.labelStyle) &&
                     tile.getGlobalVisibleRect(visible) && !visible.isEmpty
             }
             onDrawer { host ->
@@ -1208,6 +1315,129 @@ class DrawerSearchTest {
                 host.gridConfiguration = null
                 host.layoutDirection = View.LAYOUT_DIRECTION_LTR
             }
+        }
+    }
+
+    @Test
+    fun pagedDrawerWrapsOnlyWhenEnabledAndSkipsEmptyCellsInBothDirections() {
+        val apps = List(5) { app("fixture.wrap", ".A$it", "Wrap $it") }
+        fun pager(host: DrawerView) = host.findViewById<DrawerPager>(R.id.drawer_pager)
+        fun awaitPage(position: Int) = awaitDrawerState("Expected logical page containing $position") { host ->
+            val view = pager(host)
+            view.isShown && !view.isLayoutRequested && !view.hasPendingAdapterUpdates() &&
+                view.scrollState == RecyclerView.SCROLL_STATE_IDLE &&
+                view.identityAt(view.viewportAppPosition()) == DrawerIdentity.App(apps[position].key) &&
+                visiblePagedTile(view, apps[position].label) != null
+        }
+        fun swipe(forward: Boolean, position: Int) {
+            onDrawer { host ->
+                val view = pager(host)
+                val left = forward != (view.layoutDirection == View.LAYOUT_DIRECTION_RTL)
+                val start = SystemClock.uptimeMillis() - 120
+                fun dispatch(action: Int, time: Long, x: Float) {
+                    val event = MotionEvent.obtain(start, start + time, action,
+                        view.width * (if (left) 1f - x else x), view.height / 2f, 0)
+                    try {
+                        view.dispatchTouchEvent(event)
+                    } finally {
+                        event.recycle()
+                    }
+                }
+                dispatch(MotionEvent.ACTION_DOWN, 0, 0.06f)
+                dispatch(MotionEvent.ACTION_MOVE, 30, 0.18f)
+                dispatch(MotionEvent.ACTION_MOVE, 60, 0.5f)
+                dispatch(MotionEvent.ACTION_MOVE, 90, 0.88f)
+                dispatch(MotionEvent.ACTION_UP, 120, 0.94f)
+            }
+            awaitPage(position)
+        }
+        for (direction in listOf(View.LAYOUT_DIRECTION_LTR, View.LAYOUT_DIRECTION_RTL)) {
+            onDrawer { host ->
+                host.layoutDirection = direction
+                DrawerPreferences(host.context).infiniteScroll = false
+                host.gridConfiguration = DrawerGrid(1, 2, 1, 2)
+                host.layoutMode = DrawerLayoutMode.PAGED
+                host.refreshSurfaceStyle()
+                host.submitApps(apps)
+                pager(host).scrollToApp(0)
+            }
+            awaitPage(0)
+            swipe(false, 0)
+            onDrawer { pager(it).scrollToApp(4) }
+            awaitPage(4)
+            swipe(true, 4)
+            onDrawer { host ->
+                DrawerPreferences(host.context).infiniteScroll = true
+                host.refreshSurfaceStyle()
+            }
+            awaitPage(4)
+            onDrawer { assertEquals(3, pager(it).createAccessibilityNodeInfo().collectionInfo?.columnCount) }
+            swipe(true, 0)
+            swipe(true, 2)
+            swipe(false, 0)
+            swipe(false, 4)
+            swipe(false, 2)
+            onDrawer { it.submitApps(apps.take(1)) }
+            awaitPage(0)
+            onDrawer {
+                assertFalse(pager(it).canScrollHorizontally(-1))
+                assertFalse(pager(it).canScrollHorizontally(1))
+                it.submitApps(emptyList())
+            }
+            awaitDrawerState("Empty drawer must not wrap") {
+                pager(it).identityAt(0) == null && !pager(it).canScrollHorizontally(-1) && !pager(it).canScrollHorizontally(1)
+            }
+        }
+    }
+
+    @Test
+    fun pagedDrawerKeepsFocusedAppWhenLoopChangesAndResetsLivePageEffects() {
+        fun pager(host: DrawerView) = host.findViewById<DrawerPager>(R.id.drawer_pager)
+        val target = fixture[3]
+        onDrawer { host ->
+            host.layoutDirection = View.LAYOUT_DIRECTION_LTR
+            host.gridConfiguration = DrawerGrid(1, 2, 1, 2)
+            host.layoutMode = DrawerLayoutMode.PAGED
+        }
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_TAB)
+        onDrawer { pager(it).scrollToApp(3) }
+        awaitDrawerState("Expected second page") { visiblePagedTile(pager(it), target.label) != null }
+        onDrawer { host ->
+            assertTrue(visiblePagedTile(pager(host), target.label)!!.requestFocus())
+            DrawerPreferences(host.context).apply {
+                infiniteScroll = true
+                pageTransition = PageTransition.CARD_STACK
+            }
+            host.refreshSurfaceStyle()
+        }
+        awaitDrawerState("Loop toggle lost the focused app") {
+            val view = pager(it)
+            !view.isLayoutRequested && view.focusedIdentity() == DrawerIdentity.App(target.key) &&
+                visiblePagedTile(view, target.label)?.hasFocus() == true
+        }
+        onDrawer { host ->
+            val view = pager(host)
+            val prefs = DrawerPreferences(host.context)
+            val motion = ValueAnimator.areAnimatorsEnabled() &&
+                Settings.Secure.getInt(host.context.contentResolver, "accessibility_remove_animations", 0) != 1
+            val from = view.findContainingItemView(visiblePagedTile(view, target.label)!!)!!
+            val half = from.width / 2
+            view.scrollBy(half, 0)
+            val to = (0 until view.childCount).map { view.getChildAt(it) }.first { it.left > view.paddingLeft }
+            assertEquals(if (motion) 0.5f else 1f, to.alpha, 0.01f)
+            assertEquals(if (motion) 0.9f else 1f, to.scaleX, 0.01f)
+            prefs.pageTransition = PageTransition.CUBE
+            host.refreshSurfaceStyle()
+            assertEquals(1f, to.alpha, 0f)
+            assertEquals(1f, to.scaleX, 0f)
+            assertEquals(if (motion) 45f else 0f, from.rotationY, 0.2f)
+            view.scrollBy(from.width - half, 0)
+            for (page in listOf(from, to)) {
+                assertEquals(0f, page.rotationY, 0f)
+                assertEquals(0f, page.translationX, 0f)
+                assertEquals(0f, page.translationZ, 0f)
+            }
+            assertTrue(visiblePagedTile(view, fixture[4].label) != null)
         }
     }
 
@@ -1713,6 +1943,84 @@ class DrawerSearchTest {
 
             swipeDown(list, MotionEvent.ACTION_UP)
             assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS, host.importantForAccessibility)
+        }
+    }
+
+    @Test
+    fun pullDownStillClosesWhenWindowSearchIsAvailableButNotEnabled() {
+        assertFirstVisibleApp(fixture.first().label, offset = 0)
+        onDrawer { host ->
+            LauncherSearchPreferences(host.context).mode = LauncherSearchMode.WINDOW
+            swipeDown(host.findViewById(R.id.drawer_list), MotionEvent.ACTION_UP)
+            assertFalse(host.isOpen)
+        }
+    }
+
+    @Test
+    fun pullDownStillClosesWithVisibleBarAndImmersiveSearch() {
+        assertFirstVisibleApp(fixture.first().label, offset = 0)
+        onDrawer { host ->
+            DrawerPreferences(host.context).pullToSearch = true
+            assertTrue(host.findViewById<View>(R.id.drawer_search).isShown)
+            swipeDown(host.findViewById(R.id.drawer_list), MotionEvent.ACTION_UP)
+            assertFalse(host.isOpen)
+        }
+    }
+
+    @Test
+    fun pullDownFromPagerOpensWindowSearchWithVisibleBar() {
+        onDrawer { host ->
+            LauncherSearchPreferences(host.context).mode = LauncherSearchMode.WINDOW
+            DrawerPreferences(host.context).pullToSearch = true
+            host.layoutMode = DrawerLayoutMode.PAGED
+        }
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+        onDrawer { host ->
+            val pager = host.findViewById<DrawerPager>(R.id.drawer_pager)
+            assertTrue(pager.isShown && pager.height > 0)
+            swipeDown(pager, MotionEvent.ACTION_UP)
+            assertTrue(host.isWindowSearchOpen)
+            assertTrue(host.findViewById<EditText>(R.id.drawer_search).hasFocus())
+        }
+    }
+
+    @Test
+    fun pullFromTopRevealsHiddenSearchWithoutChangingProfileOrSearchMode() {
+        val work = List(96) { LauncherApp(AppKey("fixture.work$it", "Main", 10L), "Tool $it ($it)") }
+        onDrawer { host ->
+            DrawerPreferences(host.context).apply {
+                searchBarPlacement = DrawerTabBarPlacement.NONE
+                pullToSearch = true
+            }
+            host.refreshSurfaceStyle()
+            host.layoutMode = DrawerLayoutMode.LIST
+            host.workProfileUserSerial = 10L
+            host.selectWorkTab(true)
+            host.submitApps(work + app("fixture.personal", "Main", "Tool 95 (95) Personal"))
+        }
+        assertVisibleLabels(work.map { it.label })
+        assertFirstVisibleApp(work.first().label, offset = 0)
+        onDrawer { host ->
+            val list = host.findViewById<RecyclerView>(R.id.drawer_list)
+            val search = host.findViewById<EditText>(R.id.drawer_search)
+            assertFalse(search.isShown)
+            list.scrollBy(0, 4 * ViewConfiguration.get(list.context).scaledTouchSlop)
+            assertTrue(list.canScrollVertically(-1))
+            swipeDown(list, MotionEvent.ACTION_UP)
+            assertFalse(list.canScrollVertically(-1))
+            assertTrue(host.isOpen && !host.isSearchOpen)
+            swipeDown(list, MotionEvent.ACTION_CANCEL)
+            assertTrue(host.isOpen && !host.isSearchOpen)
+            swipeDown(list, MotionEvent.ACTION_UP)
+            assertTrue(host.isWindowSearchOpen && host.workTabActive)
+            assertTrue(search.isShown && search.hasFocus())
+            assertEquals(LauncherSearchMode.IMMERSIVE, LauncherSearchPreferences(host.context).mode)
+            search.setText(work.last().label)
+        }
+        assertVisibleLabels(listOf(work.last().label))
+        onDrawer { host ->
+            swipeDown(host.findViewById(R.id.drawer_list), MotionEvent.ACTION_UP)
+            assertFalse(host.isOpen)
         }
     }
 
@@ -2368,6 +2676,7 @@ class DrawerSearchTest {
         lateinit var styles: SurfaceStylePreferences
         lateinit var previous: dev.vladon.vesna.launcher.settings.SurfaceStyle
         lateinit var actions: ViewGroup
+        lateinit var searchActions: ViewGroup
         lateinit var heading: TextView
         var previousGrid: DrawerGrid? = null
         val surface = StyleSurface.DRAWER
@@ -2414,6 +2723,7 @@ class DrawerSearchTest {
                 val list = host.findViewById<RecyclerView>(R.id.drawer_list)
                 val adapter = list.adapter as DrawerAppsAdapter
                 actions = requireNotNull(adapter.actionsView)
+                searchActions = actions.findViewById(R.id.drawer_search_actions)
                 (list.layoutManager as GridLayoutManager).scrollToPositionWithOffset(
                     adapter.currentList.indexOf(DrawerEntry.Actions), 0,
                 )
@@ -2427,7 +2737,7 @@ class DrawerSearchTest {
                     actions.isAttachedToWindow && actions.getGlobalVisibleRect(visible) && !visible.isEmpty
             }
             onDrawer { host ->
-                heading = actions.getChildAt(0) as TextView
+                heading = searchActions.getChildAt(0) as TextView
                 val visible = Rect()
                 assertTrue(heading.isShown)
                 assertTrue(heading.getGlobalVisibleRect(visible) && !visible.isEmpty)
@@ -2468,8 +2778,8 @@ class DrawerSearchTest {
                     actions.getGlobalVisibleRect(visible) && !visible.isEmpty
             }
             onDrawer { host ->
-                assertTrue(host.findViewById<View>(R.id.drawer_search_actions) === actions)
-                assertTrue(actions.getChildAt(0) === heading)
+                assertTrue(host.findViewById<View>(R.id.drawer_search_actions) === searchActions)
+                assertTrue(searchActions.getChildAt(0) === heading)
                 val visible = Rect()
                 assertTrue(heading.isShown)
                 assertTrue(heading.getGlobalVisibleRect(visible) && !visible.isEmpty)
@@ -2514,20 +2824,24 @@ class DrawerSearchTest {
             host.externalSearchActions = false
             host.onSearchAction = { handed.add(it) }
         }
-        setQuery("2*(3+4)")
-        awaitSearchActions()
-        onDrawer { host ->
-            val actions = host.findViewById<ViewGroup>(R.id.drawer_search_actions)
-            val result = actions.getChildAt(0) as TextView
-            assertEquals("= 14", result.text.toString())
-            result.performClick()
-            val clipboard = host.context.getSystemService(android.content.ClipboardManager::class.java)
-            assertEquals("14", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
-            assertTrue(handed.isEmpty())
+        fun assertCopy(query: String, expected: String, label: String = "= $expected") {
+            setQuery(query)
+            awaitSearchActions(label)
+            onDrawer { host ->
+                val actions = host.findViewById<ViewGroup>(R.id.drawer_search_actions)
+                val result = actions.getChildAt(0) as TextView
+                assertEquals(label, result.text.toString())
+                assertTrue(result.performClick())
+                val clipboard = host.context.getSystemService(android.content.ClipboardManager::class.java)
+                assertEquals(expected, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+                assertTrue(handed.isEmpty())
+            }
         }
+        assertCopy("2*(3+4)", "14")
+        assertCopy("10km to mi", "6.21371192237334 mi", "6.214 ${targetContext.getString(R.string.search_unit_mile)}\n10 ${targetContext.getString(R.string.search_unit_kilometre)}")
     }
 
-    private fun awaitSearchActions() {
+    private fun awaitSearchActions(expectedResult: String? = null) {
         val deadline = SystemClock.uptimeMillis() + 5_000
         while (SystemClock.uptimeMillis() < deadline) {
             var visible = false
@@ -2536,12 +2850,16 @@ class DrawerSearchTest {
                 val position = (list.adapter as DrawerAppsAdapter).currentList.indexOf(DrawerEntry.Actions)
                 if (position >= 0) {
                     list.scrollToPosition(position)
-                    visible = host.findViewById<View>(R.id.drawer_search_actions)?.isShown == true
+                    val actions = host.findViewById<ViewGroup>(R.id.drawer_search_actions)
+                    // The row can still show the previous query; clipboard reads require window, not EditText, focus.
+                    visible = actions?.isShown == true && (expectedResult == null ||
+                        (host.hasWindowFocus() && (actions.getChildAt(0) as? TextView)?.text?.toString() == expectedResult))
                 }
             }
             if (visible) return
             SystemClock.sleep(25)
         }
+        if (expectedResult != null) throw AssertionError("Expected a focused drawer showing $expectedResult")
         throw AssertionError("Search actions were not attached to the result viewport")
     }
 

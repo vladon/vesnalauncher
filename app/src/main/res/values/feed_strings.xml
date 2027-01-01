@@ -28,8 +28,11 @@
     <string name="feed_empty_cards">No cards yet</string>
     <string name="feed_calendar_title">Calendar</string>
     <string name="feed_calendar_permission">See your upcoming events by granting calendar permission.</string>
+    <string name="search_calendar_ignore">Ignore</string>
+    <string name="search_calendar_connect">Connect</string>
     <string name="feed_calendar_connect">Connect to Calendar</string>
     <string name="feed_calendar_new_event">New event</string>
+    <string name="search_calendar_create_event">Create calendar event</string>
     <string name="feed_calendar_empty">No upcoming events</string>
     <string name="feed_calendar_loading">Loading events…</string>
     <string name="feed_calendar_unavailable">Calendar unavailable</string>

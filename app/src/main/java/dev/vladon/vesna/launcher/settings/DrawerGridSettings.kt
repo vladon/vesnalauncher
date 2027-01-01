@@ -39,6 +39,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -58,6 +59,8 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -84,8 +87,8 @@ internal fun DrawerGridSetting(grid: DrawerGrid?, onCommit: (DrawerGrid) -> Unit
     var landscapeColumns by rememberSaveable { mutableIntStateOf(6) }
     val currentRows = if (landscape) landscapeRows else portraitRows
     val currentColumns = if (landscape) landscapeColumns else portraitColumns
-    val summary = if (grid == null) stringResource(R.string.settings_drawer_grid_auto) else
-        stringResource(R.string.settings_drawer_grid_description, grid.rows(currentLandscape), grid.columns(currentLandscape))
+    val rows = grid?.rows(currentLandscape)
+    val columns = grid?.columns(currentLandscape)
 
     Row(
         modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp).vesnaFocusRing(radius = 12.dp).onSizeChanged { rowWidthPx = it.width }.clickable(role = Role.Button) {
@@ -101,11 +104,24 @@ internal fun DrawerGridSetting(grid: DrawerGrid?, onCommit: (DrawerGrid) -> Unit
     ) {
         Column(Modifier.weight(1f)) {
             Text(stringResource(R.string.settings_drawer_grid), style = homePreferenceStyle(), color = MaterialTheme.colorScheme.onSurface)
-            Text(summary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val summaryStyle = MaterialTheme.typography.bodyMedium
+            val summaryColor = MaterialTheme.colorScheme.onSurfaceVariant
+            if (rows != null && columns != null) {
+                val description = stringResource(R.string.settings_drawer_grid_description, rows, columns)
+                val numbers = remember(configuration.locales[0]) { NumberFormat.getIntegerInstance(configuration.locales[0]) }
+                Text(
+                    stringResource(R.string.settings_workspace_grid_summary_fmt, numbers.format(rows), numbers.format(columns)),
+                    modifier = Modifier.clearAndSetSemantics { text = AnnotatedString(description) },
+                    style = summaryStyle,
+                    color = summaryColor,
+                )
+            } else {
+                Text(stringResource(R.string.settings_drawer_grid_auto), style = summaryStyle, color = summaryColor)
+            }
         }
         Spacer(Modifier.width(8.dp))
-        if (grid != null) {
-            DrawerGridDiagram(grid.rows(currentLandscape), grid.columns(currentLandscape), Modifier.size(width = 48.dp, height = 60.dp).clearAndSetSemantics { }, compact = true)
+        if (rows != null && columns != null) {
+            DrawerGridDiagram(rows, columns, Modifier.size(width = 48.dp, height = 60.dp).clearAndSetSemantics { }, compact = true)
         } else {
             Box(Modifier.size(width = 48.dp, height = 60.dp), contentAlignment = Alignment.Center) {
                 Icon(painterResource(R.drawable.ic_open_drawer), contentDescription = null, modifier = Modifier.size(40.dp), tint = MaterialTheme.colorScheme.primary)

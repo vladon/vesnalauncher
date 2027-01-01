@@ -29,6 +29,37 @@ class DrawerEntriesTest {
             discovered, 2, paused, setOf(personal.key.userSerial, work.key.userSerial), true) { it.title!! }
 
     @Test
+    fun drawerOverrideChangesOnlyPresentationAndKeepsPublisherSearchAndOrder() {
+        val original = personal.copy(label = "Zulu Original")
+        val second = hidden.copy(label = "Middle")
+        val workTwin = original.copy(key = original.key.copy(userSerial = 2))
+        val catalogue = listOf(second, original, workTwin)
+        val search = AppSearch(catalogue)
+        val projected = mapOf(original.key to original.withVisibleLabel("A Custom Name"))
+        fun results(query: String, serials: Set<Long>) = drawerEntries(
+            DrawerGroups(), DRAWER_APPS_TAB_ID, search.filter(null), search.filter(query), query,
+            discovered, workTwin.key.userSerial, false, serials, true, separateWorkApps = false,
+        ) { it.title.orEmpty() }.map { projectDrawerEntry(it, projected) }.filterIsInstance<DrawerEntry.App>()
+        assertEquals(listOf("Middle", "A Custom Name", "Zulu Original"), results("", setOf(1L, 2L)).map { it.app.label })
+        assertEquals(listOf("A Custom Name", "Zulu Original"), results("Zulu Original", setOf(1L, 2L)).map { it.app.label })
+        assertTrue(results("A Custom Name", setOf(1L, 2L)).isEmpty())
+        assertEquals(listOf("A Custom Name"), results("Zulu Original", setOf(1L)).map { it.app.label })
+        assertEquals("Zulu Original", catalogue[1].label)
+        assertEquals("Zulu Original", projected.getValue(original.key).publisherLabel)
+    }
+
+    @Test
+    fun drawerProjectionUpdatesFolderMembersButNotOtherProfileOrShortcut() {
+        val action = personal.copy(key = personal.key.copy(shortcutId = "open"))
+        val changed = personal.withVisibleLabel("Custom")
+        val projected = mapOf(personal.key to changed)
+        val folderEntry = DrawerEntry.Folder("folder", "Folder", listOf(personal, work, action))
+        val result = projectDrawerEntry(folderEntry, projected) as DrawerEntry.Folder
+        assertEquals(listOf("Custom", "Work", "Personal"), result.members.map { it.label })
+        assertEquals(listOf(personal, work, action), folderEntry.members)
+    }
+
+    @Test
     fun customTabKeepsFolderAndExactAvailableMembersRatherThanFlattening() {
         val result = entries(tab.id)
         assertEquals(listOf("Projects", "Work"), result.map { it.label })

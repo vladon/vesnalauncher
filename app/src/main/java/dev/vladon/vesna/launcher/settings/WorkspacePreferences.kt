@@ -14,6 +14,8 @@ import dev.vladon.vesna.launcher.workspace.toFolderActionStorage
 import java.util.UUID
 import kotlin.math.roundToInt
 
+internal enum class DrawerOpening { SWIPE, ICON, OTHER }
+
 internal class WorkspacePreferences(
     private val prefs: SharedPreferences,
     private val protectedTargets: SharedPreferences? = null,
@@ -200,6 +202,31 @@ internal class WorkspacePreferences(
         get() = prefs.getBoolean(SEARCH_BAR_ASSISTANT_ENABLED, true)
         set(value) = prefs.edit { putBoolean(SEARCH_BAR_ASSISTANT_ENABLED, value) }
 
+    var homeSearchBarActions: List<HomeBarAction>
+        get() {
+            val saved = prefs.getString(HOME_SEARCH_BAR_ACTIONS, null)
+            val actions = saved?.split(',')?.mapNotNull { name ->
+                HomeBarAction.entries.firstOrNull { it.name == name }
+            }?.distinct()?.toMutableList() ?: mutableListOf()
+            if (searchBarAssistantEnabled) {
+                if (HomeBarAction.ASSISTANT !in actions) actions.add(HomeBarAction.ASSISTANT)
+            } else {
+                actions.remove(HomeBarAction.ASSISTANT)
+            }
+            return actions
+        }
+        set(value) {
+            val actions = value.distinct()
+            prefs.edit {
+                putString(HOME_SEARCH_BAR_ACTIONS, actions.joinToString(",") { it.name })
+                putBoolean(SEARCH_BAR_ASSISTANT_ENABLED, HomeBarAction.ASSISTANT in actions)
+            }
+        }
+
+    var homeSearchGoogleInterface: Boolean
+        get() = prefs.getBoolean(HOME_SEARCH_GOOGLE_INTERFACE, false)
+        set(value) = prefs.edit { putBoolean(HOME_SEARCH_GOOGLE_INTERFACE, value) }
+
     /** #180: the Home page transition effect (Simple by default). */
     var pageTransition: PageTransition
         get() = PageTransition.fromPreference(prefs.getString(PAGE_TRANSITION, null))
@@ -269,7 +296,7 @@ internal class WorkspacePreferences(
         // Preset binding (CAND-202 / R-GESTURE-100.1): the swipe-down expands
         // notifications while the preference is unset; an explicit
         // «Не назначено» persists and wins. An unassigned swipe-up may open
-        // the drawer according to its separate toggle (R-GESTURE-100.6).
+        // the drawer according to the drawer opening method (R-GESTURE-100.6).
         if (stored == null && gesture == GestureId.SWIPE_DOWN) {
             bindingFromPreference(GestureAction.EXPAND_NOTIFICATIONS.preferenceValue)
         } else {
@@ -288,8 +315,28 @@ internal class WorkspacePreferences(
     var drawerOpensBySwipe: Boolean
         get() = prefs.getBoolean(DRAWER_OPENS_BY_SWIPE, true)
         set(value) {
-            prefs.edit { putBoolean(DRAWER_OPENS_BY_SWIPE, value) }
+            drawerOpening = if (value) DrawerOpening.SWIPE else DrawerOpening.OTHER
         }
+
+    var drawerOpening: DrawerOpening
+        get() = when {
+            drawerOpensBySwipe -> DrawerOpening.SWIPE
+            prefs.getBoolean(DRAWER_OPENS_BY_ICON, false) -> DrawerOpening.ICON
+            else -> DrawerOpening.OTHER
+        }
+        set(value) = prefs.edit {
+            putBoolean(DRAWER_OPENS_BY_SWIPE, value == DrawerOpening.SWIPE)
+            if (value == DrawerOpening.ICON) putBoolean(DRAWER_OPENS_BY_ICON, true)
+            else remove(DRAWER_OPENS_BY_ICON)
+        }
+
+    var drawerSwipeHaptic: Boolean
+        get() = prefs.getBoolean(DRAWER_SWIPE_HAPTIC, true)
+        set(value) = prefs.edit { putBoolean(DRAWER_SWIPE_HAPTIC, value) }
+
+    var drawerSwipeIndicator: Boolean
+        get() = prefs.getBoolean(DRAWER_SWIPE_INDICATOR, false)
+        set(value) = prefs.edit { putBoolean(DRAWER_SWIPE_INDICATOR, value) }
 
     /** R-GESTURE-100.5: the action bound to the device Home button. */
     var homeButtonBinding: GestureAction
@@ -429,7 +476,10 @@ internal class WorkspacePreferences(
         const val HOME_PADDING_HORIZONTAL = "home_padding_horizontal"
         const val HOME_PADDING_VERTICAL = "home_padding_vertical"
         const val LAYOUT_LOCKED = "workspace_layout_locked"
-        private const val DRAWER_OPENS_BY_SWIPE = "drawer_opens_by_swipe"
+        const val DRAWER_OPENS_BY_SWIPE = "drawer_opens_by_swipe"
+        const val DRAWER_OPENS_BY_ICON = "drawer_opens_by_icon"
+        const val DRAWER_SWIPE_HAPTIC = "drawer_swipe_haptic"
+        const val DRAWER_SWIPE_INDICATOR = "drawer_swipe_indicator"
         private const val SWIPE_DOWN_NOTIFICATIONS_HAPTIC_ENABLED = "gesture_swipe_down_notifications_haptic_enabled"
         const val HOME_BUTTON_ACTION = "gesture_home_button"
         private const val HOME_BUTTON_MAIN_PAGE_ONLY = "gesture_home_button_main_page_only"
@@ -442,6 +492,8 @@ internal class WorkspacePreferences(
         const val AUTO_RELOCK = "workspace_auto_relock"
         const val SEARCH_BAR_PLACEMENT = "home_search_bar_placement"
         const val SEARCH_BAR_ASSISTANT_ENABLED = "home_search_bar_assistant_enabled"
+        const val HOME_SEARCH_BAR_ACTIONS = "home_search_bar_actions"
+        const val HOME_SEARCH_GOOGLE_INTERFACE = "home_search_google_interface"
         const val PAGE_TRANSITION = "home_page_transition"
         const val PAGE_LOOP = "home_page_loop"
         const val PAGE_INDICATOR = "home_page_indicator"

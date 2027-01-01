@@ -7,6 +7,7 @@ import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.database.ContentObserver
 import android.database.sqlite.SQLiteException
 import android.graphics.Color
@@ -23,9 +24,18 @@ import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.view.descendants
+import androidx.core.view.isVisible
 import dev.vladon.vesna.launcher.R
+import dev.vladon.vesna.launcher.search.searchKey
+import dev.vladon.vesna.launcher.settings.readableStyleColor
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+
+internal fun calendarSearchMatches(query: String, title: String): Boolean {
+    val needle = searchKey(query)
+    return needle.isNotEmpty() && (searchKey(title).contains(needle) || "calendar".contains(needle))
+}
 
 internal sealed class FeedCalendarState {
     data object Permission : FeedCalendarState()
@@ -34,15 +44,27 @@ internal sealed class FeedCalendarState {
     data class Events(val events: List<FeedCalendarEvent>) : FeedCalendarState()
 }
 
-internal class FeedCalendarCard(context: Context, private val onConnect: () -> Unit) : LinearLayout(context) {
-    private val consent = FeedCalendarConsent(context)
+internal class FeedCalendarCard(
+    context: Context,
+    private val consent: FeedCalendarConsent = FeedCalendarConsent(context),
+    private val allowRead: () -> Boolean = { true },
+    private val onIgnore: (() -> Unit)? = null,
+    private val onConnect: () -> Unit,
+) : LinearLayout(context) {
     private val appOps = context.getSystemService(AppOpsManager::class.java)
     private val handler = Handler(Looper.getMainLooper())
     private var executor: ExecutorService? = null
     private var cancellation: CancellationSignal? = null
     private var generation = 0
     private var observing = false
+    private var showingPermission = false
+    private var searchGrouped = false
+    private var newEventLabel = R.string.feed_calendar_new_event
+    private lateinit var newEventButton: TextView
+    private var titleView: TextView? = null
     private var feedColors: FeedColors? = null
+    private var drawerTextColor: Int? = null
+    private var drawerActionColor: Int? = null
     private val observer = object : ContentObserver(handler) {
         override fun onChange(selfChange: Boolean) = refresh()
     }
@@ -128,6 +150,8 @@ internal class FeedCalendarCard(context: Context, private val onConnect: () -> U
     }
 
     internal fun applyFeedColors(colors: FeedColors) {
+        drawerTextColor = null
+        drawerActionColor = null
         feedColors = colors
         (background as GradientDrawable).setColor(colors.card)
         for (index in 0 until childCount) {
@@ -135,11 +159,50 @@ internal class FeedCalendarCard(context: Context, private val onConnect: () -> U
         }
     }
 
+    internal fun applyDrawerColors(background: Int, text: Int, action: Int) {
+        if (drawerTextColor == text && drawerActionColor == action &&
+            (this.background as GradientDrawable).color?.defaultColor == background) return
+        feedColors = null
+        drawerTextColor = text
+        drawerActionColor = action
+        (this.background as GradientDrawable).setColor(background)
+        for (child in descendants) {
+            if (child !is TextView) continue
+            if (child.isClickable) styleDrawerButton(child) else child.setTextColor(text)
+        }
+    }
+
+    internal fun setSearchPresentation(grouped: Boolean, sameNamedShortcut: Boolean) {
+        if (searchGrouped != grouped) {
+            searchGrouped = grouped
+            val radius = dp(16).toFloat()
+            val top = if (grouped) 0f else radius
+            (background as GradientDrawable).cornerRadii = floatArrayOf(top, top, top, top, radius, radius, radius, radius)
+            setPadding(dp(16), dp(if (grouped) 8 else 16), dp(16), dp(16))
+            titleView?.isVisible = !grouped
+        }
+        val label = if (sameNamedShortcut) R.string.search_calendar_create_event else R.string.feed_calendar_new_event
+        if (newEventLabel != label) {
+            newEventLabel = label
+            newEventButton.setText(label)
+        }
+    }
+
     private fun foreground(action: Boolean): Int {
+        drawerTextColor?.let { return if (action) drawerActionColor ?: it else it }
         val colors = feedColors ?: return Color.WHITE
         val background = colors.card
         return if (action && colors.hasCustomAccent) colors.accent(background)
         else colors.text(Color.WHITE, background)
+    }
+
+    private fun styleDrawerButton(button: TextView) {
+        val action = drawerActionColor ?: return
+        button.setTextColor(ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()),
+            intArrayOf(readableStyleColor(action, context.vesnaPaletteColor(R.attr.home_control_surface)), action)
+        ))
+        button.setBackgroundResource(R.drawable.app_tile_states)
     }
 
     private fun stopObserving() {
@@ -148,17 +211,47 @@ internal class FeedCalendarCard(context: Context, private val onConnect: () -> U
     }
 
     private fun hasPermission() = context.checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
-    private fun canReadCalendar() = hasPermission() && consent.isConnected()
+    private fun canReadCalendar() = allowRead() && hasPermission() && consent.isConnected()
+
+    // Invalidate buttons from a previous matching query without restarting an event read.
+    internal fun renewPermissionPrompt() {
+        if (showingPermission) render(FeedCalendarState.Permission)
+    }
 
     internal fun render(state: FeedCalendarState) {
+        showingPermission = state == FeedCalendarState.Permission
         removeAllViews()
-        addView(label(context.getString(R.string.feed_calendar_title), 18f, true))
+        addView(label(context.getString(R.string.feed_calendar_title), 18f, true).also { titleView = it; it.isVisible = !searchGrouped })
+        var connectId = View.NO_ID
         when (state) {
             FeedCalendarState.Permission -> {
                 addView(message(R.string.feed_calendar_permission))
-                addView(button(context.getString(R.string.feed_calendar_connect)) {
-                    if (consent.disconnect()) onConnect() else render(FeedCalendarState.Unavailable)
-                })
+                val connectLabel = if (onIgnore == null) R.string.feed_calendar_connect else R.string.search_calendar_connect
+                val connect = button(context.getString(connectLabel)) {
+                    if (consent.disconnect()) {
+                        onConnect()
+                    } else {
+                        render(FeedCalendarState.Unavailable)
+                    }
+                }
+                if (onIgnore == null) {
+                    addView(connect)
+                } else {
+                    connect.id = View.generateViewId()
+                    connectId = connect.id
+                    val ignore = button(context.getString(R.string.search_calendar_ignore), onIgnore)
+                    val actions = LinearLayout(context).apply {
+                        gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                        isBaselineAligned = false
+                        orientation = HORIZONTAL
+                    }
+                    for (action in listOf(ignore, connect)) {
+                        action.gravity = Gravity.CENTER
+                        action.minWidth = dp(64)
+                        actions.addView(action, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, 1f))
+                    }
+                    addView(actions, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+                }
             }
             FeedCalendarState.Loading -> addView(message(R.string.feed_calendar_loading))
             FeedCalendarState.Unavailable -> addView(message(R.string.feed_calendar_unavailable))
@@ -177,9 +270,12 @@ internal class FeedCalendarCard(context: Context, private val onConnect: () -> U
                 })
             }
         }
-        addView(button(context.getString(R.string.feed_calendar_new_event)) {
+        newEventButton = button(context.getString(newEventLabel)) {
             launch(Intent(Intent.ACTION_INSERT).setData(CalendarContract.Events.CONTENT_URI))
-        })
+        }.apply {
+            if (connectId != View.NO_ID) nextFocusUpId = connectId
+        }
+        addView(newEventButton)
     }
 
     private fun launch(intent: Intent) {
@@ -209,8 +305,11 @@ internal class FeedCalendarCard(context: Context, private val onConnect: () -> U
         minHeight = dp(48)
         setPadding(dp(8), 0, dp(8), 0)
         isFocusable = true
-        setBackgroundResource(android.R.drawable.list_selector_background)
-        setOnClickListener { action() }
+        if (drawerTextColor != null) styleDrawerButton(this) else setBackgroundResource(android.R.drawable.list_selector_background)
+        setOnClickListener {
+            val parent = it.parent
+            if ((parent === this@FeedCalendarCard || parent?.parent === this@FeedCalendarCard) && allowRead()) action()
+        }
     }
     private fun dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
 }

@@ -24,8 +24,8 @@ import org.json.JSONObject
 import java.util.UUID
 
 @Database(
-    entities = [WorkspaceItemEntity::class, FolderEntity::class, WorkspacePageEntity::class, WorkspaceGridEntity::class, WidgetEntity::class, WorkspaceStateEntity::class],
-    version = 20,
+    entities = [WorkspaceItemEntity::class, FolderEntity::class, WorkspacePageEntity::class, WorkspaceGridEntity::class, WidgetEntity::class, WorkspaceStateEntity::class, DrawerAppOverrideEntity::class],
+    version = 21,
     exportSchema = true,
 )
 abstract class LauncherDatabase : RoomDatabase() {
@@ -33,6 +33,8 @@ abstract class LauncherDatabase : RoomDatabase() {
     abstract fun workspaceItemDao(): WorkspaceItemDao
 
     abstract fun folderDao(): FolderDao
+
+    abstract fun drawerAppOverrideDao(): DrawerAppOverrideDao
 
     abstract fun workspacePageDao(): WorkspacePageDao
 
@@ -585,6 +587,22 @@ abstract class LauncherDatabase : RoomDatabase() {
             }
         }
 
+        internal fun migration20to21(protectedTargets: SharedPreferences): Migration = object : Migration(20, 21) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Visual v20 already has overrides but skipped main's gesture and widget migration.
+                if (columns(db, "drawer_app_overrides").isNotEmpty()) {
+                    migration19to20(protectedTargets).migrate(db)
+                    return
+                }
+                db.execSQL(
+                    "CREATE TABLE `drawer_app_overrides` (" +
+                        "`packageName` TEXT NOT NULL, `className` TEXT NOT NULL, " +
+                        "`userSerial` INTEGER NOT NULL, `customLabel` TEXT, `iconOverride` TEXT, " +
+                        "PRIMARY KEY(`packageName`, `className`, `userSerial`))",
+                )
+            }
+        }
+
         /** Every migration in order; exposed for MigrationTestHelper-based tests. */
         internal val MIGRATIONS_1_TO_11: Array<Migration> = arrayOf(
             MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5,
@@ -639,6 +657,7 @@ abstract class LauncherDatabase : RoomDatabase() {
                 .addMigrations(MIGRATION_17_18)
                 .addMigrations(MIGRATION_18_19)
                 .addMigrations(migration19to20(protectedTargets))
+                .addMigrations(migration20to21(protectedTargets))
                 .addCallback(DEFAULT_PAGE_SEED_CALLBACK)
                 .build()
         }

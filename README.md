@@ -49,15 +49,34 @@ The Android package name is `dev.vladon.vesna.launcher`.
   result. When a search matches nothing,
   optional **Search actions** can hand the query to the web, Maps, Play Store
   or YouTube on an explicit tap; nothing is sent while typing.
+  When one app matches, use the gear on its card to pin apps and shortcuts
+  to that result. Manage cards in **Settings → Cards**. For an offline unit
+  conversion, try `10 km to mi`, `70F`, or `1/2 pounds in grams`. Tap the
+  rounded answer to copy the full result. Search also recognizes web addresses
+  (using HTTPS when no scheme is given) and UPS `1Z` tracking numbers locally.
+  Tap the link to open the site or send the number to UPS. Turn off
+  **Microresults** in Search settings to hide these results.
   **Frequently used apps** shows a suggestions row by default; turn it off in
   App drawer settings to hide the row without clearing local usage.
+  **Frequently used shortcuts** shows successfully launched app shortcuts
+  above that row. You can turn it off separately without erasing their history.
+  **Search bar placement** puts drawer search at the top or bottom, or hides it
+  without disabling Home search. Use the gear next to placement to change
+  the bar’s colors, transparency, outline, shadow, and corner radius.
+  Choose a logo and arrange optional actions for voice search, Assistant,
+  Play Store, Google, weather, and the calendar. Weather starts a web search
+  only when tapped. Vesna does not read your location for this action.
+  **Drawer transition** controls how the drawer
+  opens and closes: slide up, zoom, or fade.
+  In **Horizontal scrolling**, choose the animation between pages separately.
+  Turn on **Infinite scroll** to swipe directly between the last and first pages.
   In App drawer settings you can also pick a **Drawer background**:
   follow the theme, which is the default, Rose, or Sage. The fixed
   backgrounds are contrast-checked in both themes and change only the
   drawer; Home, the dock, and the global theme stay as they are.
   Enable **Automatically close drawer** in App drawer settings if you want
   Back to return to Home after launching an app.
-  Enable **Remember position** to reopen the vertical list at the same place
+  Enable **Remember position** to reopen the drawer at the same place
   after pressing Android Home, even if the drawer closed when you opened an
   app. This does not remember filtered searches.
   Enable **Show keyboard on open** to focus search and open the keyboard
@@ -138,7 +157,14 @@ The Android package name is `dev.vladon.vesna.launcher`.
   fires mid-drag or over an open dialog.
 - **Search bar on Home.** An optional persistent bar opens the drawer's
   app search with the keyboard focused; place it below or above the dock,
-  or turn it off.
+  or turn it off. For a movable search bar, open **Widgets**, expand
+  **Vesna Launcher**, and choose the search widget. It uses the same search mode.
+- **Home shortcuts.** Long-press an empty spot on Home, then open **Widgets**
+  › **Vesna Launcher**. Hold **Vesna action**, **App screen**, or **Apps or folder**
+  and drag it to a free cell. With a keyboard or screen reader, activate the
+  shortcut instead to use the first free cell. Pick an action or an available
+  app screen, or select apps in order and choose **Add** or **Create folder**.
+  Back cancels without adding anything.
 - **Session unlock.** When the Home layout is locked, the notice offers an
   **Unlock** action for the current session; **Automatically relock**
   (on by default) relocks after launching an app or turning the screen off.

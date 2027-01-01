@@ -95,6 +95,7 @@ import kotlinx.coroutines.withContext
 
 internal const val EXTRA_DRAWER_FOLDER_ID = "dev.vladon.vesna.launcher.extra.DRAWER_FOLDER_ID"
 internal const val EXTRA_FEED_OVERFLOW_ORIGIN = "dev.vladon.vesna.launcher.extra.FEED_OVERFLOW_ORIGIN"
+internal const val EXTRA_CARDS_FROM_SETTINGS = "dev.vladon.vesna.launcher.extra.CARDS_FROM_SETTINGS"
 private const val SETTINGS_NAVIGATION_STATE = "settings_navigation_state"
 
 /** Entry point for Vesna's settings directory and named pages. */
@@ -126,6 +127,7 @@ class SettingsActivity : ComponentActivity() {
     private var iconPackOptions by mutableStateOf<List<IconPackInfo>>(emptyList())
     private var palette by mutableStateOf(LauncherPalette.VESNA)
     private var resolvedPalette by mutableStateOf<ResolvedPalette?>(null)
+    private var paletteRevision by mutableIntStateOf(0)
     private val wallpaperManager by lazy { getSystemService(WallpaperManager::class.java) }
     private val paletteWallpaperListener = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
         WallpaperManager.OnColorsChangedListener { _, which ->
@@ -179,7 +181,7 @@ class SettingsActivity : ComponentActivity() {
     private var closeDrawerOnLaunch by mutableStateOf(false)
     private var rememberDrawerPosition by mutableStateOf(false)
     private var showKeyboardOnDrawerOpen by mutableStateOf(false)
-    private var drawerOpensBySwipe by mutableStateOf(true)
+    private var drawerOpening by mutableStateOf(DrawerOpening.SWIPE)
     private var homeButtonBinding by mutableStateOf(GestureAction.OPEN_SEARCH)
     private var homeButtonMainPageOnly by mutableStateOf(true)
     private var drawerSearchActions by mutableStateOf(false)
@@ -231,6 +233,9 @@ class SettingsActivity : ComponentActivity() {
             refreshTheme()
         }
         if (key == null || key == WorkspacePreferences.HOME_BUTTON_ACTION) homeButtonBinding = workspace.homeButtonBinding
+        if (key == null || key == WorkspacePreferences.DRAWER_OPENS_BY_SWIPE || key == WorkspacePreferences.DRAWER_OPENS_BY_ICON) {
+            drawerOpening = workspace.drawerOpening
+        }
         if (key == null || GestureId.ALL.any { it.preferenceKey == key }) {
             gestureBindings = GestureId.ALL.associateWith { workspace.gestureBinding(it) }
         }
@@ -240,6 +245,7 @@ class SettingsActivity : ComponentActivity() {
         if (key == null || key == DrawerPreferences.ICON_SCALE_PERCENT) drawerIconPercent = drawerPreferences.iconScalePercent
         if (key == null || key == DrawerPreferences.FOLLOWS_HOME_ICON_SCALE) drawerFollowsHome = drawerPreferences.followsHomeIconScale
         if (key == null || key == DrawerPreferences.TAB_BAR_PLACEMENT) drawerTabBarPlacement = drawerPreferences.tabBarPlacement
+        if (key == null || key == DrawerPreferences.HIDDEN_APPS) hiddenDrawerApps = drawerPreferences.hiddenApps
         if (key == null || key.startsWith(DockPreferences.BACKGROUND_KEY_PREFIX)) dockBackgroundStyle = dockPreferences.backgroundStyle
         if (key == null || key.startsWith(DockPreferences.PADDING_KEY_PREFIX)) dockPadding = dockPreferences.padding
     }
@@ -255,6 +261,9 @@ class SettingsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         restoredNavigationState = savedInstanceState?.getBundle(SETTINGS_NAVIGATION_STATE)
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) {
+            intent.getStringExtra(EXTRA_CARDS_FROM_SETTINGS)?.let { navigation.query = it }
+        }
         appearance = AppearancePreferences(this)
         stylePreferences = SurfaceStylePreferences(this)
         workspace = WorkspacePreferences(this)
@@ -316,8 +325,8 @@ class SettingsActivity : ComponentActivity() {
             val dark = effectiveThemeMode.isDark(isSystemInDarkTheme())
             val settingsStyle = surfaceStyles[StyleSurface.SETTINGS] ?: SurfaceStyle()
             val resolved = checkNotNull(resolvedPalette)
-            val colors = remember(dark, palette, settingsStyle, resolved) {
-                settingsBaseColors(dark, palette, resolved).withSettingsStyle(settingsStyle)
+            val colors = remember(dark, palette, settingsStyle, resolved, paletteRevision) {
+                settingsBaseColors(dark, palette, resolved, this@SettingsActivity).withSettingsStyle(settingsStyle)
             }
             val pageColors = remember(colors, settingsStyle, navigation.page) {
                 if (navigation.page == SettingsPage.APP_DRAWER) drawerSettingsColors(colors, settingsStyle) else colors
@@ -399,6 +408,7 @@ class SettingsActivity : ComponentActivity() {
                         query = navigation.query,
                         onQueryChange = { navigation.query = it },
                         searchTarget = navigation.searchTarget,
+                        homeSearchBackToHome = navigation.homeSearchStyleReturn,
                         onNavigate = { page, target ->
                             if (page == SettingsPage.ROOT && target == null && navigation.page == SettingsPage.FEED && navigation.feedOverflowOrigin) {
                                 finish()
@@ -409,7 +419,13 @@ class SettingsActivity : ComponentActivity() {
                                 navigation.navigate(page, target)
                             }
                         },
-                        onManageCards = { startActivity(Intent(this, HomeActivity::class.java).setAction("dev.vladon.vesna.launcher.action.MANAGE_CARDS")) },
+                        onManageCards = {
+                            startActivity(
+                                Intent(this, HomeActivity::class.java)
+                                    .setAction("dev.vladon.vesna.launcher.action.MANAGE_CARDS")
+                                    .putExtra(EXTRA_CARDS_FROM_SETTINGS, navigation.query)
+                            )
+                        },
                         onResetInputFocus = ::parkWindowFocus,
                         versionName = version,
                         defaultHome = defaultHome,
@@ -440,11 +456,8 @@ class SettingsActivity : ComponentActivity() {
                         showAppNames = showAppNames,
                         onShowAppNamesChanged = ::changeAppNameVisibility,
                         layoutLocked = layoutLocked,
-                        drawerOpensBySwipe = drawerOpensBySwipe,
-                        onDrawerOpensBySwipeChanged = { enabled ->
-                            workspace.drawerOpensBySwipe = enabled
-                            drawerOpensBySwipe = enabled
-                        },
+                        drawerOpening = drawerOpening,
+                        onDrawerOpeningChanged = { workspace.drawerOpening = it },
                         onLayoutLockedChanged = { locked ->
                             workspace.layoutLocked = locked
                             layoutLocked = locked
@@ -594,7 +607,11 @@ class SettingsActivity : ComponentActivity() {
                                 controller.prepareForLayoutRestore()
                                 prepared = true
                                 kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                                    val firstPage = workspaceRepository.applyRestore(preview.snapshot)
+                                    val firstPage = workspaceRepository.applyRestore(
+                                        preview.snapshot,
+                                        preview.drawerOverrideProfileSerial,
+                                        preview.drawerOverridesBefore,
+                                    )
                                     controller.onLayoutRestored(firstPage)
                                 }
                                 true
@@ -778,7 +795,7 @@ class SettingsActivity : ComponentActivity() {
         closeDrawerOnLaunch = drawerPreferences.closeOnLaunch
         rememberDrawerPosition = drawerPreferences.rememberPosition
         showKeyboardOnDrawerOpen = drawerPreferences.keyboardOnOpen
-        drawerOpensBySwipe = workspace.drawerOpensBySwipe
+        drawerOpening = workspace.drawerOpening
         homeButtonBinding = workspace.homeButtonBinding
         homeButtonMainPageOnly = workspace.homeButtonMainPageOnly
         drawerSearchActions = drawerPreferences.externalSearchActions
@@ -946,6 +963,7 @@ class SettingsActivity : ComponentActivity() {
         val resolved = loadPalette(this, palette)
         installPalette(resolved)
         resolvedPalette = resolved
+        paletteRevision++
     }
 
     private fun selectPalette(chosen: LauncherPalette) {
@@ -1033,7 +1051,8 @@ class SettingsActivity : ComponentActivity() {
     }
 
     private fun changeDrawerVisibility(app: AppKey, hidden: Boolean) {
-        val updated = if (hidden) hiddenDrawerApps + app else hiddenDrawerApps - app
+        val current = drawerPreferences.hiddenApps
+        val updated = if (hidden) current + app else current - app
         drawerPreferences.hiddenApps = updated
         hiddenDrawerApps = updated
     }
@@ -1152,6 +1171,10 @@ private class SettingsNavigation(initialPage: SettingsPage, savedState: Bundle?,
     private var iconStyleReturn = savedState.settingsPage("iconStyleReturn", SettingsPage.APPEARANCE)
     private var folderStyleReturn = savedState?.getBoolean("folderStyleReturn") ?: false
     private var drawerStyleReturn = savedState?.getBoolean("drawerStyleReturn") ?: false
+    var homeSearchStyleReturn = savedState?.getBoolean("homeSearchStyleReturn") ?: false
+        private set
+    private var homeSearchStyleTarget = savedState?.let { if (it.containsKey("homeSearchStyleTarget")) it.getInt("homeSearchStyleTarget") else null }
+    private var searchBarReturn = savedState?.getBoolean("searchBarReturn") ?: false
     private var popupStyleReturn = savedState?.getBoolean("popupStyleReturn") ?: false
     private var feedStyleReturn = savedState?.getBoolean("feedStyleReturn") ?: (initialPage == SettingsPage.STYLE_FEED)
 
@@ -1166,11 +1189,18 @@ private class SettingsNavigation(initialPage: SettingsPage, savedState: Bundle?,
         putString("iconStyleReturn", iconStyleReturn.name)
         putBoolean("folderStyleReturn", folderStyleReturn)
         putBoolean("drawerStyleReturn", drawerStyleReturn)
+        putBoolean("homeSearchStyleReturn", homeSearchStyleReturn)
+        homeSearchStyleTarget?.let { putInt("homeSearchStyleTarget", it) }
+        putBoolean("searchBarReturn", searchBarReturn)
         putBoolean("popupStyleReturn", popupStyleReturn)
         putBoolean("feedStyleReturn", feedStyleReturn)
     }
 
     fun navigate(destination: SettingsPage, target: Int?) {
+        if (destination == SettingsPage.STYLE_HOME_SEARCH) {
+            homeSearchStyleReturn = page == SettingsPage.HOME_SCREEN
+            homeSearchStyleTarget = searchTarget.takeIf { homeSearchStyleReturn }
+        }
         query = ""
         styleRole = if (target == R.string.settings_style_accent && destination.styleSurface != null && destination.styleSurface != StyleSurface.POPUP && destination.styleSurface?.isSearchBar == false) StyleColorRole.ACCENT else StyleColorRole.SURFACE
         searchTarget = target
@@ -1178,7 +1208,10 @@ private class SettingsNavigation(initialPage: SettingsPage, savedState: Bundle?,
             iconStyleReturn = if (page == SettingsPage.STYLE && target == null) SettingsPage.STYLE else SettingsPage.APPEARANCE
         }
         if (destination == SettingsPage.STYLE_FOLDERS) folderStyleReturn = page == SettingsPage.FOLDERS
-        if (destination == SettingsPage.STYLE_DRAWER) drawerStyleReturn = page == SettingsPage.APP_DRAWER
+        if (destination == SettingsPage.SEARCH) searchBarReturn = page == SettingsPage.STYLE_DRAWER_SEARCH
+        if (destination == SettingsPage.STYLE_DRAWER || destination == SettingsPage.STYLE_DRAWER_SEARCH) {
+            drawerStyleReturn = page == SettingsPage.APP_DRAWER
+        }
         if (destination == SettingsPage.STYLE_POPUP) popupStyleReturn = page == SettingsPage.POPUP_MENU
         if (destination == SettingsPage.STYLE_FEED) feedStyleReturn = page == SettingsPage.FEED || target == R.string.settings_style_colors
         if (destination == SettingsPage.STYLE_FEED_SEARCH) feedStyleReturn = page == SettingsPage.FEED || target == R.string.feed_settings_search_style
@@ -1187,7 +1220,17 @@ private class SettingsNavigation(initialPage: SettingsPage, savedState: Bundle?,
         } else if (destination == SettingsPage.ROOT && page == SettingsPage.STYLE_FOLDERS && folderStyleReturn) {
             folderStyleReturn = false
             SettingsPage.FOLDERS
-        } else if (destination == SettingsPage.ROOT && page == SettingsPage.STYLE_DRAWER && drawerStyleReturn) {
+        } else if (destination == SettingsPage.ROOT && page == SettingsPage.STYLE_HOME_SEARCH && homeSearchStyleReturn) {
+            homeSearchStyleReturn = false
+            searchTarget = homeSearchStyleTarget
+            homeSearchStyleTarget = null
+            SettingsPage.HOME_SCREEN
+        } else if (destination == SettingsPage.ROOT && page == SettingsPage.SEARCH && searchBarReturn) {
+            searchBarReturn = false
+            searchTarget = R.string.settings_drawer_search_placement
+            SettingsPage.STYLE_DRAWER_SEARCH
+        } else if (destination == SettingsPage.ROOT && drawerStyleReturn &&
+            (page == SettingsPage.STYLE_DRAWER || page == SettingsPage.STYLE_DRAWER_SEARCH)) {
             drawerStyleReturn = false
             SettingsPage.APP_DRAWER
         } else if (destination == SettingsPage.ROOT && page == SettingsPage.STYLE_POPUP && popupStyleReturn) {
@@ -1211,6 +1254,12 @@ private class SettingsNavigation(initialPage: SettingsPage, savedState: Bundle?,
         val destination = SettingsPage.fromIntent(intent)
         feedOverflowOrigin = destination == SettingsPage.FEED && intent.getBooleanExtra(EXTRA_FEED_OVERFLOW_ORIGIN, false)
         feedStyleReturn = false
+        homeSearchStyleReturn = false
+        homeSearchStyleTarget = null
+        searchBarReturn = false
+        drawerStyleReturn = false
+        // A new intent starts a navigation stack; it is not Back from the previous editor.
+        page = SettingsPage.ROOT
         navigate(destination, target = null)
         if (destination == SettingsPage.STYLE_FEED) feedStyleReturn = true
         if (destination == SettingsPage.ICON_STYLE) iconStyleReturn = SettingsPage.APPEARANCE

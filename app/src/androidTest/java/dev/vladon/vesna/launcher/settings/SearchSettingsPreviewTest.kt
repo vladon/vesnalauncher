@@ -238,6 +238,146 @@ class SearchSettingsPreviewTest {
     }
 
     @Test
+    fun directUrlPreviewRequiresSelectionInBothModesAndHonorsMicroresults() {
+        DrawerPreferences(fixtureContext).externalSearchActions = false
+        val query = "https://example.org/a%2Fb?q=x%2By%26z"
+        launch(bounded = true).use {
+            for (mode in LauncherSearchMode.entries) {
+                if (preferences.mode != mode) selectMode(mode)
+                started.set(null)
+                setQuery(query)
+                val result = scrollTo(preview = true) {
+                    it.isClickable && it.className?.toString() != "android.widget.EditText" &&
+                        it.contentDescription?.toString() == context.getString(R.string.search_open_url, query)
+                }
+                assertTouchTarget(result)
+                assertEquals(query, awaitField().text?.toString())
+                assertNull(started.get())
+                assertTrue(result.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                assertTrue(until { started.get() != null })
+                val intent = requireNotNull(started.get())
+                assertEquals(Intent.ACTION_VIEW, intent.action)
+                assertTrue(intent.hasCategory(Intent.CATEGORY_BROWSABLE))
+                assertNull(intent.component)
+                assertEquals(query, intent.data.toString())
+                started.set(null)
+                toggle(R.string.search_settings_microresults)
+                assertTrue(until { action(context.getString(R.string.search_open_url, query)) == null })
+                assertEquals(query, awaitField().text?.toString())
+                assertNull(started.get())
+                toggle(R.string.search_settings_microresults)
+                assertTrue(until { action(context.getString(R.string.search_open_url, query)) != null })
+            }
+        }
+    }
+
+    @Test
+    fun schemelessUrlPreviewDefaultsToHttpsOnlyAfterSelectionInBothModes() {
+        DrawerPreferences(fixtureContext).externalSearchActions = false
+        val query = "example.org/a%2Fb?q=x%2By%26z"
+        val url = "https://$query"
+        val label = context.getString(R.string.search_open_url, url)
+        launch(bounded = true).use {
+            for (mode in LauncherSearchMode.entries) {
+                if (preferences.mode != mode) selectMode(mode)
+                started.set(null)
+                setQuery(query)
+                val result = scrollTo(preview = true) {
+                    it.isClickable && it.className?.toString() != "android.widget.EditText" &&
+                        it.contentDescription?.toString() == label
+                }
+                assertTouchTarget(result)
+                assertEquals(url, result.text?.toString())
+                assertEquals(query, awaitField().text?.toString())
+                assertNull(started.get())
+                assertTrue(result.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                assertTrue(until { started.get() != null })
+                val intent = requireNotNull(started.get())
+                assertEquals(Intent.ACTION_VIEW, intent.action)
+                assertTrue(intent.hasCategory(Intent.CATEGORY_BROWSABLE))
+                assertNull(intent.component)
+                assertEquals(url, intent.data.toString())
+            }
+        }
+    }
+
+    @Test
+    fun examplesOpenIndependentlyWithoutTogglingOrSendingTheQuery() {
+        launch(bounded = true).use { scenario ->
+            setQuery("70F")
+            val enabled = preferences.microresultsEnabled
+            val label = context.getString(R.string.search_microresults_examples)
+            val help = context.getString(R.string.search_microresults_help)
+            val button = scrollTo { it.isClickable && !it.isCheckable && it.hasLabel(label) }
+            assertTouchTarget(button)
+            assertTrue(button.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            assertTrue(until { find { it.text?.toString() == help } != null })
+            assertTrue(awaitAction(context.getString(android.R.string.ok)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            assertTrue(until { find { it.text?.toString() == help } == null })
+            // On Oreo the active accessibility window may still point to the dismissed dialog.
+            assertTrue("Settings must regain focus with the query visible", until {
+                var restored = false
+                scenario.onActivity { activity ->
+                    val editor = findEditor(activity.window.decorView)
+                    restored = activity.hasWindowFocus() && editor?.isShown == true &&
+                        editor.getGlobalVisibleRect(Rect()) && editor.text.toString() == "70F"
+                }
+                restored
+            })
+            assertEquals(enabled, preferences.microresultsEnabled)
+            assertNull(started.get())
+        }
+    }
+
+    @Test
+    fun parcelPreviewRespectsMicroresultsAndOpensOnlyTheSelectedCarrier() {
+        DrawerPreferences(fixtureContext).externalSearchActions = false
+        val number = "1Z999AA10123456784"
+        val label = "UPS $number. ${context.getString(R.string.search_track_ups)}"
+        launch(bounded = true).use {
+            setQuery(number)
+            val row = scrollTo(preview = true) { it.isClickable && it.contentDescription?.toString() == label }
+            assertTouchTarget(row)
+            assertNull(started.get())
+            toggle(R.string.search_settings_microresults)
+            assertTrue(until { action(label) == null })
+            assertEquals(number, awaitField().text?.toString())
+            assertNull(started.get())
+            toggle(R.string.search_settings_microresults)
+            assertTrue(until { action(label) != null })
+            assertTrue(requireNotNull(action(label)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            assertTrue(until { started.get() != null })
+            assertEquals("https://www.ups.com/track?tracknum=$number", started.get()?.data.toString())
+        }
+    }
+
+    @Test
+    fun conversionPreviewWorksInBothModesWithoutLaunchingProviders() {
+        val mass = "226.8 ${context.getString(R.string.search_unit_gram)}\n0.5 ${context.getString(R.string.search_unit_pound)}"
+        DrawerPreferences(fixtureContext).externalSearchActions = true
+        launch(bounded = true).use {
+            for (mode in LauncherSearchMode.entries) {
+                if (preferences.mode != mode) selectMode(mode)
+                for ((query, result) in listOf(
+                    "70C" to "158°F\n70°C",
+                    "1/2 pounds in grams" to mass,
+                )) {
+                    setQuery(query)
+                    assertTrue("$mode: $query", until { find { it.text?.toString() == result } != null })
+                    assertEquals(query, awaitField().text?.toString())
+                    assertNull(started.get())
+                }
+                toggle(R.string.search_settings_microresults)
+                assertTrue(until { find { it.text?.toString() == mass } == null })
+                assertEquals("1/2 pounds in grams", awaitField().text?.toString())
+                toggle(R.string.search_settings_microresults)
+                assertTrue(until { find { it.text?.toString() == mass } != null })
+            }
+            assertNull(started.get())
+        }
+    }
+
+    @Test
     fun searchPreviewKeepsChromeReadableAtLargeFontWithConfiguredAndAutomaticGrids() {
         val drawer = DrawerPreferences(fixtureContext).apply {
             followsHomeIconScale = false
@@ -920,7 +1060,7 @@ class SearchSettingsPreviewTest {
             assertFalse(preferences.privateKeyboard)
             selectMode(LauncherSearchMode.WINDOW)
             assertEquals("1 + 1", awaitField().text?.toString())
-            clearAfterReturningFromSettings()
+            clearAfterReturningFromSettings(minimumCalculationHeightDp = 32)
         }
     }
 
@@ -1128,19 +1268,26 @@ class SearchSettingsPreviewTest {
         return "Clear: ${chain(clear)}; field: ${chain(input)}; windows: $windowDescription"
     }
 
-    private fun clearAfterReturningFromSettings() {
+    private fun clearAfterReturningFromSettings(minimumCalculationHeightDp: Int = 16) {
         val clearLabel = context.getString(R.string.drawer_clear_search)
         val privateLabel = context.getString(R.string.search_settings_private_keyboard)
         val modeLabel = context.getString(R.string.search_settings_mode)
         val modeControl: (AccessibilityNodeInfo) -> Boolean = { it.isClickable && it.hasLabel(modeLabel) }
 
-        scrollTo(preview = true) { it.text?.toString() == "= 2" }
+        val calculation = scrollTo(preview = true, minimumTextHeightDp = minimumCalculationHeightDp) { it.text?.toString() == "= 2" }
+        val wallpaperNotice = find { it.text?.toString() == context.getString(R.string.folder_wallpaper_preview_unavailable) }
+        if (wallpaperNotice != null) {
+            val resultBounds = visibleBounds(calculation)
+            assertFalse("The calculator result must remain visible", resultBounds.isEmpty)
+            assertFalse("The wallpaper notice must not cover the calculator result",
+                Rect.intersects(resultBounds, visibleBounds(wallpaperNotice)))
+        }
         scrollTo { it.isClickable && it.isCheckable && it.hasLabel(privateLabel) }
         assertTrue("The fixture must scroll past the mode setting", find(modeControl) == null)
         assertTrue("The pinned search field disappeared while scrolling settings", field() != null)
         assertTrue("The pinned Clear control disappeared while scrolling settings", action(clearLabel) != null)
         scrollTo(predicate = modeControl)
-        scrollTo(preview = true) { it.text?.toString() == "= 2" }
+        scrollTo(preview = true, minimumTextHeightDp = minimumCalculationHeightDp) { it.text?.toString() == "= 2" }
         assertTrue("The real calculator result must be visible before clearing", find { it.text?.toString() == "= 2" } != null)
 
         automation.waitForIdle(200, 4_000)
@@ -1205,13 +1352,14 @@ class SearchSettingsPreviewTest {
         assertTrue("Touch target is too short: $bounds", bounds.height() >= minimum)
     }
 
-    private fun scrollTo(preview: Boolean = false, predicate: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo {
+    private fun scrollTo(preview: Boolean = false, minimumTextHeightDp: Int = 16, predicate: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo {
         val minimum = ceil(48 * context.resources.displayMetrics.density).toInt() - 1
+        val minimumTextHeight = ceil(minimumTextHeightDp * context.resources.displayMetrics.density).toInt() - 1
         fun target(requireVisibleSize: Boolean) = find { node ->
             predicate(node) && node.refresh() && node.isVisibleToUser && predicate(node) &&
                 (!requireVisibleSize || visibleBounds(node).let { bounds ->
                     if (node.isClickable) bounds.width() >= minimum && bounds.height() >= minimum
-                    else !bounds.isEmpty
+                    else bounds.width() > 0 && bounds.height() >= minimumTextHeight
                 })
         }
         fun vertical(node: AccessibilityNodeInfo): Boolean = node.isScrollable &&
@@ -1269,6 +1417,15 @@ class SearchSettingsPreviewTest {
             val partial = target(false)
             val scroll = scroller(partial)
             if (scroll != null) {
+                if (partial == null && scroll.refresh()) {
+                    val opposite = if (direction == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+                        AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                    val actions = scroll.actionList
+                    if (actions.none { it.id == direction } && actions.any { it.id == opposite }) {
+                        steps.add("Scroll boundary reached; switching direction to $opposite")
+                        direction = opposite
+                    }
+                }
                 val viewport = visibleBounds(scroll)
                 if (!viewport.isEmpty) {
                     val bounds = partial?.let { Rect().also(it::getBoundsInScreen) }
@@ -1350,7 +1507,7 @@ class SearchSettingsPreviewTest {
 
     private fun AccessibilityNodeInfo.findAllVisible(predicate: (AccessibilityNodeInfo) -> Boolean): List<AccessibilityNodeInfo> {
         val result = mutableListOf<AccessibilityNodeInfo>()
-        if (isVisibleToUser && predicate(this)) result.add(this)
+        if (refresh() && isVisibleToUser && predicate(this)) result.add(this)
         for (index in 0 until childCount) getChild(index)?.let { result.addAll(it.findAllVisible(predicate)) }
         return result
     }

@@ -133,6 +133,7 @@ internal class FolderDialog(
     private val onLaunch: (LauncherApp) -> Unit,
     private val onAppInfo: (LauncherApp) -> Unit,
     private val onAddAppActions: (VesnaPopupMenu, LauncherApp) -> Unit,
+    private val onPrepareItemMenu: (FolderPin, View, ((() -> Unit)?) -> Unit) -> Unit,
     private val onRemoveFromFolder: (Long) -> Unit,
     private val onEditMember: (FolderPin) -> Unit,
     private val onMemberSwipe: (FolderPin, Boolean) -> Unit,
@@ -743,6 +744,12 @@ internal class FolderDialog(
         if (!layoutLocked && !awaitingMemberDrop && host.parent != null) onRename()
     }
 
+    internal fun memberAnchorCurrent(pin: FolderPin, anchor: View): Boolean {
+        if (awaitingMemberDrop || !anchor.isAttachedToWindow || !anchor.isShown) return false
+        val bound = adapter.currentList.getOrNull(list.getChildAdapterPosition(anchor)) ?: return false
+        return bound.id == pin.id && bound.app.key == pin.app.key
+    }
+
     private fun performMemberSwipe(pin: FolderPin, down: Boolean) {
         if (!awaitingMemberDrop && currentMembers.any {
                 it.id == pin.id && it.app.key == pin.app.key &&
@@ -763,16 +770,21 @@ internal class FolderDialog(
                 anchor.context, setOf(pin.app.key.userSerial),
             ).availableSerials) return
         actionsPopup?.dismiss()
-        val popup = VesnaPopupMenu(anchor, iconPalette = true)
-        popup.addBadgeNotifications(pin.app.key) { onLaunch(pin.app) }
-        if (!layoutLocked) popup.add(R.string.menu_remove, icon = R.drawable.ic_popup_remove) { onRemoveFromFolder(pin.id) }
-        popup.add(R.string.menu_app_info, icon = R.drawable.ic_popup_info) { onAppInfo(pin.app) }
-        if (!layoutLocked) {
-            val label = if (pin.app.key.shortcutId == null && pin.app.key.legacyId == null) R.string.icon_swipe_edit else R.string.menu_edit_name
-            popup.add(label, icon = R.drawable.ic_folder_edit) { onEditMember(pin) }
+        onPrepareItemMenu(pin, anchor) { showWidgets ->
+            val popup = VesnaPopupMenu(anchor, iconPalette = true)
+            popup.addBadgeNotifications(pin.app.key) { onLaunch(pin.app) }
+            if (!layoutLocked) popup.add(R.string.menu_remove, icon = R.drawable.ic_popup_remove) { onRemoveFromFolder(pin.id) }
+            if (!layoutLocked && showWidgets != null) {
+                popup.add(R.string.home_edit_widgets, icon = R.drawable.ic_home_edit_widgets, onClick = showWidgets)
+            }
+            popup.add(R.string.menu_app_info, icon = R.drawable.ic_popup_info) { onAppInfo(pin.app) }
+            if (!layoutLocked) {
+                val label = if (pin.app.key.shortcutId == null && pin.app.key.legacyId == null) R.string.icon_swipe_edit else R.string.menu_edit_name
+                popup.add(label, icon = R.drawable.ic_folder_edit) { onEditMember(pin) }
+            }
+            onAddAppActions(popup, pin.app)
+            onShowPopup(popup)
         }
-        onAddAppActions(popup, pin.app)
-        onShowPopup(popup)
     }
 
     private fun isOverFolder(rawX: Float, rawY: Float): Boolean {

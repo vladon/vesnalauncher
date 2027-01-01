@@ -26,13 +26,14 @@ class ConfiguredPinFinalizationTest {
     private val access = FolderRenameAccess().apply { allowed.set(true) }
     private lateinit var db: LauncherDatabase
     private lateinit var repository: WorkspaceRepository
-    private var sourceId = 0L
+    private lateinit var anchor: ConfiguredShortcutAnchor
 
     @Before fun setUp() = runBlocking {
         db = Room.inMemoryDatabaseBuilder(context, LauncherDatabase::class.java)
             .addCallback(LauncherDatabase.DEFAULT_PAGE_SEED_CALLBACK).build()
         repository = WorkspaceRepository(db.workspaceItemDao(), db, db.folderDao(), context.getSharedPreferences(preferenceName, Context.MODE_PRIVATE))
-        sourceId = db.workspaceItemDao().insert(WorkspaceItemEntity(packageName = source.packageName, className = source.className, container = "WORKSPACE", cellIndex = 0))
+        val sourceId = db.workspaceItemDao().insert(WorkspaceItemEntity(packageName = source.packageName, className = source.className, container = "WORKSPACE", cellIndex = 0))
+        anchor = ConfiguredShortcutAnchor(sourceId, 0)
     }
 
     @After fun tearDown() {
@@ -47,7 +48,7 @@ class ConfiguredPinFinalizationTest {
         val result = finalizeConfiguredPin(
             accepted = true,
             confirmedLabel = { if (isVerifiedNewPin(previous, "configured", platform)) "System label" else null },
-            commit = { label -> repository.placeConfiguredShortcut(source, sourceId, 0, DEFAULT_WORKSPACE_PAGE_ID,
+            commit = { label -> repository.placeConfiguredShortcut(source, anchor, DEFAULT_WORKSPACE_PAGE_ID,
                 action.copy(shortcutLabel = label, configuredToken = "commit-token"), access, 0) { true } },
             rollback = { platform.clear(); platform.addAll(previous); journalExists = false },
             complete = { journalExists = false },
@@ -69,7 +70,7 @@ class ConfiguredPinFinalizationTest {
         val result = finalizeConfiguredPin(
             accepted = true,
             confirmedLabel = { if (isVerifiedNewPin(previous, "configured", platform)) "System label" else null },
-            commit = { label -> repository.placeConfiguredShortcut(source, sourceId, 0, DEFAULT_WORKSPACE_PAGE_ID,
+            commit = { label -> repository.placeConfiguredShortcut(source, anchor, DEFAULT_WORKSPACE_PAGE_ID,
                 action.copy(shortcutLabel = label, configuredToken = "commit-token"), access, 0) { true } },
             rollback = { platform.clear(); platform.addAll(previous); journalExists = false },
             complete = { journalExists = false },
@@ -87,7 +88,7 @@ class ConfiguredPinFinalizationTest {
         val result = finalizeConfiguredPin(
             accepted = true,
             confirmedLabel = { if (isVerifiedNewPin(previous, "configured", platform)) "System label" else null },
-            commit = { label -> repository.placeConfiguredShortcut(source, sourceId, 0, DEFAULT_WORKSPACE_PAGE_ID,
+            commit = { label -> repository.placeConfiguredShortcut(source, anchor, DEFAULT_WORKSPACE_PAGE_ID,
                 action.copy(shortcutLabel = label, configuredToken = "commit-token"), access, 0) { false } },
             rollback = { platform.clear(); platform.addAll(previous); journalExists = false },
             complete = { journalExists = false },
@@ -99,13 +100,13 @@ class ConfiguredPinFinalizationTest {
     }
 
     @Test fun catalogValidatorFailureRestoresPreviousPlatformSet() = runBlocking {
-        db.workspaceItemDao().deleteById(sourceId)
+        db.workspaceItemDao().deleteById(anchor.pinId)
         val previous = setOf("existing", "feed", "undo")
         val platform = (previous + "configured").toMutableSet()
         val result = finalizeConfiguredPin(
             accepted = true,
             confirmedLabel = { if (isVerifiedNewPin(previous, "configured", platform)) "System label" else null },
-            commit = { label -> repository.placeConfiguredShortcut(source, null, null, DEFAULT_WORKSPACE_PAGE_ID,
+            commit = { label -> repository.placeConfiguredShortcut(source, null, DEFAULT_WORKSPACE_PAGE_ID,
                 action.copy(shortcutLabel = label, configuredToken = "commit-token"), access, 0) { false } },
             rollback = { platform.clear(); platform.addAll(previous) },
             complete = { throw AssertionError("Failed validation must not complete") },
@@ -139,7 +140,7 @@ class ConfiguredPinFinalizationTest {
             val result = finalizeConfiguredPin(
                 accepted = true,
                 confirmedLabel = { if (isVerifiedNewPin(previous, "configured", platform)) "System label" else null },
-                commit = { label -> repository.placeConfiguredShortcut(source, sourceId, 0, DEFAULT_WORKSPACE_PAGE_ID,
+                commit = { label -> repository.placeConfiguredShortcut(source, anchor, DEFAULT_WORKSPACE_PAGE_ID,
                     action.copy(shortcutLabel = label, configuredToken = "commit-token"), access, 0) { true } },
                 rollback = { platform.clear(); platform.addAll(previous) },
                 complete = { throw AssertionError("Failed transaction must not complete") },

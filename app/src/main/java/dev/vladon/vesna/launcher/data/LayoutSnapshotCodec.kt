@@ -1,6 +1,11 @@
 package dev.vladon.vesna.launcher.data
 
+import android.util.JsonReader
+import android.util.JsonToken
 import dev.vladon.vesna.launcher.apps.AppKey
+import dev.vladon.vesna.launcher.ui.LAUNCHER_ACTION_OWNER
+import dev.vladon.vesna.launcher.ui.LAUNCHER_ACTION_PREFIX
+import dev.vladon.vesna.launcher.ui.validLauncherActionSnapshot
 import dev.vladon.vesna.launcher.workspace.FolderAction
 import dev.vladon.vesna.launcher.workspace.folderActionFromJson
 import dev.vladon.vesna.launcher.workspace.isValidFolderAction
@@ -10,10 +15,12 @@ import dev.vladon.vesna.launcher.workspace.GridCanvas
 import dev.vladon.vesna.launcher.workspace.MAX_WORKSPACE_PAGES
 import dev.vladon.vesna.launcher.workspace.WorkspacePosition
 import dev.vladon.vesna.launcher.workspace.workspaceRectanglesOverlap
+import java.io.StringReader
 import org.json.JSONArray
 import org.json.JSONObject
 
 private const val MAX_RESTORED_ITEMS = 1024
+private const val MAX_DRAWER_OVERRIDES = 1024
 
 /** Portable layout; list positions are references, never database IDs. */
 internal data class LayoutSnapshot(
@@ -27,6 +34,7 @@ internal data class LayoutSnapshot(
     val subgrid: Boolean = false,
     val dockCapacity: Int? = null,
     val dockPageCount: Int? = null,
+    val drawerOverrides: List<DrawerAppOverrideSnapshot>? = null,
 ) {
     fun packages(): List<String> =
         (dock.filterIsInstance<DockPinSnapshot>().map { it.packageName } +
@@ -39,7 +47,7 @@ internal data class LayoutSnapshot(
 
     fun toJson(): String {
         validateCollisions()
-        return JSONObject().apply {
+        val json = JSONObject().apply {
         val hasDockGeometry = dockCapacity != null && dockPageCount != null
         val hasSwipeTargets = dock.any { it is DockPinSnapshot && it.swipeTarget != null } || pins.any { it.swipeTarget != null }
         val hasDownTargets = dock.any { it is DockPinSnapshot && it.swipeDownTarget != null } || pins.any { it.swipeDownTarget != null }
@@ -49,7 +57,7 @@ internal data class LayoutSnapshot(
         val hasSnapshotPage = folders.any { folder ->
             listOf(folder.swipeUpAction, folder.swipeDownAction, folder.tapAction).any { it is FolderAction.SnapshotPage }
         }
-        put("version", if (hasSnapshotPage) 10 else if (hasIcons) 9 else if (hasFolderActions) 8 else if (hasDownTargets) 7 else if (hasLegacy) 6 else if (hasSwipeTargets) 5 else if (hasDockGeometry) 4 else 3)
+        put("version", if (drawerOverrides != null) 11 else if (hasSnapshotPage) 10 else if (hasIcons) 9 else if (hasFolderActions) 8 else if (hasDownTargets) 7 else if (hasLegacy) 6 else if (hasSwipeTargets) 5 else if (hasDockGeometry) 4 else 3)
         if (hasDockGeometry) {
             put("dockCapacity", dockCapacity)
             put("dockPageCount", dockPageCount)
@@ -91,7 +99,17 @@ internal data class LayoutSnapshot(
                     .put("page", it.pagePosition).put("cell", it.cell).putOpt("folder", it.folderIndex).putOpt("x", it.exactX).putOpt("y", it.exactY))
             }
         })
+        drawerOverrides?.let { overrides ->
+            put("drawerOverrides", JSONArray().apply {
+                overrides.forEach { entry ->
+                    put(JSONObject().put("package", entry.packageName).put("class", entry.className)
+                        .putOpt("customLabel", entry.customLabel).putOpt("icon", entry.iconOverride?.let(::JSONObject)))
+                }
+            })
+        }
         }.toString()
+        requireSnapshotSize(json)
+        return json
     }
 
     /** Validate both decoded and programmatically constructed snapshots before any restore. */
@@ -118,6 +136,25 @@ internal data class LayoutSnapshot(
             if (iconChars > PIN_ICON_MAX_TOTAL_CHARS)
                 throw LayoutSnapshotException("Icon overrides exceed the size limit")
         }
+        drawerOverrides?.let { overrides ->
+            if (overrides.size > MAX_DRAWER_OVERRIDES) throw LayoutSnapshotException("Too many drawer overrides")
+            val seen = HashSet<Pair<String, String>>()
+            var drawerIconChars = 0L
+            overrides.forEach { entry ->
+                if (entry.packageName.isBlank() || entry.packageName.length > 255 || entry.packageName.any { it == '/' || Character.isISOControl(it) } ||
+                    entry.className.startsWith(LAUNCHER_ACTION_PREFIX) ||
+                    entry.className.isBlank() || entry.className.length > 255 || entry.className.any { it == '/' || Character.isISOControl(it) } ||
+                    (entry.customLabel != null && (entry.customLabel.length > DRAWER_LABEL_MAX_CHARS || entry.customLabel.isBlank())) ||
+                    !seen.add(entry.packageName to entry.className))
+                    throw LayoutSnapshotException("Invalid drawer override")
+                entry.iconOverride?.let { icon ->
+                    if (parsePinIconOverride(icon) == null) throw LayoutSnapshotException("Invalid drawer icon override")
+                    drawerIconChars += icon.length
+                    if (drawerIconChars > PIN_ICON_MAX_TOTAL_CHARS)
+                        throw LayoutSnapshotException("Drawer icon overrides exceed the size limit")
+                }
+            }
+        }
         val legacyIds = HashSet<String>()
         fun validateLegacy(shortcutId: String?, label: String?, legacyId: String?) {
             if (legacyId != null) {
@@ -130,10 +167,25 @@ internal data class LayoutSnapshot(
                     throw LayoutSnapshotException("Invalid legacy shortcut")
             }
         }
+        fun validatePin(
+            pkg: String,
+            cls: String,
+            shortcutId: String?,
+            shortcutLabel: String?,
+            legacyId: String?,
+        ) {
+            requireApp(pkg, cls)
+            validateLegacy(shortcutId, shortcutLabel, legacyId)
+            if (cls.startsWith(LAUNCHER_ACTION_PREFIX) &&
+                (pkg != LAUNCHER_ACTION_OWNER || shortcutId != null || shortcutLabel != null || legacyId != null ||
+                    !cls.validLauncherActionSnapshot(pages.indices))
+            ) throw LayoutSnapshotException("Invalid launcher action pin")
+        }
         fun validateSwipe(target: AppKey?) {
             if (target != null) {
                 requireApp(target.packageName, target.className)
-                if (target.userSerial != 0L || target.shortcutId != null || target.legacyId != null)
+                if (target.userSerial != 0L || target.shortcutId != null || target.legacyId != null ||
+                    target.className.startsWith(LAUNCHER_ACTION_PREFIX))
                     throw LayoutSnapshotException("Invalid swipe target")
             }
         }
@@ -148,8 +200,7 @@ internal data class LayoutSnapshot(
             }
             when (it) {
                 is DockPinSnapshot -> {
-                    requireApp(it.packageName, it.className)
-                    validateLegacy(it.shortcutId, it.shortcutLabel, it.legacyId)
+                    validatePin(it.packageName, it.className, it.shortcutId, it.shortcutLabel, it.legacyId)
                     validateIcon(it.iconOverride, it.legacyId)
                     if (it.legacyId != null && (it.customLabel != null || it.swipeTarget != null || it.swipeDownTarget != null))
                         throw LayoutSnapshotException("Invalid legacy shortcut")
@@ -172,7 +223,7 @@ internal data class LayoutSnapshot(
         val members = HashSet<Pair<Int, Int>>()
         folders.forEachIndexed { index, folder ->
             listOf(folder.swipeUpAction, folder.swipeDownAction, folder.tapAction).forEach { action ->
-                if (!action.isValidFolderAction() || (action is FolderAction.App && action.key.userSerial != 0L) ||
+                if (!action.isValidFolderAction() || (action is FolderAction.App && (action.key.userSerial != 0L || action.key.className.startsWith(LAUNCHER_ACTION_PREFIX))) ||
                     action is FolderAction.JumpToPage || (action is FolderAction.SnapshotPage && action.position !in pages.indices))
                     throw LayoutSnapshotException("Invalid folder action")
             }
@@ -186,8 +237,7 @@ internal data class LayoutSnapshot(
             }
         }
         pins.forEach { pin ->
-            requireApp(pin.packageName, pin.className)
-            validateLegacy(pin.shortcutId, pin.shortcutLabel, pin.legacyId)
+            validatePin(pin.packageName, pin.className, pin.shortcutId, pin.shortcutLabel, pin.legacyId)
             validateIcon(pin.iconOverride, pin.legacyId)
             if (pin.legacyId != null && (pin.customLabel != null || pin.swipeTarget != null || pin.swipeDownTarget != null))
                 throw LayoutSnapshotException("Invalid legacy shortcut")
@@ -215,8 +265,50 @@ internal data class LayoutSnapshot(
             if (pkg.isBlank() || cls.isBlank()) throw LayoutSnapshotException("App missing package or class")
         }
 
+        private fun requireSnapshotSize(text: String) {
+            if (text.length > LAYOUT_MAX_JSON_BYTES ||
+                (text.length > LAYOUT_MAX_JSON_BYTES / 3 && text.toByteArray(Charsets.UTF_8).size > LAYOUT_MAX_JSON_BYTES))
+                throw LayoutSnapshotException("Layout snapshot exceeds size limit")
+        }
+
+        private fun rejectDuplicateV11Fields(text: String) {
+            JsonReader(StringReader(text)).use { reader ->
+                reader.isLenient = false
+                fun inspectValue(depth: Int) {
+                    if (depth > 64) throw LayoutSnapshotException("Snapshot nesting exceeds depth limit")
+                    when (reader.peek()) {
+                        JsonToken.BEGIN_OBJECT -> {
+                            reader.beginObject()
+                            val names = HashSet<String>()
+                            while (reader.hasNext()) {
+                                if (!names.add(reader.nextName())) throw LayoutSnapshotException("Duplicate property name")
+                                inspectValue(depth + 1)
+                            }
+                            reader.endObject()
+                        }
+                        JsonToken.BEGIN_ARRAY -> {
+                            reader.beginArray()
+                            while (reader.hasNext()) inspectValue(depth + 1)
+                            reader.endArray()
+                        }
+                        else -> reader.skipValue()
+                    }
+                }
+                reader.beginObject()
+                val names = HashSet<String>()
+                while (reader.hasNext()) {
+                    val name = reader.nextName()
+                    if (!names.add(name)) throw LayoutSnapshotException("Duplicate property name")
+                    if (name == "drawerOverrides") inspectValue(1) else reader.skipValue()
+                }
+                reader.endObject()
+                if (reader.peek() != JsonToken.END_DOCUMENT) throw LayoutSnapshotException("Trailing snapshot content")
+            }
+        }
+
         fun fromJson(text: String): LayoutSnapshot {
             try {
+                requireSnapshotSize(text)
                 val root = JSONObject(text)
                 val dockJson = root.getJSONArray("dock")
                 val foldersJson = root.getJSONArray("folders")
@@ -224,7 +316,35 @@ internal data class LayoutSnapshot(
                 if (dockJson.length().toLong() + foldersJson.length() + pinsJson.length() > MAX_RESTORED_ITEMS)
                     throw LayoutSnapshotException("Too many restored items")
                 val version = root.strictInt("version")
-                if (version !in 1..10) throw LayoutSnapshotException("Unsupported snapshot version $version")
+                if (version !in 1..11) throw LayoutSnapshotException("Unsupported snapshot version $version")
+                if (version == 11) rejectDuplicateV11Fields(text)
+                if (version < 11 && root.has("drawerOverrides"))
+                    throw LayoutSnapshotException("Drawer overrides require snapshot version 11")
+                val drawerOverrides = if (version == 11) {
+                    val array = root.opt("drawerOverrides") as? JSONArray
+                        ?: throw LayoutSnapshotException("Invalid drawer overrides")
+                    if (array.length() > MAX_DRAWER_OVERRIDES) throw LayoutSnapshotException("Too many drawer overrides")
+                    List(array.length()) { index ->
+                        val entry = array.opt(index) as? JSONObject
+                            ?: throw LayoutSnapshotException("Invalid drawer override")
+                        val keys = entry.keys()
+                        while (keys.hasNext()) {
+                            when (keys.next()) {
+                                "package", "class", "customLabel", "icon" -> Unit
+                                else -> throw LayoutSnapshotException("Invalid drawer override field")
+                            }
+                        }
+                        val packageName = entry.opt("package") as? String
+                            ?: throw LayoutSnapshotException("Invalid drawer override package")
+                        val className = entry.opt("class") as? String
+                            ?: throw LayoutSnapshotException("Invalid drawer override class")
+                        val customLabel = if (entry.has("customLabel") && !entry.isNull("customLabel")) {
+                            entry.opt("customLabel") as? String
+                                ?: throw LayoutSnapshotException("Invalid drawer override label")
+                        } else null
+                        DrawerAppOverrideSnapshot(packageName, className, customLabel, entry.optionalIcon())
+                    }
+                } else null
                 if (version < 3 && root.has("subgrid") && !root.isNull("subgrid"))
                     throw LayoutSnapshotException("Subgrid requires snapshot version 3")
                 if (version < 4 && listOf("dockCapacity", "dockPageCount").any { root.has(it) && !root.isNull(it) })
@@ -247,7 +367,7 @@ internal data class LayoutSnapshot(
                         throw LayoutSnapshotException("Dock type requires snapshot version 2")
                     if (version < 4 && listOf("page", "column").any { entry.has(it) && !entry.isNull(it) })
                         throw LayoutSnapshotException("Dock position requires snapshot version 4")
-                    entry.rejectForbiddenLegacyKeys()
+                    entry.validatePinFields()
                     if (version < 5 && entry.has("swipeApp") && !entry.isNull("swipeApp"))
                         throw LayoutSnapshotException("Swipe target requires snapshot version 5")
                     if (version < 6 && entry.has("legacyId") && !entry.isNull("legacyId"))
@@ -296,7 +416,7 @@ internal data class LayoutSnapshot(
                     val entry = pinsJson.getJSONObject(index)
                     if (version < 3 && listOf("x", "y").any { entry.has(it) && !entry.isNull(it) })
                         throw LayoutSnapshotException("Exact coordinates require snapshot version 3")
-                    entry.rejectForbiddenLegacyKeys()
+                    entry.validatePinFields()
                     if (version < 5 && entry.has("swipeApp") && !entry.isNull("swipeApp"))
                         throw LayoutSnapshotException("Swipe target requires snapshot version 5")
                     if (version < 6 && entry.has("legacyId") && !entry.isNull("legacyId"))
@@ -313,7 +433,7 @@ internal data class LayoutSnapshot(
                 }
                 return LayoutSnapshot(root.strictInt("columns"), root.strictInt("rows"), root.optBoolean("seeded", false), pages, dock, folders, pins,
                     subgrid = if (version >= 3 && root.has("subgrid")) root.getBoolean("subgrid") else false,
-                    dockCapacity = dockCapacity, dockPageCount = dockPageCount)
+                    dockCapacity = dockCapacity, dockPageCount = dockPageCount, drawerOverrides = drawerOverrides)
                     .also { it.validateCollisions() }
             } catch (error: LayoutSnapshotException) {
                 throw error
@@ -322,7 +442,18 @@ internal data class LayoutSnapshot(
             }
         }
 
-        private fun JSONObject.rejectForbiddenLegacyKeys() {
+        private fun JSONObject.validatePinFields() {
+            if (optString("class").startsWith(LAUNCHER_ACTION_PREFIX)) {
+                val fields = keys()
+                while (fields.hasNext()) {
+                    when (fields.next()) {
+                        "package", "class", "type", "page", "column", "cell", "folder", "x", "y",
+                        "customLabel", "icon", "swipeApp", "swipeDownApp" -> Unit
+                        else -> throw LayoutSnapshotException("Invalid launcher action pin field")
+                    }
+                }
+                return
+            }
             if (listOf("legacyIntentUri", "legacyIcon", "legacyInstallTime", "configuredToken").any { has(it) })
                 throw LayoutSnapshotException("Forbidden legacy field")
         }
@@ -367,6 +498,8 @@ internal data class LayoutSnapshot(
             else null
     }
 }
+
+internal data class DrawerAppOverrideSnapshot(val packageName: String, val className: String, val customLabel: String?, val iconOverride: String?)
 
 internal sealed interface DockSnapshot { val slot: Int? }
 internal data class DockPinSnapshot(val packageName: String, val className: String, val shortcutId: String?, val customLabel: String?, val shortcutLabel: String?, override val slot: Int? = null, val swipeTarget: AppKey? = null, val legacyId: String? = null, val swipeDownTarget: AppKey? = null, val iconOverride: String? = null) : DockSnapshot

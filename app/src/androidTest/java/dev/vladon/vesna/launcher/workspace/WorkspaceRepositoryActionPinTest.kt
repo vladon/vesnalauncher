@@ -59,6 +59,7 @@ class WorkspaceRepositoryActionPinTest {
             .build()
         repository = WorkspaceRepository(
             db.workspaceItemDao(), db, db.folderDao(), context.getSharedPreferences(prefsName, Context.MODE_PRIVATE),
+            personalProfileSerial = { 0L },
         )
     }
 
@@ -94,6 +95,18 @@ class WorkspaceRepositoryActionPinTest {
             cellIndex = cell, pageId = pageId,
         ))
         return ShortcutDragSource(key, pinId, cell, pageId)
+    }
+
+    @Test
+    fun drawerAddToHomeHonorsOnlyTheLiveSessionUnlock() = runBlocking {
+        val app = LauncherApp(shareKey.copy(shortcutId = null), label = "Publisher")
+        lockLayout()
+        assertFalse(repository.addToWorkspace(app))
+        repository.widgetSessionUnlocked = true
+        assertTrue(repository.addToWorkspace(app))
+        repository.widgetSessionUnlocked = false
+        assertFalse(repository.addToWorkspace(app))
+        assertEquals(app.key.packageName, db.workspaceItemDao().getAll().single().packageName)
     }
 
     @Test

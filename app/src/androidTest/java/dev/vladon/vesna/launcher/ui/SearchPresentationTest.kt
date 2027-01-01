@@ -8,6 +8,8 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.PointF
 import android.graphics.Rect
@@ -15,6 +17,7 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.TypedValue
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.LayoutInflater
@@ -23,6 +26,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -30,6 +34,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.graphics.Insets
 import androidx.core.graphics.ColorUtils
+import androidx.core.graphics.drawable.toBitmap
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.test.core.app.ActivityScenario
@@ -44,6 +49,11 @@ import dev.vladon.vesna.launcher.data.DrawerProfileAccess
 import dev.vladon.vesna.launcher.data.DrawerTab
 import dev.vladon.vesna.launcher.platform.SearchPackageTimeReader
 import dev.vladon.vesna.launcher.platform.SearchPackageTimes
+import dev.vladon.vesna.launcher.settings.DrawerBarAction
+import dev.vladon.vesna.launcher.settings.DrawerBarLogo
+import dev.vladon.vesna.launcher.settings.DrawerBarOptions
+import dev.vladon.vesna.launcher.settings.DrawerPreferences
+import dev.vladon.vesna.launcher.settings.DrawerSearchAppearance
 import dev.vladon.vesna.launcher.settings.DrawerTabBarPlacement
 import dev.vladon.vesna.launcher.settings.EXTRA_DRAWER_FOLDER_ID
 import dev.vladon.vesna.launcher.settings.LauncherSearchMode
@@ -64,6 +74,7 @@ import java.util.concurrent.atomic.AtomicReference
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -89,6 +100,7 @@ class SearchPresentationTest {
     private var backdropClicks = 0
     private val interceptFolderPicker = AtomicBoolean(false)
     private val folderPickerIntent = AtomicReference<Intent?>(null)
+    private var barLaunches: MutableList<Intent>? = null
 
     private fun isolated(base: Context): Context = object : ContextWrapper(base) {
         private var inflater: LayoutInflater? = null
@@ -97,6 +109,7 @@ class SearchPresentationTest {
         } else base.getSystemService(name)
 
         override fun startActivity(intent: Intent) {
+            barLaunches?.let { it.add(Intent(intent)); return }
             if (interceptFolderPicker.get() && intent.hasExtra(EXTRA_DRAWER_FOLDER_ID)) {
                 folderPickerIntent.set(Intent(intent))
             } else {
@@ -178,6 +191,9 @@ class SearchPresentationTest {
         preferences.microresultsEnabled = false
         createDrawer(listOf(app("tool", "Tool")))
         onDrawer { view ->
+            // A lone default Apps tab is hidden while filtering.
+            view.workProfileUserSerial = 11L
+            view.workAppsInOwnTab = true
             view.layoutDirection = View.LAYOUT_DIRECTION_RTL
             view.layoutParams = view.layoutParams.apply { height = dp(340) }
         }
@@ -433,9 +449,27 @@ class SearchPresentationTest {
                 onDrawer { found = it.findVisible(description) != null }
                 return found
             }
-            fun clickFolder() {
-                onDrawer { assertTrue(requireNotNull(it.findVisible(description)).performClick()) }
-                assertTrue("The real personal member did not open", until { member(personal.accessibilityLabel) != null })
+            fun clickFolder(): AccessibilityNodeInfo {
+                // A profile refresh can detach the result between the visibility check and the tap.
+                assertTrue("The folder result did not become clickable", until {
+                    var clicked = false
+                    onDrawer { view ->
+                        val list = view.findViewById<androidx.recyclerview.widget.RecyclerView>(R.id.drawer_list)
+                        if (list.hasPendingAdapterUpdates()) return@onDrawer
+                        val tile = list.findVisible(description) ?: return@onDrawer
+                        if (tile.getGlobalVisibleRect(Rect())) {
+                            assertTrue(tile.performClick())
+                            clicked = true
+                        }
+                    }
+                    clicked
+                })
+                var opened: AccessibilityNodeInfo? = null
+                assertTrue("The real personal member did not open", until {
+                    opened = member(personal.accessibilityLabel)
+                    opened != null
+                })
+                return requireNotNull(opened)
             }
 
             fun popupBounds(): Rect? {
@@ -625,8 +659,7 @@ class SearchPresentationTest {
                 })
                 onDrawer { launches.clear() }
                 assertTrue(until { folderVisible() })
-                clickFolder()
-                val stalePersonal = requireNotNull(member(personal.accessibilityLabel))
+                val stalePersonal = clickFolder()
                 onDrawer { view ->
                     view.groupsStore.update { groups -> groups.copy(folders = groups.folders.map { existing -> if (existing.id == folder.id) existing.copy(includedApps = apps.map { app -> app.key }.filterNot { key -> key == personal.key }) else existing }) }
                 }
@@ -728,8 +761,7 @@ class SearchPresentationTest {
                 view.refreshSurfaceStyle()
             }
             assertTrue(until { folderVisible() })
-            clickFolder()
-            val staleMember = requireNotNull(member(personal.accessibilityLabel))
+            val staleMember = clickFolder()
             openActions()
             val staleSort = requireNotNull(action(context.getString(R.string.folder_action_sort)))
             onDrawer { it.groupsStore.removeFolder(folder.id) }
@@ -825,6 +857,37 @@ class SearchPresentationTest {
     }
 
     @Test
+    fun immersiveSearchBrowsesTheVisibleCatalogueUntilThereIsAQuery() {
+        preferences.mode = LauncherSearchMode.IMMERSIVE
+        preferences.shortcutsEnabled = false
+        preferences.limitAppsToOneRow = true
+        val visible = List(12) { app("tool$it", "Tool $it") }
+        val hidden = app("hidden", "Hidden")
+        val work = LauncherApp(AppKey("fixture.work", "Main", 11L), "Work")
+        val apps = visible + hidden + work
+        access.set(DrawerProfileAccess(setOf(0L), false, setOf(0L, 11L), setOf(11L), 0L))
+        createDrawer(apps)
+        onDrawer { view ->
+            view.layoutParams = view.layoutParams.apply { width = dp(120) }
+            view.submitApps(apps, setOf(hidden.key))
+            view.openSearch()
+        }
+        assertVisibleKeys(visible.map { it.key })
+        onDrawer { view ->
+            assertFalse(view.findViewById<View>(R.id.drawer_search_history_scroller).isShown)
+            val field = view.findViewById<EditText>(R.id.drawer_search)
+            assertTrue(field.hasFocus())
+            field.setText("tool")
+        }
+        assertVisibleKeys(listOf(visible.first().key))
+        onDrawer { view ->
+            assertTrue(view.findViewById<View>(R.id.drawer_clear_search).performClick())
+        }
+        assertVisibleKeys(visible.map { it.key })
+        onDrawer { view -> assertTrue(view.findViewById<EditText>(R.id.drawer_search).hasFocus()) }
+    }
+
+    @Test
     fun searchHistoryTabsUseRealRanksAndRespectProfileAndHiddenApps() {
         preferences.mode = LauncherSearchMode.WINDOW
         preferences.limitAppsToOneRow = false
@@ -841,6 +904,8 @@ class SearchPresentationTest {
         ))
         createDrawer(apps)
         onDrawer { view ->
+            view.tabBarPlacement = DrawerTabBarPlacement.TOP
+            view.workAppsInOwnTab = false
             view.historyUsageProvider = { usage.get() }
             view.searchTimeReader = SearchPackageTimeReader({ 0L }, { name ->
                 lookups.add(name)
@@ -1004,6 +1069,153 @@ class SearchPresentationTest {
     }
 
     @Test
+    fun drawerSearchAppearanceRefreshAndResetKeepQueryFocusAndWindowStyle() {
+        preferences.mode = LauncherSearchMode.WINDOW
+        createDrawer(emptyList())
+        onDrawer { view ->
+            val drawerPrefs = DrawerPreferences(view.context)
+            val styles = SurfaceStylePreferences(view.context)
+            styles.set(StyleSurface.DRAWER, StyleColorRole.SURFACE, Color.WHITE)
+            styles.set(StyleSurface.DRAWER_SEARCH, StyleColorRole.SURFACE, Color.BLACK)
+            styles.set(StyleSurface.DRAWER_SEARCH, StyleColorRole.TEXT, Color.WHITE)
+            styles.setMinimumTextContrast(StyleSurface.DRAWER_SEARCH, 70)
+            view.openSearch()
+            val search = view.findViewById<EditText>(R.id.drawer_search)
+            val bar = view.findViewById<View>(R.id.drawer_search_bar)
+            val panel = view.findViewById<View>(R.id.drawer_content)
+            val panelRadius = (panel.background as GradientDrawable).cornerRadius
+            val panelElevation = panel.elevation
+            search.setText("appearance")
+
+            fun assertBar(fill: Int, radiusDp: Int) {
+                val shape = bar.background.current as GradientDrawable
+                assertEquals(fill, ColorUtils.compositeColors(shape.color!!.defaultColor, Color.WHITE))
+                assertEquals(radiusDp * view.resources.displayMetrics.density, shape.cornerRadius, .01f)
+                assertTrue(ColorUtils.calculateContrast(search.currentTextColor, fill) >= 7.0)
+                assertTrue(ColorUtils.calculateContrast(search.currentHintTextColor, fill) >= 7.0)
+                assertEquals("appearance", search.text.toString())
+                assertTrue(search.hasFocus())
+                assertNull(view.background)
+                val outer = panel.background as GradientDrawable
+                assertEquals(Color.WHITE, outer.color!!.defaultColor)
+                assertEquals(panelRadius, outer.cornerRadius, .01f)
+                assertEquals(panelElevation, panel.elevation, .01f)
+            }
+
+            drawerPrefs.searchAppearance = DrawerSearchAppearance(transparency = 80, shadow = true, radiusDp = 8)
+            view.refreshSurfaceStyle()
+            assertBar(Color.rgb(204, 204, 204), 8)
+            assertTrue(bar.elevation > 0f)
+
+            drawerPrefs.searchAppearance = DrawerSearchAppearance()
+            view.refreshSurfaceStyle()
+            assertBar(Color.BLACK, 22)
+            assertEquals(0f, bar.elevation, .01f)
+            assertEquals(Color.WHITE, search.currentTextColor)
+
+            styles.set(StyleSurface.DRAWER_SEARCH, StyleColorRole.SURFACE, null)
+            view.refreshSurfaceStyle()
+            assertBar(Color.WHITE, 22)
+        }
+    }
+
+    @Test
+    fun drawerBarActionsPreserveEditingAndNeverSendTypedQueries() {
+        val actions = listOf(DrawerBarAction.DATE, DrawerBarAction.VOICE, DrawerBarAction.WEATHER,
+            DrawerBarAction.ASSISTANT, DrawerBarAction.GOOGLE, DrawerBarAction.STORE)
+        val prefs = DrawerPreferences(fixtureContext)
+        prefs.barOptions = DrawerBarOptions(DrawerBarLogo.VESNA, actions = actions)
+        prefs.searchBarPlacement = DrawerTabBarPlacement.BOTTOM
+        preferences.mode = LauncherSearchMode.WINDOW
+        createDrawer(emptyList())
+        val intents = mutableListOf<Intent>()
+        onDrawer { view ->
+            barLaunches = intents
+            view.open(showKeyboard = false)
+        }
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+        onDrawer { view ->
+            val field = view.findViewById<EditText>(R.id.drawer_search)
+            val bar = view.findViewById<LinearLayout>(R.id.drawer_search_bar)
+            fun button(action: DrawerBarAction) = requireNotNull(bar.findViewWithTag<View>("drawer:bar-action:${action.name}"))
+            val date = button(DrawerBarAction.DATE)
+            val row = date.parent as ViewGroup
+            assertTrue(field.width >= dp(96))
+            assertEquals(actions.map { context.getString(it.title) },
+                (0 until row.childCount).map { row.getChildAt(it).contentDescription.toString() })
+            actions.forEach { action ->
+                val button = button(action)
+                assertTrue("$action must be accessible", button.isFocusable && button.isShown &&
+                    button.width >= dp(48) && button.height >= dp(48))
+            }
+            assertTrue(date.performClick())
+            assertTrue(intents.single().selector!!.hasCategory(Intent.CATEGORY_APP_CALENDAR))
+            field.requestFocus()
+            field.setText("private phrase")
+            field.setSelection(5)
+            assertFalse(date.isShown)
+            date.performClick()
+            assertEquals(1, intents.size)
+            assertEquals(5, field.selectionStart)
+            assertTrue(field.hasFocus())
+            assertTrue(view.findViewById<View>(R.id.drawer_clear_search).performClick())
+            assertTrue(button(DrawerBarAction.VOICE).performClick())
+            assertEquals(android.speech.RecognizerIntent.ACTION_WEB_SEARCH, intents.last().action)
+            assertTrue(button(DrawerBarAction.WEATHER).performClick())
+            assertEquals(Intent.ACTION_WEB_SEARCH, intents.last().action)
+            assertEquals(context.getString(R.string.drawer_bar_weather), intents.last().getStringExtra(SearchManager.QUERY))
+            assertTrue(button(DrawerBarAction.ASSISTANT).performClick())
+            assertEquals(Intent.ACTION_ASSIST, intents.last().action)
+            assertEquals(4, intents.size)
+            view.closeOnLaunch = { true }
+            assertTrue(button(DrawerBarAction.DATE).performClick())
+            assertFalse(view.isOpen)
+            view.openSearch()
+            assertFalse(date.isShown)
+            date.performClick()
+            assertEquals(5, intents.size)
+        }
+    }
+
+    @Test
+    fun drawerSearchWireframeOutlinesUnfocusedBarWithoutTintingDrawer() {
+        createDrawer(emptyList())
+        onDrawer { view ->
+            val drawerPrefs = DrawerPreferences(view.context)
+            val styles = SurfaceStylePreferences(view.context)
+            styles.set(StyleSurface.DRAWER, StyleColorRole.SURFACE, Color.WHITE)
+            styles.set(StyleSurface.DRAWER_SEARCH, StyleColorRole.SURFACE, Color.CYAN)
+            styles.set(StyleSurface.DRAWER_SEARCH, StyleColorRole.TEXT, Color.BLACK)
+            view.open(showKeyboard = false)
+            val bar = view.findViewById<View>(R.id.drawer_search_bar)
+
+            fun assertUnfocusedBar(wireframe: Boolean) {
+                drawerPrefs.searchAppearance = DrawerSearchAppearance(wireframe = wireframe, radiusDp = 0)
+                view.refreshSurfaceStyle()
+                assertFalse(bar.isActivated)
+                val background = (view.background as ColorDrawable).color
+                assertEquals(Color.WHITE, background)
+                val shape = bar.background.current as GradientDrawable
+                assertEquals(0f, shape.cornerRadius, .01f)
+                val fill = if (wireframe) background else Color.CYAN
+                assertEquals(fill, ColorUtils.compositeColors(shape.color!!.defaultColor, background))
+                // GradientDrawable exposes the fill but not the stroke. Sample only its straight edge.
+                val image = shape.toBitmap(dp(100), dp(44))
+                try {
+                    val edge = ColorUtils.compositeColors(image.getPixel(image.width / 2, 0), background)
+                    if (wireframe) assertTrue(ColorUtils.calculateContrast(edge, fill) >= 3.0)
+                    else assertEquals(fill, edge)
+                } finally {
+                    image.recycle()
+                }
+            }
+
+            assertUnfocusedBar(wireframe = true)
+            assertUnfocusedBar(wireframe = false)
+        }
+    }
+
+    @Test
     fun windowStyleRefreshKeepsQueryAndMeetsRequestedContrast() {
         preferences.mode = LauncherSearchMode.WINDOW
         createDrawer(emptyList())
@@ -1041,6 +1253,8 @@ class SearchPresentationTest {
         val work = personal.copy(key = personal.key.copy(userSerial = 11L), badgedLabel = "Calendar (Work)")
         createDrawer(listOf(personal, work))
         onDrawer { view ->
+            view.tabBarPlacement = DrawerTabBarPlacement.TOP
+            view.workAppsInOwnTab = false
             view.workProfileUserSerial = 11L
             view.openSearch()
             view.findViewById<EditText>(R.id.drawer_search).setText("calendar")
@@ -1065,6 +1279,422 @@ class SearchPresentationTest {
             view.submitApps(emptyList())
             personalTile?.performClick()
             assertTrue(launches.isEmpty())
+        }
+    }
+
+    @Test
+    fun inlineCalculationTracksInputWithoutChangingEditingOrCopyResult() {
+        preferences.shortcutsEnabled = false
+        createDrawer(emptyList())
+        onDrawer { view ->
+            view.openSearch()
+            view.findViewById<EditText>(R.id.drawer_search).setText("2+2")
+        }
+        assertTrue(until {
+            var ready = false
+            onDrawer { view ->
+                val search = view.findViewById<EditText>(R.id.drawer_search)
+                ready = search.width > 0 && search.layout != null && !search.isLayoutRequested
+            }
+            ready
+        })
+        var first = emptySet<Pair<Int, Int>>()
+        onDrawer { view ->
+            val search = view.findViewById<EditText>(R.id.drawer_search)
+            val connection = requireNotNull(search.onCreateInputConnection(EditorInfo()))
+            assertTrue(connection.setComposingRegion(0, 3))
+            search.setSelection(2, 3)
+            preferences.microresultsEnabled = false
+            view.refreshSurfaceStyle()
+            assertTrue(search.isCursorVisible)
+            assertTrue(search.hasFocus())
+            preferences.microresultsEnabled = true
+            view.refreshSurfaceStyle()
+            assertTrue(search.isCursorVisible)
+            assertTrue(search.hasFocus())
+            search.isCursorVisible = false
+            first = relativeInlineInk(inlineDifference(view), search.width)
+            assertTrue("The inline calculation should be visible", first.isNotEmpty())
+            assertEquals("2+2", search.text.toString())
+            assertEquals(2, search.selectionStart)
+            assertEquals(3, search.selectionEnd)
+            assertEquals(0, BaseInputConnection.getComposingSpanStart(search.text))
+            assertEquals(3, BaseInputConnection.getComposingSpanEnd(search.text))
+            val node = search.createAccessibilityNodeInfo()
+            assertEquals("2+2", node.text.toString())
+            assertEquals(2, node.textSelectionStart)
+            assertEquals(3, node.textSelectionEnd)
+            node.recycle()
+            assertTrue(connection.finishComposingText())
+            search.isCursorVisible = true
+            typeKey(view, KeyEvent.KEYCODE_3)
+            assertEquals("2+3", search.text.toString())
+            assertEquals(3, search.selectionStart)
+            assertTrue(search.isCursorVisible)
+        }
+        assertTrue(until {
+            var ready = false
+            onDrawer { ready = !it.findViewById<EditText>(R.id.drawer_search).isLayoutRequested }
+            ready
+        })
+        onDrawer { view ->
+            val search = view.findViewById<EditText>(R.id.drawer_search)
+            search.isCursorVisible = false
+            assertNoInlineInk(search)
+            assertNull(view.findVisibleText("= 5"))
+            val changed = relativeInlineInk(inlineDifference(view), search.width)
+            assertTrue("The updated calculation should be visible", changed.isNotEmpty())
+            assertNotEquals("The old inline result must not remain after editing", first, changed)
+            preferences.microresultsEnabled = true
+            view.refreshSurfaceStyle()
+        }
+        assertTrue(until {
+            var visible = false
+            onDrawer { visible = it.findVisibleText("= 5") != null }
+            visible
+        })
+        onDrawer { view ->
+            val search = view.findViewById<EditText>(R.id.drawer_search)
+            val result = requireNotNull(view.findVisibleText("= 5")) as TextView
+            assertEquals(context.getString(R.string.search_copy_result, "5"), result.contentDescription)
+            assertTrue(result.performClick())
+            val clipboard = view.context.getSystemService(android.content.ClipboardManager::class.java)
+            assertEquals("5", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+            view.findViewById<View>(R.id.drawer_clear_search).performClick()
+            assertEquals("", search.text.toString())
+            assertTrue(inlineDifference(view).first.all { it == 0 })
+            assertNull(view.findVisibleText("= 5"))
+            search.setText("2+")
+        }
+        assertTrue(until {
+            var ready = false
+            onDrawer { ready = !it.findViewById<EditText>(R.id.drawer_search).isLayoutRequested }
+            ready
+        })
+        onDrawer { view ->
+            val search = view.findViewById<EditText>(R.id.drawer_search)
+            preferences.microresultsEnabled = true
+            view.refreshSurfaceStyle()
+            assertNoInlineInk(search)
+            assertTrue(inlineDifference(view).first.all { it == 0 })
+        }
+    }
+
+    @Test
+    fun inlineCalculationFitsRtlAndScaledTextAndStaysOutOfOtherPresentations() {
+        preferences.shortcutsEnabled = false
+        createDrawer(emptyList())
+        onDrawer { view ->
+            view.openSearch()
+            view.findViewById<EditText>(R.id.drawer_search).apply {
+                isCursorVisible = false
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
+                setText("2+2")
+            }
+        }
+        for (direction in listOf(View.LAYOUT_DIRECTION_LTR, View.LAYOUT_DIRECTION_RTL)) {
+            onDrawer { it.layoutDirection = direction }
+            assertTrue(until {
+                var ready = false
+                onDrawer { view ->
+                    val search = view.findViewById<EditText>(R.id.drawer_search)
+                    ready = search.layoutDirection == direction && search.width > 0 &&
+                        search.layout != null && !search.isLayoutRequested
+                }
+                ready
+            })
+            onDrawer { view ->
+                val search = view.findViewById<EditText>(R.id.drawer_search)
+                val (pixels, bounds) = inlineDifference(view)
+                assertTrue("A result that fits must appear for direction $direction", pixels.any { it != 0 })
+                val layout = search.layout
+                assertEquals(if (direction == View.LAYOUT_DIRECTION_RTL) -1 else 1, layout.getParagraphDirection(0))
+                val left = search.compoundPaddingLeft + layout.getLineLeft(0) - search.scrollX
+                val right = search.compoundPaddingLeft + layout.getLineRight(0) - search.scrollX
+                if (layout.getParagraphDirection(0) < 0) {
+                    assertTrue("The result must not overlap the RTL query", bounds.right <= left)
+                } else {
+                    assertTrue("The result must not overlap the LTR query", bounds.left >= right)
+                }
+                assertEquals("2+2", search.text.toString())
+            }
+        }
+        onDrawer { view -> view.layoutParams = view.layoutParams.apply { width = dp(120) } }
+        assertTrue(until {
+            var ready = false
+            onDrawer { view ->
+                val search = view.findViewById<EditText>(R.id.drawer_search)
+                ready = view.width == dp(120) && search.width > 0 && !search.isLayoutRequested
+            }
+            ready
+        })
+        onDrawer { view ->
+            assertTrue("The inline result must yield to the query on a narrow screen",
+                inlineDifference(view).first.all { it == 0 })
+            view.layoutParams = view.layoutParams.apply { width = ViewGroup.LayoutParams.MATCH_PARENT }
+        }
+        assertTrue(until {
+            var ready = false
+            onDrawer { view ->
+                val search = view.findViewById<EditText>(R.id.drawer_search)
+                ready = view.width > dp(120) && search.layout != null && !search.isLayoutRequested
+            }
+            ready
+        })
+        onDrawer { view ->
+            assertTrue("The calculation must return when space is restored",
+                inlineDifference(view).first.any { it != 0 })
+            preferences.mode = LauncherSearchMode.WINDOW
+            view.openSearch()
+        }
+        assertTrue(until {
+            var ready = false
+            onDrawer { view ->
+                val search = view.findViewById<EditText>(R.id.drawer_search)
+                ready = view.isWindowSearchOpen && search.width > 0 && !search.isLayoutRequested
+            }
+            ready
+        })
+        onDrawer { view ->
+            assertTrue("Window search keeps only the copyable result", inlineDifference(view).first.all { it == 0 })
+            preferences.microresultsEnabled = true
+            view.refreshSurfaceStyle()
+        }
+        assertTrue(until {
+            var visible = false
+            onDrawer { visible = it.findVisibleText("= 4") != null }
+            visible
+        })
+        onDrawer { view ->
+            assertEquals("= 4", (requireNotNull(view.findVisibleText("= 4")) as TextView).text.toString())
+            view.open(showKeyboard = false)
+            assertTrue("The ordinary drawer must not show an inline calculation", inlineDifference(view).first.all { it == 0 })
+        }
+    }
+
+    @Test
+    fun directUrlIsAnExplicitOnlyResultInBothSearchPresentations() {
+        preferences.shortcutsEnabled = false
+        preferences.microresultsEnabled = true
+        createDrawer(emptyList())
+        val handed = mutableListOf<Intent>()
+        val query = "https://example.org/a%2Fb?q=x%2By%26z"
+        val label = context.getString(R.string.search_open_url, query)
+        for (mode in LauncherSearchMode.entries) {
+            preferences.mode = mode
+            onDrawer { view ->
+                view.externalSearchActions = false
+                view.onSearchAction = { handed.add(Intent(it)) }
+                view.closeOnLaunch = { false }
+                view.openSearch()
+                view.findViewById<EditText>(R.id.drawer_search).setText(query)
+            }
+            assertTrue("$mode must show the direct result", until {
+                var shown = false
+                onDrawer { shown = it.findVisible(label) != null }
+                shown
+            })
+            onDrawer { view ->
+                val field = view.findViewById<EditText>(R.id.drawer_search)
+                val result = requireNotNull(view.findVisible(label))
+                assertEquals(query, (result as TextView).text.toString())
+                assertFalse(view.findViewById<View>(R.id.drawer_no_results).isShown)
+                assertTrue(handed.isEmpty())
+                field.onEditorAction(EditorInfo.IME_ACTION_DONE)
+                assertTrue(handed.isEmpty())
+                assertTrue(result.performClick())
+                assertEquals(1, handed.size)
+                assertEquals(Intent.ACTION_VIEW, handed.single().action)
+                assertTrue(handed.single().hasCategory(Intent.CATEGORY_BROWSABLE))
+                assertNull(handed.single().component)
+                assertEquals(query, handed.single().data.toString())
+                handed.clear()
+                preferences.microresultsEnabled = false
+                view.refreshSurfaceStyle()
+                assertNull(view.findVisible(label))
+                assertEquals(query, field.text.toString())
+                preferences.microresultsEnabled = true
+                view.refreshSurfaceStyle()
+            }
+        }
+    }
+
+    @Test
+    fun schemelessUrlDefaultsToHttpsOnlyAfterSelectionInBothSearchPresentations() {
+        preferences.shortcutsEnabled = false
+        preferences.microresultsEnabled = true
+        createDrawer(emptyList())
+        val handed = mutableListOf<Intent>()
+        val query = "example.org:8443/a%2Fb?q=x%2By%26z"
+        val url = "https://$query"
+        val label = context.getString(R.string.search_open_url, url)
+        for (mode in LauncherSearchMode.entries) {
+            preferences.mode = mode
+            onDrawer { view ->
+                view.externalSearchActions = false
+                view.onSearchAction = { handed.add(Intent(it)) }
+                view.closeOnLaunch = { false }
+                view.openSearch()
+                view.findViewById<EditText>(R.id.drawer_search).setText(query)
+            }
+            assertTrue("$mode must show the HTTPS result", until {
+                var shown = false
+                onDrawer { shown = it.findVisible(label) != null }
+                shown
+            })
+            onDrawer { view ->
+                val field = view.findViewById<EditText>(R.id.drawer_search)
+                val result = requireNotNull(view.findVisible(label)) as TextView
+                assertEquals(url, result.text.toString())
+                assertEquals(if (mode == LauncherSearchMode.IMMERSIVE) url else null, (field as InlineSearchEditText).inlineResult)
+                assertEquals(query, field.text.toString())
+                assertFalse(view.findViewById<View>(R.id.drawer_no_results).isShown)
+                field.onEditorAction(EditorInfo.IME_ACTION_DONE)
+                assertTrue(handed.isEmpty())
+                assertTrue(result.performClick())
+                assertEquals(1, handed.size)
+                assertEquals(Intent.ACTION_VIEW, handed.single().action)
+                assertTrue(handed.single().hasCategory(Intent.CATEGORY_BROWSABLE))
+                assertNull(handed.single().component)
+                assertEquals(url, handed.single().data.toString())
+                handed.clear()
+            }
+        }
+    }
+
+    @Test
+    fun longInlineConversionUsesRemainingSpaceWithoutCoveringInput() {
+        createDrawer(emptyList())
+        onDrawer { view ->
+            val field = InlineSearchEditText(view.context).apply {
+                background = null
+                isCursorVisible = false
+                setSingleLine(true)
+                setTextSize(TypedValue.COMPLEX_UNIT_DIP, 20f)
+                setText("10km")
+                setSelection(length())
+                inlineResult = requireNotNull(calculateSearch("10km")).displayTitle(context)
+                val partialWidth = compoundPaddingLeft + compoundPaddingRight + dp(8) +
+                    (paint.measureText("10km") + textSize * 4f).toInt()
+                measure(View.MeasureSpec.makeMeasureSpec(partialWidth, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(dp(48), View.MeasureSpec.EXACTLY))
+                layout(0, 0, measuredWidth, measuredHeight)
+            }
+            val edge = field.compoundPaddingLeft + field.layout.getLineRight(0) - field.scrollX
+            val available = field.width - field.compoundPaddingRight - edge - dp(8)
+            assertTrue("Expected a partial hint, available=$available", available >= 3 * field.textSize && available < field.paint.measureText("– ${field.inlineResult}"))
+            val withHint = searchBitmap(field)
+            field.inlineResult = null
+            val withoutHint = searchBitmap(field)
+            try {
+                var visible = false
+                for (y in 0 until field.height) for (x in 0 until field.width) {
+                    if (withHint.getPixel(x, y) == withoutHint.getPixel(x, y)) continue
+                    assertTrue(x >= edge && x < field.width - field.compoundPaddingRight)
+                    visible = true
+                }
+                assertTrue("Part of the conversion must be visible", visible)
+                assertEquals("10km", field.text.toString())
+            } finally {
+                withHint.recycle()
+                withoutHint.recycle()
+            }
+        }
+    }
+
+    @Test
+    fun parcelTrackingNeedsAValidNumberAndExplicitSelectionInBothModes() {
+        preferences.shortcutsEnabled = false
+        preferences.microresultsEnabled = true
+        createDrawer(emptyList())
+        val handed = mutableListOf<Intent>()
+        val number = "1Z999AA10123456784"
+        val label = "UPS $number. ${context.getString(R.string.search_track_ups)}"
+        for (mode in LauncherSearchMode.entries) {
+            preferences.mode = mode
+            onDrawer { view ->
+                view.externalSearchActions = false
+                view.onSearchAction = { handed.add(it) }
+                view.closeOnLaunch = { false }
+                view.openSearch()
+                val field = view.findViewById<InlineSearchEditText>(R.id.drawer_search)
+                field.isCursorVisible = false
+                field.setText(number)
+            }
+            assertTrue(until {
+                var visible = false
+                onDrawer { visible = (it.findVisible(label)?.height ?: 0) >= dp(48) }
+                visible
+            })
+            onDrawer { view ->
+                val field = view.findViewById<InlineSearchEditText>(R.id.drawer_search)
+                val action = requireNotNull(view.findVisible(label))
+                assertEquals(if (mode == LauncherSearchMode.IMMERSIVE) "UPS $number" else null, field.inlineResult)
+                assertFalse(view.findViewById<View>(R.id.drawer_no_results).isShown)
+                field.onEditorAction(EditorInfo.IME_ACTION_DONE)
+                assertTrue(handed.isEmpty())
+                assertTrue(action.performClick())
+                val intent = handed.single()
+                assertEquals(Intent.ACTION_VIEW, intent.action)
+                assertTrue(intent.hasCategory(Intent.CATEGORY_BROWSABLE))
+                assertNull(intent.component)
+                assertEquals("https://www.ups.com/track?tracknum=$number", intent.data.toString())
+                handed.clear()
+                field.setText("1Z999AA10123456780")
+                action.performClick()
+                assertTrue(handed.isEmpty())
+                assertNull(view.findVisible(label))
+                assertNull(field.inlineResult)
+            }
+        }
+    }
+
+    @Test
+    fun conversionResultsAppearInBothSearchPresentationsWithoutDispatch() {
+        preferences.shortcutsEnabled = false
+        preferences.microresultsEnabled = true
+        createDrawer(emptyList())
+        val handed = mutableListOf<Intent>()
+        for (mode in LauncherSearchMode.entries) {
+            preferences.mode = mode
+            onDrawer { view ->
+                view.externalSearchActions = true
+                view.onSearchAction = { handed.add(it) }
+                view.openSearch()
+            }
+            for ((query, label, exact) in listOf(
+                Triple("70C", "158°F\n70°C", "158 °F"),
+                Triple("70F", "21°C\n70°F", "21.11111111111111 °C"),
+                Triple("10km", "6.214 ${context.getString(R.string.search_unit_mile)}\n10 ${context.getString(R.string.search_unit_kilometre)}", "6.21371192237334 mi"),
+                Triple("1/2 pounds in grams", "226.8 ${context.getString(R.string.search_unit_gram)}\n0.5 ${context.getString(R.string.search_unit_pound)}", "226.796185 g"),
+            )) {
+                onDrawer { it.findViewById<EditText>(R.id.drawer_search).setText(query) }
+                assertTrue("$mode: $query", until {
+                    var shown = false
+                    onDrawer { shown = it.findVisibleText(label)?.height?.let { height -> height >= dp(48) } == true }
+                    shown
+                })
+                onDrawer { view ->
+                    val rendered = requireNotNull(view.findVisibleText(label))
+                    val title = label.substringBefore('\n')
+                    assertEquals(context.getString(R.string.search_copy_conversion, title, label.substringAfter('\n'), exact), rendered.contentDescription)
+                    assertTrue(rendered.isFocusable)
+                    val field = view.findViewById<InlineSearchEditText>(R.id.drawer_search)
+                    assertEquals(if (mode == LauncherSearchMode.IMMERSIVE) title else null, field.inlineResult)
+                    assertEquals(query, field.text.toString())
+                    assertTrue(rendered.performClick())
+                    val clipboard = view.context.getSystemService(android.content.ClipboardManager::class.java)
+                    assertEquals(exact, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+                    assertTrue(handed.isEmpty())
+                }
+            }
+            onDrawer { it.findViewById<EditText>(R.id.drawer_search).setText("1/0 lb to g") }
+            assertTrue(until {
+                var cleared = false
+                onDrawer { cleared = it.findVisibleText("226.8 ${context.getString(R.string.search_unit_gram)}\n0.5 ${context.getString(R.string.search_unit_pound)}") == null && it.findViewById<InlineSearchEditText>(R.id.drawer_search).inlineResult == null }
+                cleared
+            })
+            assertTrue(handed.isEmpty())
         }
     }
 
@@ -1129,7 +1759,7 @@ class SearchPresentationTest {
             })
             val saved = Bundle()
             onDrawer { view ->
-                view.findViewById<View>(R.id.drawer_search_new_updated).performClick()
+                if (mode == LauncherSearchMode.WINDOW) view.findViewById<View>(R.id.drawer_search_new_updated).performClick()
                 view.findViewById<EditText>(R.id.drawer_search).apply {
                     assertTrue(hasFocus())
                     setText("search state 314159")
@@ -1183,7 +1813,7 @@ class SearchPresentationTest {
                 val search = view.findViewById<EditText>(R.id.drawer_search)
                 assertTrue(view.isSearchOpen)
                 assertEquals(mode == LauncherSearchMode.WINDOW, view.isWindowSearchOpen)
-                assertTrue(view.findViewById<View>(R.id.drawer_search_new_updated).isSelected)
+                assertEquals(mode == LauncherSearchMode.WINDOW, view.findViewById<View>(R.id.drawer_search_new_updated).isSelected)
                 assertEquals("search state 314159", search.text.toString())
                 assertEquals(6, search.selectionStart)
                 assertEquals(12, search.selectionEnd)
@@ -1205,6 +1835,64 @@ class SearchPresentationTest {
             requireNotNull(scenario).close()
             scenario = null
         }
+    }
+
+    private fun searchBitmap(search: EditText): Bitmap =
+        Bitmap.createBitmap(search.width, search.height, Bitmap.Config.ARGB_8888).also {
+            search.draw(Canvas(it).apply { translate(-search.scrollX.toFloat(), -search.scrollY.toFloat()) })
+        }
+
+    private fun assertNoInlineInk(search: EditText) {
+        val layout = search.layout
+        val rtl = layout.getParagraphDirection(0) < 0
+        val edge = search.compoundPaddingLeft +
+            (if (rtl) layout.getLineLeft(0) else layout.getLineRight(0)) - search.scrollX
+        val start = (if (rtl) search.compoundPaddingLeft else edge.toInt() + dp(4))
+            .coerceIn(0, search.width)
+        val end = (if (rtl) edge.toInt() - dp(4) else search.width - search.compoundPaddingRight)
+            .coerceIn(0, search.width)
+        assertTrue("The field must have room to detect an unwanted suggestion", end > start)
+        val bitmap = searchBitmap(search)
+        try {
+            for (y in 0 until bitmap.height) for (x in start until end) {
+                assertEquals("Disabled microresults must not leave inline ink", 0, Color.alpha(bitmap.getPixel(x, y)))
+            }
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun relativeInlineInk(diff: Pair<IntArray, Rect>, width: Int): Set<Pair<Int, Int>> {
+        val (pixels, bounds) = diff
+        return pixels.indices.asSequence().filter { pixels[it] != 0 }
+            .map { it % width - bounds.left to it / width - bounds.top }.toSet()
+    }
+
+    private fun inlineDifference(view: DrawerView): Pair<IntArray, Rect> {
+        val search = view.findViewById<EditText>(R.id.drawer_search)
+        preferences.microresultsEnabled = true
+        view.refreshSurfaceStyle()
+        val with = searchBitmap(search)
+        preferences.microresultsEnabled = false
+        view.refreshSurfaceStyle()
+        val without = searchBitmap(search)
+        val pixels = IntArray(with.width * with.height)
+        var left = with.width
+        var top = with.height
+        var right = 0
+        var bottom = 0
+        for (y in 0 until with.height) for (x in 0 until with.width) {
+            if (with.getPixel(x, y) != without.getPixel(x, y)) {
+                pixels[y * with.width + x] = 1
+                left = minOf(left, x)
+                top = minOf(top, y)
+                right = maxOf(right, x + 1)
+                bottom = maxOf(bottom, y + 1)
+            }
+        }
+        with.recycle()
+        without.recycle()
+        return pixels to Rect(left, top, right, bottom)
     }
 
     private fun createDrawer(apps: List<LauncherApp>) {

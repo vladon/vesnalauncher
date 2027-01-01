@@ -46,6 +46,17 @@
                 android:layout_height="wrap_content" />
         </LinearLayout>
 
+        <ImageView
+            android:id="@+id/drawer_swipe_indicator"
+            android:layout_width="24dp"
+            android:layout_height="24dp"
+            android:layout_gravity="bottom|center_horizontal"
+            android:src="@drawable/ic_drawer_swipe_hint"
+            android:clickable="false"
+            android:focusable="false"
+            android:importantForAccessibility="no"
+            android:visibility="gone" />
+
         <dev.vladon.vesna.launcher.ui.WorkspacePageIndicatorOverlay
             android:id="@+id/workspace_page_decoration"
             android:layout_width="match_parent"

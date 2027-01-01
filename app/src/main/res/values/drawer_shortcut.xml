@@ -1,0 +1,4 @@
+<resources>
+    <string name="drawer_shortcut_instruction">Touch and hold the icon, then drag it to Home.</string>
+    <string name="drawer_shortcut_drag_hint">Hold the icon to start dragging.</string>
+</resources>

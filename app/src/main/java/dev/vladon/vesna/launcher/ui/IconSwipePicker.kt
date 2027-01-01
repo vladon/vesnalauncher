@@ -464,7 +464,7 @@ internal fun IconSwipePickerDialog(
     }
 }
 
-private fun gesturePickerActionOrder(action: FolderAction): Int = when (action) {
+internal fun gesturePickerActionOrder(action: FolderAction): Int = when (action) {
     is FolderAction.Global -> when (action.action) {
         GestureAction.OPEN_DRAWER -> 0
         GestureAction.EXPAND_NOTIFICATIONS -> 1
@@ -521,24 +521,27 @@ private fun IconSwipeActionRow(label: String, action: FolderAction?, onClick: ()
 }
 
 @Composable
-private fun IconSwipeActionIcon(action: FolderAction) {
+internal fun IconSwipeActionIcon(
+    action: FolderAction,
+    modifier: Modifier = Modifier.size(38.dp).background(PickerIconBackground, CircleShape),
+    tint: Color = MaterialTheme.colorScheme.onPrimaryContainer,
+) {
     val global = (action as? FolderAction.Global)?.action
-    val foreground = MaterialTheme.colorScheme.onPrimaryContainer
-    Box(Modifier.size(38.dp).background(PickerIconBackground, CircleShape), contentAlignment = Alignment.Center) {
+    Box(modifier, contentAlignment = Alignment.Center) {
         val icon = if (global == GestureAction.OPEN_SETTINGS) R.drawable.ic_home_edit_settings else global?.systemGestureIcon()
         if (icon != null) {
-            Icon(painterResource(icon), contentDescription = null, tint = foreground, modifier = Modifier.size(24.dp))
+            Icon(painterResource(icon), contentDescription = null, tint = tint, modifier = Modifier.size(24.dp))
         } else {
             Canvas(Modifier.size(24.dp)) {
                 scale(size.width / 24f, pivot = Offset.Zero) {
                     fun dot(x: Float, y: Float, radius: Float = 1.8f) {
-                        drawCircle(foreground, radius, Offset(x, y))
+                        drawCircle(tint, radius, Offset(x, y))
                     }
                     when {
                         action == FolderAction.FirstItem -> {
-                            drawRoundRect(foreground, Offset(6f, 8f), Size(12f, 13f), CornerRadius(1.5f), style = Stroke(2f))
-                            drawLine(foreground, Offset(7f, 5f), Offset(17f, 5f), 1.7f, cap = StrokeCap.Round)
-                            drawLine(foreground, Offset(9f, 2.5f), Offset(15f, 2.5f), 1.7f, cap = StrokeCap.Round)
+                            drawRoundRect(tint, Offset(6f, 8f), Size(12f, 13f), CornerRadius(1.5f), style = Stroke(2f))
+                            drawLine(tint, Offset(7f, 5f), Offset(17f, 5f), 1.7f, cap = StrokeCap.Round)
+                            drawLine(tint, Offset(9f, 2.5f), Offset(15f, 2.5f), 1.7f, cap = StrokeCap.Round)
                         }
                         global == GestureAction.OPEN_DRAWER -> {
                             for (index in 0..2) {
@@ -559,7 +562,7 @@ private fun IconSwipeActionIcon(action: FolderAction) {
                                 cubicTo(18f, 7f, 17f, 3f, 12f, 3f)
                                 close()
                             }
-                            drawPath(bell, foreground)
+                            drawPath(bell, tint)
                             dot(12f, 20f, 1.5f)
                         }
                         global == GestureAction.OPEN_SEARCH -> {
@@ -568,8 +571,8 @@ private fun IconSwipeActionIcon(action: FolderAction) {
                             dot(4f, 14f)
                             dot(10f, 14f)
                             dot(16f, 15f)
-                            drawCircle(foreground, 3.3f, Offset(17f, 6f), style = Stroke(1.8f))
-                            drawLine(foreground, Offset(19.5f, 8.5f), Offset(22f, 11f), 1.8f, cap = StrokeCap.Round)
+                            drawCircle(tint, 3.3f, Offset(17f, 6f), style = Stroke(1.8f))
+                            drawLine(tint, Offset(19.5f, 8.5f), Offset(22f, 11f), 1.8f, cap = StrokeCap.Round)
                         }
                         global == GestureAction.OPEN_ASSISTANT -> {
                             dot(7f, 9f, 4.5f)
@@ -578,16 +581,16 @@ private fun IconSwipeActionIcon(action: FolderAction) {
                             dot(20f, 6f, 1.3f)
                         }
                         global == GestureAction.DEFAULT_PAGE -> {
-                            drawRect(foreground, Offset(7f, 3f), Size(10f, 18f))
-                            drawRect(foreground, Offset(3f, 6f), Size(2f, 12f))
-                            drawRect(foreground, Offset(19f, 6f), Size(2f, 12f))
+                            drawRect(tint, Offset(7f, 3f), Size(10f, 18f))
+                            drawRect(tint, Offset(3f, 6f), Size(2f, 12f))
+                            drawRect(tint, Offset(19f, 6f), Size(2f, 12f))
                         }
                         global == GestureAction.JUMP_TO_PAGE -> {
-                            drawRect(foreground, Offset(3f, 7f), Size(2f, 10f))
-                            drawRect(foreground, Offset(6f, 5f), Size(3f, 14f))
-                            drawRect(foreground, Offset(11f, 3f), Size(10f, 18f))
+                            drawRect(tint, Offset(3f, 7f), Size(2f, 10f))
+                            drawRect(tint, Offset(6f, 5f), Size(3f, 14f))
+                            drawRect(tint, Offset(11f, 3f), Size(10f, 18f))
                         }
-                        else -> drawRoundRect(foreground, Offset(5f, 5f), Size(14f, 14f), CornerRadius(2f), style = Stroke(2f))
+                        else -> drawRoundRect(tint, Offset(5f, 5f), Size(14f, 14f), CornerRadius(2f), style = Stroke(2f))
                     }
                 }
             }

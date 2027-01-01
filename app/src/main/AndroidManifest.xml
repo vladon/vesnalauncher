@@ -45,6 +45,9 @@
         <intent>
             <action android:name="android.intent.action.CREATE_SHORTCUT" />
         </intent>
+        <intent>
+            <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+        </intent>
     </queries>
 
     <application
@@ -61,7 +64,7 @@
         <activity
             android:name=".ui.HomeActivity"
             android:clearTaskOnLaunch="true"
-            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|density"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize"
             android:excludeFromRecents="true"
             android:exported="true"
             android:launchMode="singleTask"
@@ -78,6 +81,13 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+
+        <activity-alias
+            android:name="dev.vladon.vesna.launcher.ui.OpenDrawer"
+            android:exported="true"
+            android:icon="@drawable/ic_drawer_shortcut"
+            android:label="@string/drawer_title"
+            android:targetActivity=".ui.HomeActivity" />
 
         <activity
             android:name=".settings.SettingsActivity"
@@ -107,6 +117,18 @@
                 <data android:scheme="vesna" android:host="settings" android:path="/gestures" />
             </intent-filter>
         </activity>
+
+        <receiver
+            android:name=".workspace.SearchWidgetProvider"
+            android:exported="false"
+            android:label="@string/widget_search_title">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_search_provider_info" />
+        </receiver>
 
         <service
             android:name=".ui.ConfiguredShortcutWorkerService"

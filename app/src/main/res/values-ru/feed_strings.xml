@@ -28,8 +28,11 @@
     <string name="feed_empty_cards">Карточек пока нет</string>
     <string name="feed_calendar_title">Календарь</string>
     <string name="feed_calendar_permission">Разрешите доступ к календарю, чтобы видеть предстоящие события.</string>
+    <string name="search_calendar_ignore">Пропустить</string>
+    <string name="search_calendar_connect">Подключить</string>
     <string name="feed_calendar_connect">Подключить календарь</string>
     <string name="feed_calendar_new_event">Новое событие</string>
+    <string name="search_calendar_create_event">Создать событие в календаре</string>
     <string name="feed_calendar_empty">Нет предстоящих событий</string>
     <string name="feed_calendar_loading">Загрузка событий…</string>
     <string name="feed_calendar_unavailable">Календарь недоступен</string>

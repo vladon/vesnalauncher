@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shortcut_picker_close">Назад без добавления</string>
+    <string name="shortcut_picker_add_apps">Добавить приложения</string>
+    <string name="shortcut_picker_selected">Выбрано: %1$d</string>
+    <string name="shortcut_picker_folder">Создать папку</string>
+    <string name="shortcut_picker_individual">Добавить</string>
+    <string name="shortcut_picker_no_matches">По запросу «%1$s» ничего не найдено</string>
+    <string name="shortcut_picker_no_apps">Нет приложений для добавления.</string>
+    <string name="shortcut_picker_no_screens">Нет доступных экранов приложений.</string>
+    <string name="shortcut_picker_loading">Ищем экраны приложений…</string>
+    <string name="shortcut_picker_expanded">Развёрнуто</string>
+    <string name="shortcut_picker_collapsed">Свёрнуто</string>
+    <plurals name="shortcut_picker_screens">
+        <item quantity="one">%1$d экран</item>
+        <item quantity="few">%1$d экрана</item>
+        <item quantity="many">%1$d экранов</item>
+        <item quantity="other">%1$d экрана</item>
+    </plurals>
+</resources>

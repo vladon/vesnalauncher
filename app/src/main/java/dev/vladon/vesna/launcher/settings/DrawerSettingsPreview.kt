@@ -6,11 +6,13 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.drawable.LayerDrawable
 import android.view.View
 import android.view.ViewTreeObserver
+import android.widget.ImageView
 import android.widget.TextView
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -26,8 +28,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -43,10 +46,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -55,8 +56,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -88,6 +92,37 @@ import dev.vladon.vesna.launcher.ui.setDrawerLabelColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+private val PreviewSearchHeight = 44.dp
+private val PreviewTop = 20.dp
+
+@Composable
+internal fun DrawerSearchLogo(
+    logo: DrawerBarLogo,
+    text: Color,
+    tint: Color,
+    modifier: Modifier = Modifier,
+    height: Dp = 24.dp,
+) {
+    if (logo != DrawerBarLogo.DEFAULT) {
+        Icon(painterResource(logo.icon), null, modifier.size(height), tint = tint)
+        return
+    }
+    AndroidView(
+        modifier = modifier.size(width = height * (4f / 3f), height = height),
+        factory = { context ->
+            ImageView(context).apply {
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                setImageResource(logo.icon)
+            }
+        },
+        update = { image ->
+            val graphic = image.drawable.mutate() as LayerDrawable
+            graphic.findDrawableByLayerId(R.id.home_search_dots).setTint(text.toArgb())
+            graphic.findDrawableByLayerId(R.id.home_search_magnifier).setTint(tint.toArgb())
+        },
+    )
+}
+
 @Composable
 private fun drawerSettingsSampleHeight(
     layoutMode: DrawerLayoutMode,
@@ -118,10 +153,9 @@ internal fun drawerSettingsPreviewHeight(
     grid: DrawerGrid? = null,
 ): Dp {
     val density = LocalDensity.current
-    val search = 48.dp
     val tabs = maxOf(40.dp, with(density) { 14.sp.toDp() } + 16.dp)
     val sample = drawerSettingsSampleHeight(layoutMode, iconPercent, labelStyle, grid?.rows(LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE))
-    return 12.dp + search + 8.dp + (if (placement == DrawerTabBarPlacement.NONE) 0.dp else tabs + 8.dp) + sample + 8.dp
+    return PreviewTop + PreviewSearchHeight + 8.dp + (if (placement == DrawerTabBarPlacement.NONE) 0.dp else tabs + 8.dp) + sample + 8.dp
 }
 
 @Composable
@@ -140,20 +174,9 @@ internal fun DrawerSettingsPreview(
     modifier: Modifier = Modifier,
     grid: DrawerGrid? = null,
     workAppsInOwnTab: Boolean = true,
+    searchBarPlacement: DrawerTabBarPlacement = DrawerTabBarPlacement.TOP,
 ) {
     val context = LocalContext.current
-    val stylePreferences = remember(context) { SurfaceStylePreferences(context) }
-    var searchStyle by remember(stylePreferences) { mutableStateOf(stylePreferences.get(StyleSurface.DRAWER_SEARCH)) }
-    DisposableEffect(context, stylePreferences) {
-        val preferences = context.getSharedPreferences("vesna_launcher", Context.MODE_PRIVATE)
-        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == null || key.startsWith("style_drawer_")) {
-                searchStyle = stylePreferences.get(StyleSurface.DRAWER_SEARCH)
-            }
-        }
-        preferences.registerOnSharedPreferenceChangeListener(listener)
-        onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
-    }
     val profileSource = LocalSettingsProfileSource.current
     val view = LocalView.current
     val profileLifecycle = remember(context, profileSource) { profileSource?.lifecycle ?: DrawerProfileLifecycle() }
@@ -208,8 +231,7 @@ internal fun DrawerSettingsPreview(
     LegacyProfilePolling(context, profileLifecycle, access, previewVisible && view.isShown, resumed) { invalidate() }
     DrawerSettingsPreviewContent(
         apps, hiddenApps, access, groups, layoutMode, placement, iconPercent, labelStyle,
-        background, style, palette, themeMode, modifier.onGloballyPositioned { previewVisible = !it.boundsInWindow().isEmpty }, grid, foldersFirst, workAppsInOwnTab,
-        searchStyle = searchStyle,
+        background, style, palette, themeMode, modifier.onGloballyPositioned { previewVisible = !it.boundsInWindow().isEmpty }, grid, foldersFirst, workAppsInOwnTab, searchBarPlacement,
     )
 }
 
@@ -231,7 +253,8 @@ internal fun DrawerSettingsPreviewContent(
     grid: DrawerGrid? = null,
     foldersFirst: Boolean = false,
     workAppsInOwnTab: Boolean = true,
-    searchStyle: SurfaceStyle = SurfaceStyle(),
+    searchBarPlacement: DrawerTabBarPlacement = DrawerTabBarPlacement.TOP,
+    searchStyle: SurfaceStyle? = null,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -242,17 +265,15 @@ internal fun DrawerSettingsPreviewContent(
     val surface = style.surface?.let(::Color) ?: if (namedBackground != 0) Color(namedBackground) else scheme.surface
     val requestedAccent = style.accent ?: scheme.secondary.toArgb()
     val accent = Color(style.effectiveAccent(requestedAccent, surface.toArgb()))
-    val resolvedSearchStyle = searchStyle.withSearchBarFallback(StyleSurface.DRAWER_SEARCH, style)
-    val searchFill = resolvedSearchStyle.surface?.let(::Color) ?: scheme.surfaceContainerHigh
     val tabFill = scheme.surfaceContainer
     val requestedText = style.text ?: scheme.onSurface.toArgb()
     val text = Color(style.readableText(requestedText, surface.toArgb()))
     val labelColors = remember(text) { ColorStateList.valueOf(text.toArgb()) }
-    val searchText = Color(resolvedSearchStyle.readableText(resolvedSearchStyle.text ?: scheme.onSurface.toArgb(), searchFill.toArgb()))
-    val searchAccent = if (searchStyle.text != null) searchText else Color(
-        readableStyleColor(resolvedSearchStyle.effectiveAccent(resolvedSearchStyle.accent ?: requestedAccent, searchFill.toArgb()), searchFill.toArgb())
+    val selectedTabFill = groups.appsTabColor?.let(::Color) ?: accent
+    val selectedText = Color(
+        groups.appsTabColor?.let { readableStyleColor(android.graphics.Color.BLACK, it) }
+            ?: style.readableText(style.text ?: android.graphics.Color.BLACK, accent.toArgb()),
     )
-    val selectedText = Color(style.readableText(style.text ?: android.graphics.Color.BLACK, accent.toArgb()))
     val otherTabText = Color(style.readableText(style.text ?: scheme.onSurfaceVariant.toArgb(), tabFill.toArgb()))
     val personal = access?.personalSerial
     val workSerial = access?.workSerial
@@ -269,7 +290,6 @@ internal fun DrawerSettingsPreviewContent(
             )
         }
     }
-    val searchHeight = 48.dp
     val tabHeight = maxOf(40.dp, with(density) { 14.sp.toDp() } + 16.dp)
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val sampleHeight = drawerSettingsSampleHeight(layoutMode, iconPercent, labelStyle, grid?.rows(landscape))
@@ -285,27 +305,73 @@ internal fun DrawerSettingsPreviewContent(
         val appsIndex = tabIds.indexOf(DRAWER_APPS_TAB_ID)
         val start = (appsIndex - maxTabs + 1).coerceAtLeast(0)
         val visibleTabIds = tabIds.drop(start).take(maxTabs)
-        Column(Modifier.fillMaxSize().padding(top = 12.dp, bottom = 8.dp)) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(searchHeight)
-                    .background(searchFill, CircleShape).padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Canvas(Modifier.size(32.dp)) {
-                    val unit = size.minDimension / 32f
-                    for (row in 0..1) for (column in 0..(if (row == 0) 1 else 2)) {
-                        drawCircle(searchText, 2.5f * unit, Offset((5f + column * 8f) * unit, (11f + row * 8f) * unit))
+        Column(
+            Modifier.fillMaxSize().padding(top = PreviewTop, bottom = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val showSearch = searchBarPlacement != DrawerTabBarPlacement.NONE
+            val showWorkSwitch = placement == DrawerTabBarPlacement.NONE && workSerial != null
+            val searchRow: @Composable () -> Unit = {
+                val preferences = remember(context) { DrawerPreferences(context) }
+                val styles = remember(context) { SurfaceStylePreferences(context) }
+                var appearance by remember(preferences) { mutableStateOf(preferences.searchAppearance) }
+                var options by remember(preferences) { mutableStateOf(preferences.barOptions) }
+                var storedStyle by remember(styles) { mutableStateOf(styles.get(StyleSurface.DRAWER_SEARCH)) }
+                DisposableEffect(preferences, styles) {
+                    val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+                        if (key == null || key == DrawerPreferences.SEARCH_APPEARANCE) appearance = preferences.searchAppearance
+                        if (key == null || key == DrawerPreferences.BAR_OPTIONS) options = preferences.barOptions
+                        if (key == null || key.startsWith("style_drawer_")) storedStyle = styles.get(StyleSurface.DRAWER_SEARCH)
                     }
-                    drawCircle(searchAccent, 4.5f * unit, Offset(23f * unit, 10f * unit), style = Stroke(2.5f * unit))
-                    drawLine(searchAccent, Offset(26f * unit, 13f * unit), Offset(30f * unit, 17f * unit), 2.5f * unit, StrokeCap.Round)
+                    preferences.registerListener(listener)
+                    options = preferences.barOptions
+                    appearance = preferences.searchAppearance
+                    storedStyle = styles.get(StyleSurface.DRAWER_SEARCH)
+                    onDispose { preferences.unregisterListener(listener) }
                 }
-                if (placement == DrawerTabBarPlacement.NONE && workSerial != null) {
-                    Spacer(Modifier.weight(1f))
-                    Text(stringResource(R.string.drawer_tab_work), color = searchText, fontSize = 14.sp)
+                val baseSearchStyle = searchStyle ?: storedStyle
+                val resolvedSearchStyle = baseSearchStyle.withSearchBarFallback(StyleSurface.DRAWER_SEARCH, style)
+                val requestedFill = resolvedSearchStyle.surface ?: scheme.surfaceContainerHigh.toArgb()
+                val searchFill = appearance.fill(requestedFill, surface.toArgb())
+                val searchText = Color(resolvedSearchStyle.readableText(resolvedSearchStyle.text ?: requestedText, searchFill))
+                val searchAccent = if (baseSearchStyle.text != null) searchText else Color(
+                    readableStyleColor(resolvedSearchStyle.effectiveAccent(resolvedSearchStyle.accent ?: requestedAccent, searchFill), searchFill),
+                )
+                val shape = RoundedCornerShape(appearance.radiusDp.dp)
+                val bar = if (!showSearch) Modifier else Modifier
+                    .shadow(if (appearance.shadow) 4.dp else 0.dp, shape, clip = false)
+                    .then(if (appearance.wireframe) Modifier.border(1.dp, searchAccent, shape) else Modifier.background(Color(searchFill), shape))
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = if (previewWidth >= 360.dp && !showWorkSwitch) 36.dp else 16.dp).height(PreviewSearchHeight)
+                        .then(bar).padding(start = 16.dp, end = if (showWorkSwitch) 16.dp else 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (showSearch) {
+                        val tint = if (options.monochrome) searchText else searchAccent
+                        DrawerSearchLogo(options.logo, searchText, tint, Modifier.testTag("drawer:preview-logo:${options.logo.name}"))
+                        Box(Modifier.weight(1f).padding(start = 48.dp), contentAlignment = Alignment.CenterEnd) {
+                            if (options.actions.isNotEmpty()) key(options.actions) {
+                                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                                    for (action in options.actions) {
+                                        Icon(
+                                            painterResource(action.icon), contentDescription = null, tint = tint,
+                                            modifier = Modifier.size(width = 48.dp, height = 24.dp).padding(horizontal = 12.dp).testTag("drawer:preview-action:${action.name}"),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else if (showWorkSwitch) {
+                        Spacer(Modifier.weight(1f))
+                    }
+                    if (showWorkSwitch) {
+                        Text(
+                            stringResource(R.string.drawer_tab_work), color = if (showSearch) searchText else text, fontSize = 14.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 120.dp),
+                        )
+                    }
                 }
             }
-            Spacer(Modifier.height(8.dp))
             val tabRow: @Composable () -> Unit = {
                 if (visibleTabIds.isNotEmpty()) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(tabHeight),
@@ -313,10 +379,11 @@ internal fun DrawerSettingsPreviewContent(
                         for (id in visibleTabIds) key(id) {
                             val selected = id == DRAWER_APPS_TAB_ID
                             val label = when (id) {
-                                DRAWER_APPS_TAB_ID -> stringResource(R.string.drawer_tab_apps)
+                                DRAWER_APPS_TAB_ID -> groups.appsTabTitle ?: stringResource(R.string.drawer_tab_apps)
                                 DRAWER_WORK_TAB_ID -> stringResource(R.string.drawer_tab_work)
                                 else -> groups.tabs.firstOrNull { it.id == id }?.title.orEmpty()
                             }
+                            val description = if (label.isBlank()) stringResource(R.string.drawer_tab_unnamed) else label
                             val color = if (selected) selectedText else otherTabText
                             AndroidView(
                                 factory = { ctx ->
@@ -335,21 +402,20 @@ internal fun DrawerSettingsPreviewContent(
                                 },
                                 update = {
                                     it.text = label
+                                    it.contentDescription = description
                                     it.isSelected = selected
                                     it.setTextColor(color.toArgb())
                                 },
                                 modifier = Modifier.weight(1f).height(tabHeight)
-                                    .background(if (selected) accent else tabFill, RoundedCornerShape(12.dp)),
+                                    .background(if (selected) selectedTabFill else tabFill, RoundedCornerShape(12.dp)),
                             )
                         }
                     }
                 }
             }
-            if (placement == DrawerTabBarPlacement.TOP) {
-                tabRow()
-                Spacer(Modifier.height(8.dp))
-            }
-            Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+            if (searchBarPlacement == DrawerTabBarPlacement.TOP || (!showSearch && showWorkSwitch)) searchRow()
+            if (placement == DrawerTabBarPlacement.TOP) tabRow()
+            Box(Modifier.fillMaxWidth().weight(1f).horizontalScroll(rememberScrollState()), contentAlignment = Alignment.CenterStart) {
                 Row(Modifier.width(maxOf(previewWidth, (if (layoutMode == DrawerLayoutMode.LIST) 48.dp else with(density) { drawerGridCellWidth(context, labelStyle, iconPercent / 100f).toDp() } * columns))).height(sampleHeight)) {
                 val count = if (layoutMode == DrawerLayoutMode.LIST) 1 else columns
                 for (index in 0 until count) {
@@ -389,10 +455,8 @@ internal fun DrawerSettingsPreviewContent(
                 }
                 }
             }
-            if (placement == DrawerTabBarPlacement.BOTTOM) {
-                Spacer(Modifier.height(8.dp))
-                tabRow()
-            }
+            if (searchBarPlacement == DrawerTabBarPlacement.BOTTOM) searchRow()
+            if (placement == DrawerTabBarPlacement.BOTTOM) tabRow()
         }
     }
 }

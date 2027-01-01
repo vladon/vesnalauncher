@@ -8,6 +8,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.graphics.Color
@@ -19,6 +20,7 @@ import android.os.SystemClock
 import android.provider.CalendarContract
 import android.view.View
 import android.view.ViewGroup
+import androidx.core.view.descendants
 import androidx.test.core.app.ActivityScenario
 import androidx.test.filters.SdkSuppress
 import dev.vladon.vesna.launcher.settings.SettingsActivity
@@ -27,6 +29,7 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import android.widget.TextView
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -69,6 +72,67 @@ class FeedCalendarCardTest {
             assertNotNull(card.text(R.string.feed_calendar_new_event))
             assertFalse((0 until card.childCount).map(card::getChildAt).filterIsInstance<TextView>()
                 .any { it.text.toString() == context.getString(R.string.feed_calendar_connect) })
+        }
+    }
+
+    @Test
+    fun searchPresentationKeepsNewEventThroughCalendarStateChanges() = withIsolatedCalendarContext { context ->
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            val card = FeedCalendarCard(context, onIgnore = {}, onConnect = {})
+            card.setSearchPresentation(grouped = true, sameNamedShortcut = false)
+            card.render(FeedCalendarState.Events(emptyList()))
+            assertEquals(View.GONE, card.text(R.string.feed_calendar_title)!!.visibility)
+            assertEquals(View.VISIBLE, card.text(R.string.feed_calendar_new_event)!!.visibility)
+            assertNotNull(card.text(R.string.feed_calendar_empty))
+            val original = card.text(R.string.feed_calendar_new_event)
+            card.setSearchPresentation(grouped = true, sameNamedShortcut = true)
+            assertSame(original, card.text(R.string.search_calendar_create_event))
+            for (state in listOf(FeedCalendarState.Loading, FeedCalendarState.Unavailable,
+                FeedCalendarState.Events(emptyList()), FeedCalendarState.Permission)) {
+                card.render(state)
+                assertEquals(View.VISIBLE, card.text(R.string.search_calendar_create_event)!!.visibility)
+            }
+            card.renewPermissionPrompt()
+            val renewed = requireNotNull(card.text(R.string.search_calendar_create_event))
+            card.setSearchPresentation(grouped = true, sameNamedShortcut = false)
+            assertSame(renewed, card.text(R.string.feed_calendar_new_event))
+            card.setSearchPresentation(grouped = false, sameNamedShortcut = false)
+            assertEquals(View.VISIBLE, card.text(R.string.feed_calendar_title)!!.visibility)
+            assertEquals(View.VISIBLE, card.text(R.string.feed_calendar_new_event)!!.visibility)
+            card.render(FeedCalendarState.Permission)
+            assertNotNull(card.text(R.string.feed_calendar_permission))
+            assertEquals(View.VISIBLE, card.text(R.string.feed_calendar_new_event)!!.visibility)
+        }
+    }
+
+    @Test
+    fun groupedPermissionControlsFitNarrowRtlAtDoubleFontScale() = withIsolatedCalendarContext { context ->
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            val configuration = Configuration(context.resources.configuration).apply { fontScale = 2f }
+            val largeText = context.createConfigurationContext(configuration)
+            val card = FeedCalendarCard(largeText, consent = FeedCalendarConsent(context, CalendarConsentScope.SEARCH), onIgnore = {}, onConnect = {})
+            card.layoutDirection = View.LAYOUT_DIRECTION_RTL
+            card.setSearchPresentation(grouped = true, sameNamedShortcut = true)
+            card.render(FeedCalendarState.Permission)
+            val density = largeText.resources.displayMetrics.density
+            val width = (240 * density + 0.5f).toInt()
+            val touchTarget = (48 * density + 0.5f).toInt()
+            card.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+            card.layout(0, 0, width, card.measuredHeight)
+            val buttons = card.descendants.filterIsInstance<TextView>().toList()
+            val ignore = buttons.single { it.text.toString() == context.getString(R.string.search_calendar_ignore) }
+            val connect = buttons.single { it.text.toString() == context.getString(R.string.search_calendar_connect) }
+            assertTrue(ignore.measuredWidth >= touchTarget && ignore.measuredHeight >= touchTarget)
+            assertTrue(connect.measuredWidth >= touchTarget && connect.measuredHeight >= touchTarget)
+            assertTrue(ignore.left >= connect.right)
+            assertTrue(ignore.layout.height <= ignore.height && connect.layout.height <= connect.height)
+            val create = buttons.single { it.text.toString() == context.getString(R.string.search_calendar_create_event) }
+            assertTrue(create.measuredWidth >= touchTarget && create.measuredHeight >= touchTarget)
+            assertTrue(create.left >= card.paddingLeft && create.right <= width - card.paddingRight)
+            assertTrue(create.layout.height <= create.height)
+            assertEquals(create.text.length, create.layout.getLineEnd(create.lineCount - 1))
+            assertTrue((0 until create.lineCount).all { create.layout.getEllipsisCount(it) == 0 })
         }
     }
 
@@ -261,6 +325,149 @@ class FeedCalendarCardTest {
         }
     }
 
+    @Test
+    fun searchAndFeedConsentRemainIndependentAcrossInstances() = withIsolatedCalendarContext { isolated ->
+        var permissionGranted = true
+        fun calendarContext(): Context = object : ContextWrapper(isolated) {
+            override fun checkSelfPermission(permission: String): Int =
+                if (permission == Manifest.permission.READ_CALENDAR && permissionGranted) {
+                    PackageManager.PERMISSION_GRANTED
+                } else {
+                    PackageManager.PERMISSION_DENIED
+                }
+
+            override fun getContentResolver(): ContentResolver =
+                error("Consent must not access the calendar provider")
+        }
+
+        val first = calendarContext()
+        assertFalse(FeedCalendarConsent(first).isConnected())
+        assertFalse(FeedCalendarConsent(first, CalendarConsentScope.SEARCH).isConnected())
+        assertTrue(FeedCalendarConsent(first).onPermissionResult(true))
+        assertTrue(FeedCalendarConsent(first).isConnected())
+        assertFalse(FeedCalendarConsent(first, CalendarConsentScope.SEARCH).isConnected())
+
+        val restored = calendarContext()
+        assertTrue(FeedCalendarConsent(restored).isConnected())
+        assertTrue(FeedCalendarConsent(restored, CalendarConsentScope.SEARCH).onPermissionResult(true))
+        assertTrue(FeedCalendarConsent(restored).onPermissionResult(false))
+        assertFalse(FeedCalendarConsent(restored).isConnected())
+        assertTrue(FeedCalendarConsent(restored, CalendarConsentScope.SEARCH).isConnected())
+
+        val recreated = calendarContext()
+        assertTrue(FeedCalendarConsent(recreated).onPermissionResult(true))
+        permissionGranted = false
+        assertTrue(FeedCalendarConsent(recreated, CalendarConsentScope.SEARCH).onPermissionResult(true))
+        assertFalse(FeedCalendarConsent(recreated, CalendarConsentScope.SEARCH).isConnected())
+        assertTrue(FeedCalendarConsent(recreated).isConnected())
+    }
+
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.Q)
+    @Test
+    fun searchConsentIsSeparateFromFeedAndSurvivesRecreation() = withCalendarFixture { scenario, context ->
+        lateinit var card: FeedCalendarCard
+        var requests = 0
+        scenario.onActivity { activity ->
+            context.granted = true
+            assertTrue(FeedCalendarConsent(context).onPermissionResult(true))
+            card = FeedCalendarCard(context, consent = FeedCalendarConsent(context, CalendarConsentScope.SEARCH), onConnect = { requests++ })
+            activity.findViewById<ViewGroup>(android.R.id.content).addView(card)
+            assertNotNull(card.text(R.string.feed_calendar_connect))
+            assertEquals(0, context.resolverAccesses.get())
+            assertEquals(0, requests)
+            assertTrue(card.text(R.string.feed_calendar_connect)!!.performClick())
+            assertEquals(1, requests)
+            assertFalse(FeedCalendarConsent(context, CalendarConsentScope.SEARCH).isConnected())
+            assertTrue(FeedCalendarConsent(context, CalendarConsentScope.SEARCH).onPermissionResult(true))
+            card.refresh()
+        }
+        assertTrue(awaitCard(scenario) { card.hasFixtureEvent() })
+        scenario.recreate()
+        scenario.onActivity { activity ->
+            val restoredContext = CalendarTestContext(activity, context.noBackupFilesDir).apply { granted = true }
+            card = FeedCalendarCard(restoredContext, consent = FeedCalendarConsent(restoredContext, CalendarConsentScope.SEARCH), onConnect = { error("Unexpected connection request") })
+            activity.findViewById<ViewGroup>(android.R.id.content).addView(card)
+        }
+        assertTrue(awaitCard(scenario) { card.hasFixtureEvent() })
+        scenario.onActivity {
+            assertTrue(FeedCalendarConsent(context).onPermissionResult(false))
+            assertTrue(FeedCalendarConsent(context, CalendarConsentScope.SEARCH).isConnected())
+            assertTrue(FeedCalendarConsent(context, CalendarConsentScope.SEARCH).onPermissionResult(false))
+            assertFalse(FeedCalendarConsent(context, CalendarConsentScope.SEARCH).isConnected())
+        }
+    }
+
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.Q)
+    @Test
+    fun searchPermissionResultAfterRecreationKeepsFeedDisconnected() = withCalendarFixture { scenario, context ->
+        var requests = 0
+        scenario.onActivity { activity ->
+            val card = FeedCalendarCard(
+                context,
+                consent = FeedCalendarConsent(context, CalendarConsentScope.SEARCH),
+                onConnect = { requests++ },
+            )
+            activity.findViewById<ViewGroup>(android.R.id.content).addView(card)
+            assertEquals(0, requests)
+            assertEquals(0, context.resolverAccesses.get())
+            assertTrue(card.text(R.string.feed_calendar_connect)!!.performClick())
+            assertEquals(1, requests)
+        }
+        scenario.recreate()
+        lateinit var restored: FeedCalendarCard
+        scenario.onActivity { activity ->
+            val restoredContext = CalendarTestContext(activity, context.noBackupFilesDir).apply { granted = true }
+            assertTrue(FeedCalendarConsent(restoredContext, CalendarConsentScope.SEARCH).onPermissionResult(true))
+            assertFalse(FeedCalendarConsent(restoredContext).isConnected())
+            restored = FeedCalendarCard(
+                restoredContext,
+                consent = FeedCalendarConsent(restoredContext, CalendarConsentScope.SEARCH),
+                onConnect = { error("Unexpected connection request") },
+            )
+            activity.findViewById<ViewGroup>(android.R.id.content).addView(restored)
+        }
+        assertTrue(awaitCard(scenario) { restored.hasFixtureEvent() })
+    }
+
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.Q)
+    @Test
+    fun hiddenSearchCancelsItsInFlightCalendarQuery() = withCalendarFixture { scenario, context ->
+        lateinit var card: FeedCalendarCard
+        val allowRead = AtomicBoolean(true)
+        val entered = CountDownLatch(1)
+        val released = CountDownLatch(1)
+        val finished = CountDownLatch(1)
+        context.provider.entered = entered
+        context.provider.release = released
+        context.provider.finished = finished
+        try {
+            scenario.onActivity { activity ->
+                context.granted = true
+                assertTrue(FeedCalendarConsent(context, CalendarConsentScope.SEARCH).onPermissionResult(true))
+                card = FeedCalendarCard(context, consent = FeedCalendarConsent(context, CalendarConsentScope.SEARCH), allowRead = { allowRead.get() }, onConnect = {})
+                activity.findViewById<ViewGroup>(android.R.id.content).addView(card)
+            }
+            assertTrue(entered.await(3, TimeUnit.SECONDS))
+            val queryCount = context.provider.queries.get()
+            scenario.onActivity { activity ->
+                allowRead.set(false)
+                activity.findViewById<ViewGroup>(android.R.id.content).removeView(card)
+            }
+            released.countDown()
+            assertTrue(finished.await(3, TimeUnit.SECONDS))
+            SystemClock.sleep(100)
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+            scenario.onActivity { activity ->
+                activity.findViewById<ViewGroup>(android.R.id.content).addView(card)
+                card.refresh()
+                assertFalse(card.hasFixtureEvent())
+            }
+            assertEquals(queryCount, context.provider.queries.get())
+        } finally {
+            released.countDown()
+        }
+    }
+
     private fun withIsolatedCalendarContext(block: (Context) -> Unit) {
         val targetContext = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(targetContext.noBackupFilesDir, "calendar-fixture-${UUID.randomUUID()}")
@@ -292,7 +499,7 @@ class FeedCalendarCardTest {
     }
 
     private fun Activity.attachCalendar(context: Context, onConnect: () -> Unit): FeedCalendarCard =
-        FeedCalendarCard(context, onConnect).also {
+        FeedCalendarCard(context, onConnect = onConnect).also {
             findViewById<ViewGroup>(android.R.id.content).addView(it)
         }
 

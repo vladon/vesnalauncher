@@ -176,7 +176,7 @@ internal fun GestureSettingsContent(
         }
         val viewTreeObserver = view.viewTreeObserver
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == null || key == WorkspacePreferences.HOME_BUTTON_ACTION || key == "drawer_opens_by_swipe" || GestureId.ALL.any { it.preferenceKey == key }) {
+            if (key == null || key == WorkspacePreferences.HOME_BUTTON_ACTION || key == WorkspacePreferences.DRAWER_OPENS_BY_SWIPE || GestureId.ALL.any { it.preferenceKey == key }) {
                 bindingRevision++
             }
         }

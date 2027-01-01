@@ -6,8 +6,16 @@ import android.content.pm.PackageManager
 import java.io.File
 import java.io.IOException
 
-internal class FeedCalendarConsent(private val context: Context) {
-    private val file = File(context.noBackupFilesDir, "feed_calendar_connected")
+internal enum class CalendarConsentScope { FEED, SEARCH }
+
+internal class FeedCalendarConsent(
+    private val context: Context,
+    scope: CalendarConsentScope = CalendarConsentScope.FEED,
+) {
+    private val file = File(
+        context.noBackupFilesDir,
+        if (scope == CalendarConsentScope.FEED) "feed_calendar_connected" else "search_calendar_connected",
+    )
 
     fun isConnected() = file.isFile
 

@@ -56,10 +56,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -189,31 +187,13 @@ internal fun FolderEditAppsDialog(
                             FolderAppChoiceRow(app, app.key in selected, listState, footerHeight) { onToggle(app.key) }
                         }
                     }
-                    Canvas(
-                        Modifier.align(Alignment.CenterEnd).fillMaxHeight()
+                    ListScrollIndicator(
+                        state = listState,
+                        thumb = colors.primary,
+                        track = colors.onSurfaceVariant.copy(alpha = 0.22f),
+                        modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight()
                             .padding(bottom = footerPadding).width(6.dp),
-                    ) {
-                        val indicator = listState.scrollIndicatorState
-                        if (indicator != null) {
-                            val content = indicator.contentSize
-                            val viewport = indicator.viewportSize
-                            val offset = indicator.scrollOffset
-                            if (content != Int.MAX_VALUE && viewport != Int.MAX_VALUE &&
-                                offset != Int.MAX_VALUE && content > viewport && size.height > 0f
-                            ) {
-                                val thumbHeight = (size.height * viewport / content)
-                                    .coerceIn(48.dp.toPx().coerceAtMost(size.height), size.height)
-                                val progress = (offset.toFloat() / (content - viewport)).coerceIn(0f, 1f)
-                                drawRect(colors.onSurfaceVariant.copy(alpha = 0.22f))
-                                drawRoundRect(
-                                    color = colors.primary,
-                                    topLeft = Offset(0f, (size.height - thumbHeight) * progress),
-                                    size = Size(size.width, thumbHeight),
-                                    cornerRadius = CornerRadius(size.width / 2),
-                                )
-                            }
-                        }
-                    }
+                    )
                 }
                 Row(
                     modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
