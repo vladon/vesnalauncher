@@ -6,15 +6,15 @@ No new feature is scheduled. The [backlog](BACKLOG.md) owns item status and
 scope; the [traceability matrix](REQUIREMENTS_TRACEABILITY.md) links behavior
 to evidence. A shipped feature does not imply full research conformance.
 
-## What to verify next
+## Deferred verification
 
-The next widget check is a **paired transfer** between two test devices
-under the [current Android rules](../../app/src/main/res/xml/data_extraction_rules.xml).
-Compare layout and widget ownership independently. Copying a backup between
-emulators does not exercise Android's device setup or pairing flow.
-
-Physical touch-to-display latency still needs external timing equipment.
-TalkBack speech still needs a human listening check.
+- **Paired-device transfer** remains unverified and does not block other
+  development. The [emulator checks](#widget-upgrade-and-restore-verification)
+  did not exercise Android's setup and pairing flow. When testing resumes,
+  use two test devices under the [current Android rules](../../app/src/main/res/xml/data_extraction_rules.xml)
+  and check the transferred layout and widget ownership separately.
+- **Touch-to-display latency** requires external timing equipment.
+- **TalkBack speech** requires a human listening check.
 
 ## Widget upgrade and restore verification
 
