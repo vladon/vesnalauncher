@@ -4,13 +4,40 @@ import android.content.SharedPreferences
 import dev.vladon.vesna.launcher.apps.AppKey
 import dev.vladon.vesna.launcher.apps.LauncherApp
 import dev.vladon.vesna.launcher.search.searchKey
+import dev.vladon.vesna.launcher.settings.ThemeTimeSource
+import dev.vladon.vesna.launcher.settings.isInDailyInterval
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Collections
 import java.util.WeakHashMap
 
-internal data class FeedCard(val name: String, val actions: List<AppKey>, val featured: AppKey? = null) {
+internal fun currentCardMinute() = ThemeTimeSource.now().toSecondOfDay() / 60
+
+internal data class FeedCardHours(val start: Int, val end: Int) {
+    init {
+        require(isValid(start, end))
+    }
+
+    operator fun contains(minute: Int): Boolean = isInDailyInterval(minute, start, end)
+
+    companion object {
+        fun fromMinutes(start: Int, end: Int): FeedCardHours? =
+            if (isValid(start, end)) FeedCardHours(start, end) else null
+
+        private fun isValid(start: Int, end: Int): Boolean =
+            start in 0..1439 && end in 0..1439 && start != end
+    }
+}
+
+internal data class FeedCard(
+    val name: String,
+    val actions: List<AppKey>,
+    val featured: AppKey? = null,
+    val hours: FeedCardHours? = null
+) {
     private val nameKey = searchKey(name)
+
+    fun visibleAt(minute: Int) = hours?.contains(minute) != false
 
     fun matches(normalizedQuery: String): Boolean = nameKey.contains(normalizedQuery)
 
@@ -24,38 +51,11 @@ internal class FeedCards(private val preferences: SharedPreferences) {
         saveStates[preferences]?.pending?.previousCards ?: readCards(preferences.getString("cards", null) ?: "[]")
     }
 
-    private fun readCards(value: String): List<FeedCard> {
-        val cards = JSONArray(value)
-        return List(cards.length()) { index ->
-            val card = cards.getJSONObject(index)
-            val actions = card.getJSONArray("actions")
-            val featured = card.optJSONObject("featured")
-            FeedCard(card.getString("name"), List(actions.length()) { actionIndex ->
-                val action = actions.getJSONObject(actionIndex)
-                readKey(action)
-            }, featured?.let { readKey(it) })
-        }
-    }
-
     fun save(cards: List<FeedCard>): Boolean = synchronized(preferences) {
         if (!recoverFailedSave()) return@synchronized false
         val previous = preferences.getString("cards", null)
         val previousCards = readCards(previous ?: "[]")
-        val array = JSONArray()
-        for (card in cards) {
-            val actions = JSONArray()
-            for (key in card.actions) {
-                actions.put(writeKey(key))
-            }
-            array.put(
-                JSONObject().put("name", card.name).put("actions", actions).apply {
-                    card.featured?.let {
-                        put("featured", writeKey(it))
-                    }
-                }
-            )
-        }
-        val encoded = array.toString()
+        val encoded = writeCards(cards)
         // A failed commit may still alter memory or reach disk.
         val state = saveStates[preferences] ?: SaveState().also { saveStates[preferences] = it }
         state.pending = FailedSave(previous, previousCards, encoded)
@@ -152,17 +152,6 @@ internal class FeedCards(private val preferences: SharedPreferences) {
             .take(limit)
             .mapNotNull { apps[it.key] }
 
-    private fun readKey(json: JSONObject): AppKey = AppKey(
-        json.getString("package"), json.getString("class"), json.getLong("user"),
-        if (json.isNull("shortcut")) null else json.getString("shortcut")
-    )
-
-    private fun writeKey(key: AppKey): JSONObject =
-        JSONObject().put("package", key.packageName).put("class", key.className)
-            .put("user", key.userSerial).apply {
-                key.shortcutId?.let { put("shortcut", it) }
-            }
-
     private data class FailedSave(
         val previous: String?,
         val previousCards: List<FeedCard>,
@@ -175,7 +164,54 @@ internal class FeedCards(private val preferences: SharedPreferences) {
         val uncertainCards = mutableListOf<FeedCard>()
     }
 
-    private companion object {
-        val saveStates = Collections.synchronizedMap(WeakHashMap<SharedPreferences, SaveState>())
+    companion object {
+        private val saveStates = Collections.synchronizedMap(WeakHashMap<SharedPreferences, SaveState>())
+
+        fun readCards(value: String): List<FeedCard> {
+            val cards = JSONArray(value)
+            return List(cards.length()) { index ->
+                val card = cards.getJSONObject(index)
+                val actions = card.getJSONArray("actions")
+                val hours = card.optJSONObject("hours")?.let {
+                    val start = it.opt("start") as? Int ?: return@let null
+                    val end = it.opt("end") as? Int ?: return@let null
+                    FeedCardHours.fromMinutes(start, end)
+                }
+                FeedCard(
+                    name = card.getString("name"),
+                    actions = List(actions.length()) { readKey(actions.getJSONObject(it)) },
+                    featured = card.optJSONObject("featured")?.let { readKey(it) },
+                    hours = hours
+                )
+            }
+        }
+
+        fun writeCards(cards: List<FeedCard>): String {
+            val array = JSONArray()
+            for (card in cards) {
+                val actions = JSONArray()
+                for (key in card.actions) actions.put(writeKey(key))
+                array.put(
+                    JSONObject().put("name", card.name).put("actions", actions).apply {
+                        card.featured?.let { put("featured", writeKey(it)) }
+                        card.hours?.let {
+                            put("hours", JSONObject().put("start", it.start).put("end", it.end))
+                        }
+                    }
+                )
+            }
+            return array.toString()
+        }
+
+        private fun readKey(json: JSONObject): AppKey = AppKey(
+            json.getString("package"), json.getString("class"), json.getLong("user"),
+            if (json.isNull("shortcut")) null else json.getString("shortcut")
+        )
+
+        private fun writeKey(key: AppKey): JSONObject =
+            JSONObject().put("package", key.packageName).put("class", key.className)
+                .put("user", key.userSerial).apply {
+                    key.shortcutId?.let { put("shortcut", it) }
+                }
     }
 }

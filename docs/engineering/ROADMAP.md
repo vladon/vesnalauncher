@@ -1,6 +1,6 @@
 # Engineering Roadmap
 
-**Release baseline: [v0.4.150](https://github.com/vladon/vesnalauncher/releases/tag/v0.4.150) (version code 155).**
+**Release baseline: [v0.4.151](https://github.com/vladon/vesnalauncher/releases/tag/v0.4.151) (version code 156).**
 The original P0 checks and P1 foundations are complete for their recorded scopes.
 No new feature is scheduled. The [backlog](BACKLOG.md) owns item status and
 scope; the [traceability matrix](REQUIREMENTS_TRACEABILITY.md) links behavior
@@ -104,7 +104,7 @@ The phone had one Android user and no bound Vesna widgets.
 
 | Area | Decision or prerequisite |
 | --- | --- |
-| [ENG-105: condition-triggered cards](BACKLOG.md#eng-105-cards-surface) | Define when cards appear and whether location is needed, including a manual alternative and privacy limits. Existing Feed cards and notification badges do not approve location-based triggers. |
+| [ENG-105: condition-triggered cards](BACKLOG.md#eng-105-cards-surface) | Named Feed cards support optional daily hours as of 0.4.151. Location, a manual alternative and privacy limits still require a decision. |
 | [ENG-106: backup and reset](BACKLOG.md#eng-106-backuprestore-policy) | Review the separate [transfer snapshot proposal](../adr/0002-backup-and-privacy.md) before changing Android backup policy. A whole-launcher wipe would need separate scope, confirmation and recovery rules. Neither decision blocks the existing file export. |
 | [ENG-107: research](BACKLOG.md#eng-107-research-matrix-fix-ups-research-branch-not-trunk) | Compare the [original handoff](RESEARCH_HANDOFF.md#known-weaknesses-in-the-research-matrix) with the [later matrix](https://github.com/vladon/vesnalauncher/blob/abfaf600207e7addf1a0e265383904acd2b45f17/docs/clean-room/COVERAGE_MATRIX.md) before adopting a requirement. Resolve ambiguous IDs or missing scenarios on the research branch, then pin the evidence and agree on acceptance criteria. |
 

@@ -159,15 +159,39 @@ private fun rememberScheduleTime(initial: Int, use24Hour: Boolean, locale: Local
 
 @Composable
 internal fun ThemeScheduleDialog(initial: ThemeSchedule, onDismiss: () -> Unit, onConfirm: (ThemeSchedule) -> Unit) {
+    DailyHoursDialog(
+        initialStart = initial.dayMinutes,
+        initialEnd = initial.nightMinutes,
+        title = R.string.settings_theme_schedule,
+        startLabel = R.string.settings_theme_schedule_sunrise,
+        endLabel = R.string.settings_theme_schedule_sunset,
+        equalError = null,
+        onDismiss = onDismiss,
+        onConfirm = { day, night -> onConfirm(ThemeSchedule(day, night)) },
+    )
+}
+
+@Composable
+internal fun DailyHoursDialog(
+    initialStart: Int,
+    initialEnd: Int,
+    @StringRes title: Int,
+    @StringRes startLabel: Int,
+    @StringRes endLabel: Int,
+    @StringRes equalError: Int?,
+    onDismiss: () -> Unit,
+    onConfirm: (Int, Int) -> Unit,
+) {
     val context = LocalContext.current
     val locale = LocalConfiguration.current.locales[0] ?: Locale.ROOT
     val use24Hour = DateFormat.is24HourFormat(context)
-    val day = rememberScheduleTime(initial.dayMinutes, use24Hour, locale)
-    val night = rememberScheduleTime(initial.nightMinutes, use24Hour, locale)
-    val dayMinutes = day.minutes()
-    val nightMinutes = night.minutes()
+    val start = rememberScheduleTime(initialStart, use24Hour, locale)
+    val end = rememberScheduleTime(initialEnd, use24Hour, locale)
+    val startMinutes = start.minutes()
+    val endMinutes = end.minutes()
+    val rangeError = if (startMinutes != null && startMinutes == endMinutes) equalError else null
     val resources = LocalResources.current
-    val scheduleTitle = stringResource(R.string.settings_theme_schedule)
+    val scheduleTitle = stringResource(title)
     val cancelLabel = stringResource(R.string.drawer_groups_cancel)
     val okLabel = stringResource(R.string.drawer_groups_ok)
 
@@ -193,17 +217,22 @@ internal fun ThemeScheduleDialog(initial: ThemeSchedule, onDismiss: () -> Unit, 
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    ScheduleTimeControl(R.string.settings_theme_schedule_sunrise, day, use24Hour, locale)
-                    ScheduleTimeControl(R.string.settings_theme_schedule_sunset, night, use24Hour, locale)
+                    ScheduleTimeControl(startLabel, start, use24Hour, locale)
+                    ScheduleTimeControl(endLabel, end, use24Hour, locale)
+                    if (rangeError != null) ScheduleError(stringResource(rangeError))
                 }
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss, modifier = Modifier.vesnaFocusRing()) { Text(cancelLabel) } },
+        dismissButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp).vesnaFocusRing()) { Text(cancelLabel) }
+        },
         confirmButton = {
             TextButton(
-                modifier = Modifier.vesnaFocusRing(),
-                enabled = dayMinutes != null && nightMinutes != null,
-                onClick = { if (dayMinutes != null && nightMinutes != null) onConfirm(ThemeSchedule(dayMinutes, nightMinutes)) },
+                modifier = Modifier.heightIn(min = 48.dp).vesnaFocusRing(),
+                enabled = startMinutes != null && endMinutes != null && rangeError == null,
+                onClick = {
+                    if (startMinutes != null && endMinutes != null && rangeError == null) onConfirm(startMinutes, endMinutes)
+                },
             ) { Text(okLabel) }
         },
     )
@@ -235,14 +264,14 @@ private fun ScheduleTimeControl(@StringRes title: Int, draft: ScheduleTimeDraft,
             if (!use24Hour) {
                 val periods = DateFormatSymbols.getInstance(locale).amPmStrings
                 Column(
-                    Modifier.width(IntrinsicSize.Max).widthIn(min = 40.dp).clip(RoundedCornerShape(8.dp))
+                    Modifier.widthIn(min = 48.dp).width(IntrinsicSize.Max).clip(RoundedCornerShape(8.dp))
                         .border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp)).selectableGroup(),
                 ) {
                     periods.forEachIndexed { index, period ->
                         val selected = draft.pm == (index == 1)
                         val description = stringResource(R.string.settings_theme_schedule_period, name, period)
                         Box(
-                            Modifier.fillMaxWidth().heightIn(min = 36.dp).vesnaFocusRing(radius = 6.dp)
+                            Modifier.fillMaxWidth().heightIn(min = 48.dp).vesnaFocusRing(radius = 6.dp)
                                 .background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
                                 .clearAndSetSemantics {
                                     contentDescription = description
@@ -259,18 +288,25 @@ private fun ScheduleTimeControl(@StringRes title: Int, draft: ScheduleTimeDraft,
             }
         }
         if (!draft.hourValid || !draft.minuteValid) {
-            Text(
+            ScheduleError(
                 if (!draft.hourValid) {
                     stringResource(R.string.settings_theme_schedule_field_error, hour, hourError)
                 } else {
                     stringResource(R.string.settings_theme_schedule_field_error, minute, minuteError)
                 },
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
             )
         }
     }
+}
+
+@Composable
+private fun ScheduleError(message: String) {
+    Text(
+        message,
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.error,
+    )
 }
 
 @Composable

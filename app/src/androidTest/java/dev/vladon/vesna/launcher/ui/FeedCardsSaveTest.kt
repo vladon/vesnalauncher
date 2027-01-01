@@ -19,7 +19,7 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class FeedCardsSaveTest {
     private val oldCard = FeedCard("Old", listOf(AppKey("old", "Main", 10, "old-action")))
-    private val newCard = FeedCard("New", listOf(AppKey("new", "Main", 20, "new-action")))
+    private val newCard = FeedCard("New", listOf(AppKey("new", "Main", 20, "new-action")), hours = FeedCardHours(1320, 360))
 
     @Test
     fun successfulSavePersistsActionsAndFeaturedWithoutChangingUsage() = withPreferences { stored ->
