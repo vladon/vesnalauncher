@@ -25,8 +25,9 @@ internal class WorkspacePreferences(
         context.getSharedPreferences("gesture_work_targets", Context.MODE_PRIVATE),
     ) {
         migrateInlineTargets()
-        if (!prefs.contains("gesture_defaults_initialized")) {
-            initializeDefaults(context.packageManager.getPackageInfo(context.packageName, 0).let { it.firstInstallTime < it.lastUpdateTime })
+        if (!prefs.contains("gesture_defaults_initialized") || setupPending) {
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            initializeDefaults(info.firstInstallTime < info.lastUpdateTime, info.firstInstallTime)
         }
     }
 
@@ -73,14 +74,24 @@ internal class WorkspacePreferences(
         check(migrateInlineTargets()) { "Unable to protect gesture targets before backup" }
     }
 
+    val setupPending: Boolean get() = prefs.contains(SETUP_PENDING_INSTALL)
+    fun finishSetup() = prefs.edit { remove(SETUP_PENDING_INSTALL) }
+
     // v0.4.145 introduced both the gesture marker and the new icon geometry.
-    internal fun initializeDefaults(upgradedInstall: Boolean) = synchronized(prefs) {
-        if (prefs.contains("gesture_defaults_initialized")) return@synchronized
-        val editor = prefs.edit()
+    internal fun initializeDefaults(upgradedInstall: Boolean, installTime: Long = 0L) = synchronized(prefs) {
+        if (prefs.contains("gesture_defaults_initialized")) {
+            // A pending choice survives process death, not an update or a restored preference file.
+            if (setupPending && (upgradedInstall || prefs.getLong(SETUP_PENDING_INSTALL, -1L) != installTime)) {
+                finishSetup()
+            }
+            return@synchronized
+        }
+        val editor = prefs.edit().remove(SETUP_PENDING_INSTALL)
         if (upgradedInstall && prefs.all.isNotEmpty()) {
             preserveLegacyLayout(editor)
         } else if (!upgradedInstall && prefs.all.isEmpty()) {
             putFreshDefaults(editor)
+            editor.putLong(SETUP_PENDING_INSTALL, installTime)
         }
         editor.putBoolean("gesture_defaults_initialized", true).apply()
     }
@@ -456,6 +467,7 @@ internal class WorkspacePreferences(
     }
 
     companion object {
+        private const val SETUP_PENDING_INSTALL = "setup_pending_install"
         private const val QUARANTINED_TARGET = "quarantined:"
         private val GESTURE_BINDING_KEYS = GestureId.ALL.map { it.preferenceKey } + HOME_BUTTON_ACTION
         private val SETTING_PREFIXES = listOf(

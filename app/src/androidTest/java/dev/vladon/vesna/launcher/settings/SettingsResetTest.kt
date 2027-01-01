@@ -28,6 +28,39 @@ class SettingsResetTest {
 
     @After fun cleanUp() { base.deleteSharedPreferences(name) }
 
+    @Test fun setupSurvivesRestartButNeverReopensAfterCompletionOrReset() {
+        val home = WorkspacePreferences(prefs)
+        home.initializeDefaults(upgradedInstall = false, installTime = 123L)
+        val restarted = WorkspacePreferences(prefs)
+        restarted.initializeDefaults(upgradedInstall = false, installTime = 123L)
+        assertTrue(restarted.setupPending)
+        restarted.finishSetup()
+        assertFalse(home.setupPending)
+        assertTrue(home.resetSettings())
+        home.initializeDefaults(upgradedInstall = false, installTime = 123L)
+        assertFalse(home.setupPending)
+    }
+
+    @Test fun interruptedSetupIsDiscardedOnUpdateOrRestoreToAnotherInstall() {
+        val home = WorkspacePreferences(prefs)
+        home.initializeDefaults(upgradedInstall = false, installTime = 123L)
+        home.initializeDefaults(upgradedInstall = false, installTime = 456L)
+        assertFalse(home.setupPending)
+        prefs.edit().clear().apply()
+        home.initializeDefaults(upgradedInstall = false, installTime = 123L)
+        home.initializeDefaults(upgradedInstall = true, installTime = 123L)
+        assertFalse(home.setupPending)
+    }
+
+    @Test fun setupDoesNotStartOnUpgradeOrWithExistingPreferences() {
+        val home = WorkspacePreferences(prefs)
+        home.initializeDefaults(upgradedInstall = true)
+        assertFalse(home.setupPending)
+        prefs.edit().clear().putBoolean("workspace_seeded", false).apply()
+        home.initializeDefaults(upgradedInstall = false)
+        assertFalse(home.setupPending)
+    }
+
     @Test fun upgradeKeepsHomeAndDockGeometryAcrossRestartsUntilReset() {
         val home = WorkspacePreferences(prefs)
         val dock = DockPreferences(prefs) { true }

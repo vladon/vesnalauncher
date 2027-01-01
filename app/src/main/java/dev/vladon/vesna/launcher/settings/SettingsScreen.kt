@@ -2946,6 +2946,12 @@ private fun HomeSearchAssistantSetting() {
     )
 }
 
+internal fun searchBarPlacementLabel(placement: HomeSearchBarPlacement): Int = when (placement) {
+    HomeSearchBarPlacement.BELOW_DOCK -> R.string.settings_search_bar_below
+    HomeSearchBarPlacement.ABOVE_DOCK -> R.string.settings_search_bar_above
+    HomeSearchBarPlacement.OFF -> R.string.settings_search_bar_off
+}
+
 /** #186: the persistent Home search bar placement choice. */
 @Composable
 private fun SearchBarPlacementRow(
@@ -2954,11 +2960,7 @@ private fun SearchBarPlacementRow(
     onOpenAppearance: () -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
-    val choices = listOf(
-        HomeSearchBarPlacement.BELOW_DOCK to stringResource(R.string.settings_search_bar_below),
-        HomeSearchBarPlacement.ABOVE_DOCK to stringResource(R.string.settings_search_bar_above),
-        HomeSearchBarPlacement.OFF to stringResource(R.string.settings_search_bar_off),
-    )
+    val choices = HomeSearchBarPlacement.entries.map { it to stringResource(searchBarPlacementLabel(it)) }
     val title = stringResource(R.string.settings_search_bar)
     val currentLabel = choices.first { it.first == placement }.second
     val menuDensity = LocalDensity.current
@@ -3110,13 +3112,8 @@ private fun LayoutBackupSettings(
     novaRestoreTargeted: Boolean,
 ) {
     val scope = rememberCoroutineScope()
-    var pendingRestore by remember { mutableStateOf<LayoutRestoreAttempt.Ready?>(null) }
-    var rejectedReason by remember { mutableStateOf<String?>(null) }
-    var showRejected by remember { mutableStateOf(false) }
     var showInvalidExport by remember { mutableStateOf(false) }
-    var showRestoreFailed by remember { mutableStateOf(false) }
     var showExportDisclosure by rememberSaveable { mutableStateOf(false) }
-
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
@@ -3126,38 +3123,6 @@ private fun LayoutBackupSettings(
             }
         }
     }
-    val restoreLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                when (val attempt = onRestoreLayout(uri.toString())) {
-                    is LayoutRestoreAttempt.Ready -> pendingRestore = attempt
-                    is LayoutRestoreAttempt.Rejected -> {
-                        rejectedReason = attempt.reason
-                        showRejected = true
-                    }
-                }
-            }
-        }
-    }
-
-    val novaRestoreLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                when (val attempt = onNovaRestoreLayout(uri.toString())) {
-                    is LayoutRestoreAttempt.Ready -> pendingRestore = attempt
-                    is LayoutRestoreAttempt.Rejected -> {
-                        rejectedReason = attempt.reason
-                        showRejected = true
-                    }
-                }
-            }
-        }
-    }
-
     Column {
         SearchTarget(exportTargeted, revealTop = true) {
             ListItem(
@@ -3169,24 +3134,14 @@ private fun LayoutBackupSettings(
             )
         }
         Spacer(Modifier.height(8.dp))
-        SearchTarget(restoreTargeted) {
-            ListItem(
-                headlineContent = { Text(stringResource(R.string.settings_layout_restore)) },
-                supportingContent = { Text(stringResource(R.string.settings_layout_restore_detail)) },
-                modifier = Modifier
-                    .vesnaFocusRing(radius = 12.dp)
-                    .clickable { restoreLauncher.launch(arrayOf("application/json")) },
-            )
-        }
-        Spacer(Modifier.height(8.dp))
-        SearchTarget(novaRestoreTargeted) {
-            ListItem(
-                headlineContent = { Text(stringResource(R.string.settings_layout_nova)) },
-                supportingContent = { Text(stringResource(R.string.settings_layout_nova_detail)) },
-                modifier = Modifier
-                    .vesnaFocusRing(radius = 12.dp)
-                    .clickable { novaRestoreLauncher.launch(arrayOf("*/*")) },
-            )
+        LayoutRestoreActions(onRestoreLayout, onNovaRestoreLayout, onConfirmRestore) { restore, importNova ->
+            SearchTarget(restoreTargeted) {
+                SettingsActionRow(stringResource(R.string.settings_layout_restore), stringResource(R.string.settings_layout_restore_detail), restore)
+            }
+            Spacer(Modifier.height(8.dp))
+            SearchTarget(novaRestoreTargeted) {
+                SettingsActionRow(stringResource(R.string.settings_layout_nova), stringResource(R.string.settings_layout_nova_detail), importNova)
+            }
         }
     }
 
@@ -3209,39 +3164,6 @@ private fun LayoutBackupSettings(
         )
     }
 
-    pendingRestore?.let { attempt ->
-        RestorePreviewDialog(
-            preview = attempt.preview,
-            onDismiss = { pendingRestore = null },
-            onConfirm = {
-                pendingRestore = null
-                scope.launch {
-                    if (!onConfirmRestore(attempt.preview)) showRestoreFailed = true
-                }
-            },
-        )
-    }
-
-    if (showRejected) {
-        AlertDialog(
-            onDismissRequest = { showRejected = false },
-            title = { Text(stringResource(R.string.layout_restore_invalid_title)) },
-            text = {
-                Column {
-                    Text(stringResource(R.string.layout_restore_invalid))
-                    rejectedReason?.let { reason ->
-                        Text(reason, style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showRejected = false }) {
-                    Text(stringResource(R.string.settings_workspace_grid_cancel))
-                }
-            },
-        )
-    }
-
     if (showInvalidExport) {
         AlertDialog(
             onDismissRequest = { showInvalidExport = false },
@@ -3254,7 +3176,85 @@ private fun LayoutBackupSettings(
             },
         )
     }
+}
 
+@Composable
+internal fun LayoutRestoreActions(
+    onRestoreLayout: suspend (String) -> LayoutRestoreAttempt,
+    onNovaRestoreLayout: suspend (String) -> LayoutRestoreAttempt,
+    onConfirmRestore: suspend (LayoutRestorePreview) -> Boolean,
+    content: @Composable (restore: () -> Unit, importNova: () -> Unit) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var pendingRestore by remember { mutableStateOf<LayoutRestoreAttempt.Ready?>(null) }
+    var rejected by remember { mutableStateOf<LayoutRestoreAttempt.Rejected?>(null) }
+    var showRestoreFailed by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var nova by rememberSaveable { mutableStateOf(false) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            busy = true
+            scope.launch {
+                try {
+                    val read = if (nova) onNovaRestoreLayout else onRestoreLayout
+                    when (val attempt = read(uri.toString())) {
+                        is LayoutRestoreAttempt.Ready -> pendingRestore = attempt
+                        is LayoutRestoreAttempt.Rejected -> rejected = attempt
+                    }
+                } finally {
+                    busy = false
+                }
+            }
+        }
+    }
+    fun pick(fromNova: Boolean) {
+        nova = fromNova
+        try {
+            picker.launch(arrayOf(if (nova) "*/*" else "application/json"))
+        } catch (_: android.content.ActivityNotFoundException) {
+            showRestoreFailed = true
+        }
+    }
+    content({ pick(false) }, { pick(true) })
+    if (busy) {
+        Dialog(onDismissRequest = {}) { androidx.compose.material3.CircularProgressIndicator() }
+    }
+    pendingRestore?.let { attempt ->
+        RestorePreviewDialog(
+            preview = attempt.preview,
+            onDismiss = { pendingRestore = null },
+            onConfirm = {
+                pendingRestore = null
+                busy = true
+                scope.launch {
+                    try {
+                        if (!onConfirmRestore(attempt.preview)) showRestoreFailed = true
+                    } finally {
+                        busy = false
+                    }
+                }
+            },
+        )
+    }
+    rejected?.let { attempt ->
+        AlertDialog(
+            onDismissRequest = { rejected = null },
+            title = { Text(stringResource(R.string.layout_restore_invalid_title)) },
+            text = {
+                Column {
+                    Text(stringResource(R.string.layout_restore_invalid))
+                    attempt.reason?.let { reason ->
+                        Text(reason, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { rejected = null }) {
+                    Text(stringResource(R.string.settings_workspace_grid_cancel))
+                }
+            },
+        )
+    }
     if (showRestoreFailed) {
         AlertDialog(
             onDismissRequest = { showRestoreFailed = false },
@@ -5058,7 +5058,7 @@ internal fun DrawerSearchPlacementRow(
 }
 
 @Composable
-private fun <T> DrawerChoiceRow(
+internal fun <T> DrawerChoiceRow(
     title: String,
     selectedValue: T,
     choices: List<T>,
