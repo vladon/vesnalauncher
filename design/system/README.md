@@ -64,7 +64,7 @@ In **Vesna settings → Palette**, **Vesna** is the default on fresh installs an
 
 **System** is an optional palette using Android's dynamic colors, typically derived from wallpaper, on Android 12 and later; it falls back to Vesna on older versions. **Local Wallpaper** generates Light and Dark schemes from the home wallpaper's primary color on Android 8.1 (API 27) and later. If the wallpaper color is unavailable or access is denied, or on older versions, it falls back to Vesna. When either source is unavailable, keep the selection and identify it as unavailable while using the Vesna colors. **Custom** generates Light and Dark schemes from a user-selected color seed; when no custom seed has been saved, the picker uses `#4C66FF`. Local Wallpaper and Custom use the same LAB-based tonal generation. These optional palettes do not have fixed role values in the tokens.
 
-The palette applies to the workspace, dock, drawer, dialogs and Settings in both themes; Light/Dark and the palette are independent preferences. Saved per-surface color and contrast overrides remain in effect when changing the palette or theme.
+The palette applies to the workspace, dock, drawer, dialogs and Settings in both themes; Light/Dark and the palette are independent preferences. Saved per-surface color and contrast overrides remain in effect when changing the palette or theme. Home rotation defaults to portrait lock. Status-bar icons default to Auto, using wallpaper contrast on Home. Saved choices are preserved.
 
 ### Material color roles
 

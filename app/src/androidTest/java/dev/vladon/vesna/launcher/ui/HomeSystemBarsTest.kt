@@ -93,15 +93,26 @@ class HomeSystemBarsTest {
         assertTrue(appearance.showNotificationBar)
         assertTrue(appearance.transparentNotificationBar)
         assertTrue(appearance.transparentNavigationBar)
-        assertEquals(DarkStatusIcons.OFF, appearance.darkStatusIcons)
+        assertEquals(DarkStatusIcons.AUTO, appearance.darkStatusIcons)
         assertFalse(appearance.hasDarkStatusIconsChoice)
         ActivityScenario.launch(HomeActivity::class.java).use { home ->
             home.onActivity { it.findViewById<DrawerView>(R.id.drawer).close() }
             assertTrue(await(home) { activity ->
                 val insets = ViewCompat.getRootWindowInsets(activity.window.decorView) ?: return@await false
                 statusBarVisible(activity, insets) &&
-                    activity.requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED &&
-                    !WindowCompat.getInsetsController(activity.window, activity.window.decorView).isAppearanceLightStatusBars
+                    activity.requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT &&
+                    WindowCompat.getInsetsController(activity.window, activity.window.decorView).isAppearanceLightStatusBars ==
+                    (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                        try {
+                            wallpaperColorsSupportDarkText(
+                                WallpaperManager.getInstance(context).getWallpaperColors(WallpaperManager.FLAG_SYSTEM),
+                            )
+                        } catch (_: SecurityException) {
+                            false
+                        }
+                    } else {
+                        false
+                    })
             })
             assertFalse(raw.contains(AppearancePreferences.DARK_STATUS_ICONS))
             assertFalse(raw.contains(AppearancePreferences.TRANSPARENT_NAVIGATION_BAR))

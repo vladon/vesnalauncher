@@ -44,8 +44,9 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
- * The Home screen orientation choice (#189): the shipped default follows the
- * device, and the portrait lock applies on resume — the same path that picks up
+ * The Home screen orientation choice (#189): the shipped default is portrait,
+ * and following device rotation is an explicit preference. The choice applies
+ * on resume — the same path that picks up
  * a settings change without a relaunch. Home is the foreground launcher, so
  * scenario launch reuses the running instance and the resume re-read is what
  * the assertions observe.
@@ -87,15 +88,30 @@ class HomeOrientationTest {
     }
 
     @Test
-    fun defaultFollowsTheDeviceAndPortraitLockApplies() {
+    fun freshHomeDefaultsToPortraitAndExplicitRotationChoiceApplies() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val raw = context.getSharedPreferences("vesna_launcher", Context.MODE_PRIVATE)
+        val key = "home_orientation"
+        val saved = raw.getString(key, null)
         val preferences = preferences()
-        val saved = preferences.orientation
         try {
+            raw.edit().putString(key, "unknown").commit()
+            assertEquals(HomeOrientation.PORTRAIT, preferences.orientation)
+            raw.edit().remove(key).commit()
+            assertEquals(HomeOrientation.PORTRAIT, preferences.orientation)
+            resumedHome().use { scenario ->
+                scenario.onActivity { activity ->
+                    assertEquals(
+                        "An unsaved preference defaults Home to portrait",
+                        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
+                        activity.requestedOrientation,
+                    )
+                }
+            }
             preferences.orientation = HomeOrientation.SYSTEM
             resumedHome().use { scenario ->
                 scenario.onActivity { activity ->
                     assertEquals(
-                        "No preference must follow the device",
                         ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
                         activity.requestedOrientation,
                     )
@@ -105,25 +121,14 @@ class HomeOrientationTest {
             resumedHome().use { scenario ->
                 scenario.onActivity { activity ->
                     assertEquals(
-                        "The portrait lock applies",
                         ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
                         activity.requestedOrientation,
                     )
                     assertEquals(Configuration.ORIENTATION_PORTRAIT, activity.resources.configuration.orientation)
                 }
             }
-            preferences.orientation = HomeOrientation.SYSTEM
-            resumedHome().use { scenario ->
-                scenario.onActivity { activity ->
-                    assertEquals(
-                        "Switching back releases the lock",
-                        ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
-                        activity.requestedOrientation,
-                    )
-                }
-            }
         } finally {
-            preferences.orientation = saved
+            raw.edit().putString(key, saved).commit()
         }
     }
 
