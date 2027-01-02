@@ -50,11 +50,16 @@ The Android package name is `dev.vladon.vesna.launcher`.
   and choose an action offered by the app to open it or add it to Home.
   Use **Edit name** to rename a Home pin without changing its drawer name.
 - **Feed cards.** Open **Settings → Cards** to group apps and shortcuts
-  under a name. Cards appear all day by default. Turn on **Daily schedule**
-  to show a card in the Feed and its search results only during the hours
-  you choose. Times follow the device’s local clock and can span midnight.
-  The same hours apply to pinned actions on an app’s search result, not
-  to the app itself. You can always edit a hidden card in **Settings → Cards**.
+  under a name, or feature an app, shortcut, or widget. Vesna must be your
+  default Home app to add widgets. Widgets stay in the Feed rather than
+  occupying Home cells. Cards appear all day by default. Turn on **Daily
+  schedule** to choose local weekdays and hours, including overnight ranges.
+  Optional Wi-Fi and Bluetooth connection conditions further restrict when a
+  card is visible; Vesna does not store network names or Bluetooth device
+  identities. Scheduled cards can still be found by explicitly searching for
+  the card name. Schedules still apply to pinned actions on an app’s search
+  result, not to the app itself. You can always edit a hidden card in
+  **Settings → Cards**.
 - **App drawer and search.** Swipe up on Home to open the drawer by
   default. You can change the gesture in Settings. Search by name with or without accents,
   and find app names with one typo when the query has at least four characters.

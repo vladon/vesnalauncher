@@ -38,6 +38,7 @@ import androidx.test.runner.lifecycle.Stage
 import dev.vladon.vesna.launcher.R
 import dev.vladon.vesna.launcher.apps.AppKey
 import dev.vladon.vesna.launcher.apps.LauncherApp
+import dev.vladon.vesna.launcher.settings.AppearancePreferences
 import dev.vladon.vesna.launcher.settings.DrawerPreferences
 import dev.vladon.vesna.launcher.settings.LauncherSearchPreferences
 import dev.vladon.vesna.launcher.settings.FeedPreferences
@@ -109,7 +110,9 @@ class FeedViewTest {
     fun managerCanEditHiddenCardAfterRecreationWithoutLosingHours() = withFeedStore { context, store ->
         val app = LauncherApp(AppKey("test.maps", "Main"), "Maps")
         val hours = FeedCardHours(540, 1020, setOf(DayOfWeek.MONDAY))
-        val card = FeedCard("Commute", emptyList(), app.key, hours)
+        val conditions = FeedCardConditions()
+        val widget = FeedCardWidget(321, "fixture.widget", "fixture.widget.Provider", 0L)
+        val card = FeedCard("Commute", emptyList(), hours = hours, conditions = conditions, widget = widget)
         assertTrue(store.save(listOf(card)))
         val clock = ThemeTimeSource.nowZoned
         val utc = ZoneId.of("UTC")
@@ -129,6 +132,8 @@ class FeedViewTest {
             requireNotNull(restored.byText(context.getString(R.string.feed_save))).performClick()
             assertEquals(listOf(card.copy(name = "Ride")), store.load())
             assertEquals(hours, store.load().single().hours)
+            assertEquals(conditions, store.load().single().conditions)
+            assertEquals(widget, store.load().single().widget)
             assertNotNull(restored.byText(context.getString(R.string.feed_cards_manager)))
             assertTrue(restored.handleBack())
             assertEquals(null, restored.byText("Ride"))
@@ -450,6 +455,36 @@ class FeedViewTest {
         assertTrue(requireNotNull(feed.byText(featured.label)).performClick())
         assertEquals(listOf(regular.key, regular.key, featured.key), launches)
         assertEquals(listOf(card), store.load())
+    }
+
+    @Test
+    fun cancelingWidgetCardEditKeepsItsSavedAllocation() = withFeedStore { context, store ->
+        val host = FeedWidgetHost(context)
+        val initialIds = host.appWidgetIds.toSet()
+        try {
+            val id = host.allocate()
+            val card = FeedCard("Widget card", emptyList(), widget = FeedCardWidget(id, "fixture.widget", "fixture.widget.Provider", 0L))
+            assertTrue(store.save(listOf(card)))
+            val feed = FeedView(
+                context,
+                store,
+                {},
+                {},
+                {},
+                feedWidgetHost = host,
+                onReleaseFeedWidget = host::release,
+                onReleaseFeedWidgetId = host::release
+            )
+            feed.submitApps(emptyList(), emptySet(), setOf(0L))
+            feed.showCardsManager()
+            assertTrue(requireNotNull(feed.byText(card.name)).performClick())
+            assertTrue(feed.handleBack())
+            assertEquals(listOf(card), store.load())
+            assertTrue(id in host.appWidgetIds)
+            assertTrue(id in feed.retainedWidgetIds())
+        } finally {
+            host.appWidgetIds.filter { it !in initialIds }.forEach(host::release)
+        }
     }
 
     @Test
@@ -1260,7 +1295,7 @@ class FeedViewTest {
                         fontScale = 1.8f
                     }
                     val configured = activity.createConfigurationContext(configuration)
-                    val isolated = object : ContextWrapper(activity) {
+                    val isolated = object : ContextWrapper(configured) {
                         private var inflater: LayoutInflater? = null
                         override fun getResources() = configured.resources
                         override fun getSystemService(name: String): Any? =
@@ -1273,6 +1308,7 @@ class FeedViewTest {
                             return target.getSharedPreferences(fixture, mode)
                         }
                     }
+                    AppearancePreferences(isolated).palette = LauncherPalette.VESNA
                     styles = SurfaceStylePreferences(isolated)
                     if (night == Configuration.UI_MODE_NIGHT_NO) {
                         styles.set(StyleSurface.FEED_SEARCH, StyleColorRole.SURFACE, Color.WHITE)
@@ -1381,7 +1417,7 @@ class FeedViewTest {
         var resolutions = 0
         val provider = SearchProvider(
             R.string.drawer_search_action_web,
-            android.content.ComponentName(context, SettingsActivity::class.java),
+            android.content.ComponentName(instrumentation.context, SearchProviderTestActivity::class.java),
             false,
             ColorDrawable(Color.BLUE),
         )

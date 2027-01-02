@@ -101,7 +101,7 @@
     <string name="settings_directory_search_detail">Настройте положение строки поиска</string>
     <string name="settings_root_feed_detail">%1$s. Настройте открытие ленты у края главного экрана</string>
     <string name="settings_cards">Карточки</string>
-    <string name="settings_cards_detail">Создавайте карточки поиска с приложениями и ярлыками</string>
+    <string name="settings_cards_detail">Создавайте карточки ленты с приложениями, ярлыками и виджетами</string>
     <string name="settings_backup_restore">Резервная копия и восстановление</string>
     <string name="settings_backup_restore_detail">Резервное копирование, восстановление, импорт Nova, сброс и настройка.</string>
     <string name="settings_layout_share">Поделиться макетом</string>

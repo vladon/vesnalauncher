@@ -149,6 +149,10 @@ internal class FeedView(
     private val onConnectCalendar: () -> Unit = {},
     private val onShortcutLaunched: () -> Unit = {},
     private val onPickImages: (FeedImageCollection) -> Unit = {},
+    private val feedWidgetHost: FeedWidgetHost? = null,
+    private val onPickFeedWidget: (Int) -> Unit = {},
+    private val onReleaseFeedWidget: (FeedCardWidget) -> Unit = {},
+    private val onReleaseFeedWidgetId: (Int) -> Unit = {},
 ) : FrameLayout(context) {
     private val screen = column().apply { setPaddingRelative(dp(18), 0, dp(18), dp(16)) }
     private val results = column()
@@ -226,6 +230,7 @@ internal class FeedView(
     private val hasSearchQuery: Boolean get() = stylePreferences.feedSearchEnabled && query.text.isNotBlank()
     private var cards = store.load()
     private var cardTime = currentCardTime()
+    private var connectionState by mutableStateOf(FeedCardConnectionState())
     private var appsByKey = emptyMap<AppKey, LauncherApp>()
     private var hiddenApps = emptySet<AppKey>()
     private var appSearch = AppSearch(emptyList())
@@ -245,10 +250,15 @@ internal class FeedView(
         val fromAppSearch: Boolean,
         val sourceApp: AppKey?,
         hours: FeedCardHours? = original?.hours,
+        conditions: FeedCardConditions = original?.conditions ?: FeedCardConditions(),
+        widget: FeedCardWidget? = original?.widget,
     ) {
         var pendingNew: FeedCard? = null
+        var pendingWidgetId: Int? = null
         var hours by mutableStateOf(hours)
-        fun card() = FeedCard(name, actions.toList(), featured, hours)
+        var conditions by mutableStateOf(conditions)
+        var widget by mutableStateOf(widget)
+        fun card() = FeedCard(name, actions.toList(), featured, hours, conditions, widget)
     }
     private var editorDraft: EditorDraft? = null
     private var restoredResultFocus: Pair<AppKey, Boolean>? = null
@@ -500,6 +510,16 @@ internal class FeedView(
             putInt("endMinute", it.end)
             putIntArray("scheduledDays", it.days.map(DayOfWeek::getValue).toIntArray())
         }
+        putBoolean("wifiConnected", card.conditions.wifiConnected)
+        putBoolean("bluetoothConnected", card.conditions.bluetoothConnected)
+        card.widget?.let { widget ->
+            putBundle("widget", Bundle().apply {
+                putInt("id", widget.appWidgetId)
+                putString("package", widget.providerPackage)
+                putString("class", widget.providerClass)
+                putLong("user", widget.userSerial)
+            })
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -513,6 +533,19 @@ internal class FeedView(
             state.getIntArray("scheduledDays")?.asSequence()?.mapNotNull { runCatching { DayOfWeek.of(it) }.getOrNull() }?.toSet()
                 ?: DayOfWeek.entries.toSet(),
         ),
+        FeedCardConditions(
+            wifiConnected = state.getBoolean("wifiConnected"),
+            bluetoothConnected = state.getBoolean("bluetoothConnected"),
+        ),
+        state.getBundle("widget")?.let { widget ->
+            val id = widget.getInt("id", -1)
+            val packageName = widget.getString("package").orEmpty()
+            val className = widget.getString("class").orEmpty()
+            val userSerial = widget.getLong("user", -1)
+            if (id > 0 && packageName.isNotBlank() && className.isNotBlank() && userSerial >= 0) {
+                FeedCardWidget(id, packageName, className, userSerial)
+            } else null
+        },
     )
 
     internal fun saveFeedState(): Bundle = Bundle().apply {
@@ -541,6 +574,7 @@ internal class FeedView(
             putBundle("draft", cardState(draft.card()))
             draft.original?.let { putBundle("original", cardState(it)) }
             draft.pendingNew?.let { putBundle("pendingNew", cardState(it)) }
+            draft.pendingWidgetId?.let { putInt("pendingWidgetId", it) }
             if (cardSavePending || externalSaveInProgress) {
                 putParcelableArrayList("cards", ArrayList(cards.map(::cardState)))
             }
@@ -585,8 +619,11 @@ internal class FeedView(
                         saved.name, saved.actions.toMutableList(), saved.featured,
                         state.getBoolean("fromAppSearch"), state.getBundle("sourceApp")?.let(::keyFromState),
                         hours = saved.hours,
+                        conditions = saved.conditions,
+                        widget = saved.widget,
                     )
                     draft.pendingNew = state.getBundle("pendingNew")?.let(::cardFromState)
+                    draft.pendingWidgetId = state.getInt("pendingWidgetId", -1).takeIf { it > 0 }
                     editorDraft = draft
                     val previous = state.getParcelableArrayList<Bundle>("cards").orEmpty().map(::cardFromState)
                     rebaseDraft(previous, cards)
@@ -705,13 +742,25 @@ internal class FeedView(
     }
 
     internal fun refreshCardHours() {
-        if (detached || !feedResumed || editing || managing || mediaSettings) return
-        val previous = cardTime
+        val previousTime = cardTime
+        val previousState = connectionState
         cardTime = currentCardTime()
-        if (previous == cardTime) return
-        if (searchKey(activeQuery).isEmpty() && cards.any { it.visibleAt(previous) != it.visibleAt(cardTime) }) {
+        refreshCardConnectionState()
+        if (detached || !feedResumed || editing || managing || mediaSettings) return
+        if (previousTime == cardTime && previousState == connectionState) return
+        if (searchKey(activeQuery).isEmpty() && cards.any {
+                it.visibleAt(previousTime, previousState) != it.visibleAt(cardTime, connectionState)
+            }) {
             renderResultsPreservingFocus()
         }
+    }
+
+    private fun refreshCardConnectionState() {
+        val needed = FeedCardConditions(
+            wifiConnected = cards.any { it.conditions.wifiConnected } || editorDraft?.conditions?.wifiConnected == true,
+            bluetoothConnected = cards.any { it.conditions.bluetoothConnected } || editorDraft?.conditions?.bluetoothConnected == true
+        )
+        connectionState = currentFeedCardConnectionState(context, needed)
     }
 
     internal fun refreshSavedCards() {
@@ -720,6 +769,7 @@ internal class FeedView(
         if (previous == saved) return
         rebaseDraft(previous, saved)
         cards = saved
+        refreshCardConnectionState()
         if (detached || !feedResumed) { deferredCardRefresh = true; return }
         when {
             editing -> refreshSaveControls?.invoke()
@@ -825,6 +875,7 @@ internal class FeedView(
 
     private fun closeCardEditor(draft: EditorDraft) {
         if (editorDraft !== draft) return
+        discardUncommittedWidget(draft)
         when {
             draft.fromAppSearch -> {
                 invalidateChooser()
@@ -1444,6 +1495,7 @@ internal class FeedView(
         (mediaCard.parent as? android.view.ViewGroup)?.removeView(mediaCard)
         (calendarCard.parent as? android.view.ViewGroup)?.removeView(calendarCard)
         cardTime = currentCardTime()
+        refreshCardConnectionState()
         val rawQuery = activeQuery
         val needle = searchKey(rawQuery)
         if (needle.isEmpty()) {
@@ -1484,7 +1536,7 @@ internal class FeedView(
                     results.addView(imageCollectionCard(collection), margins(before = 8))
                 }
             }
-            cards.forEachIndexed { index, card -> if (card.visibleAt(cardTime)) addResultCard(index, card) }
+            cards.forEachIndexed { index, card -> if (card.visibleAt(cardTime, connectionState)) addResultCard(index, card) }
             results.addView(button(context.getString(R.string.feed_add_card), SURFACE, ACCENT) { editCard(null) }.feedPaint(FeedPaint.ADD),
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(48)).apply {
                     gravity = Gravity.CENTER_HORIZONTAL
@@ -1562,7 +1614,8 @@ internal class FeedView(
     }
 
     private fun cardVisibleForQuery(card: FeedCard, needle: String, time: ZonedDateTime) =
-        card.matches(needle) && (needle.isNotEmpty() || card.visibleAt(time))
+        if (needle.isNotEmpty()) card.visibleForQuery(needle, time, connectionState)
+        else card.visibleAt(time, currentFeedCardConnectionState(context, card.conditions))
 
     private fun cardPanel() = column().apply {
         background = rounded(SURFACE, 16)
@@ -1599,6 +1652,14 @@ internal class FeedView(
             }.feedPaint(FeedPaint.CARD_CHIP), margins(after = 4))
             else panel.addView(label(unavailable(key), 14f, MUTED).feedPaint(FeedPaint.CARD_MUTED), margins(after = 4))
         }
+        card.widget?.let { widget ->
+            val view = feedWidgetHost?.createView(widget)
+            if (view != null) {
+                panel.addView(view, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+            } else {
+                panel.addView(label(context.getString(R.string.feed_widget_unavailable), 14f, MUTED).feedPaint(FeedPaint.CARD_MUTED), margins(after = 4))
+            }
+        }
         card.featured?.let(::add)
         card.actions.forEach(::add)
     }
@@ -1625,6 +1686,49 @@ internal class FeedView(
         ))
     }
 
+    private fun pickFeedWidget(draft: EditorDraft) {
+        if (editorDraft !== draft || !editing || draft.pendingWidgetId != null) return
+        val host = feedWidgetHost ?: return
+        val id = host.allocate()
+        draft.pendingWidgetId = id
+        refreshEditor?.invoke()
+        onPickFeedWidget(id)
+    }
+
+    internal fun acceptFeedWidget(widget: FeedCardWidget): Boolean {
+        val draft = editorDraft ?: return false
+        if (!editing || draft.pendingWidgetId != widget.appWidgetId) return false
+        if (draft.widget != draft.original?.widget) draft.widget?.let(onReleaseFeedWidget)
+        draft.pendingWidgetId = null
+        draft.widget = widget
+        draft.featured = null
+        refreshEditor?.invoke()
+        return true
+    }
+
+    internal fun cancelFeedWidgetPick(id: Int): Boolean {
+        val draft = editorDraft ?: return false
+        if (draft.pendingWidgetId != id) return false
+        draft.pendingWidgetId = null
+        refreshEditor?.invoke()
+        return true
+    }
+
+    private fun discardUncommittedWidget(draft: EditorDraft) {
+        if (draft.widget != draft.original?.widget) draft.widget?.let(onReleaseFeedWidget)
+        draft.pendingWidgetId?.let(onReleaseFeedWidgetId)
+        draft.pendingWidgetId = null
+    }
+
+    internal fun retainedWidgetIds(): Set<Int> = buildSet {
+        cards.mapNotNullTo(this) { it.widget?.appWidgetId }
+        editorDraft?.let { draft ->
+            draft.widget?.appWidgetId?.let(::add)
+            draft.original?.widget?.appWidgetId?.let(::add)
+            draft.pendingWidgetId?.let(::add)
+        }
+    }
+
     private fun canEditCard(draft: EditorDraft): Boolean =
         !draft.fromAppSearch || draft.sourceApp?.let(::cardApp) != null
 
@@ -1634,6 +1738,7 @@ internal class FeedView(
         invalidateChooser()
         invalidateShortcutSuggestions()
         editorDraft = draft
+        refreshCardConnectionState()
         hideKeyboard()
         managing = false
         editing = true
@@ -1659,6 +1764,7 @@ internal class FeedView(
         }
         val actions = draft.actions
         var featured = draft.featured
+        var featuredWidget = draft.widget
         val name = input(R.string.feed_card_name, editorText, editorText).apply {
             typeface = resources.getFont(R.font.inter_regular)
             setPaddingRelative(dp(16), 0, dp(16), 0)
@@ -1713,16 +1819,26 @@ internal class FeedView(
             }
         }
         val featuredRows = column()
-        val addFeatured = button(context.getString(R.string.feed_add_featured), editorSurface, editorText) {
-            val title = context.getString(if (featured == null) R.string.feed_add_featured else R.string.feed_replace_featured)
-            chooseCardItem(title, emptyList()) { chosen ->
-                featured = chosen.key
-                draft.featured = featured
-                redraw()
+        lateinit var addFeatured: android.widget.Button
+        addFeatured = button(context.getString(R.string.feed_add_featured), editorSurface, editorText) {
+            VesnaPopupMenu(addFeatured, feedColors = feedColors).apply {
+                add(R.string.feed_featured_app) {
+                    val title = context.getString(if (featured == null) R.string.feed_add_featured else R.string.feed_replace_featured)
+                    chooseCardItem(title, emptyList()) { chosen ->
+                        featured = chosen.key
+                        draft.featured = featured
+                        if (featuredWidget != draft.original?.widget) featuredWidget?.let(onReleaseFeedWidget)
+                        featuredWidget = null
+                        draft.widget = null
+                        redraw()
+                    }
+                }
+                if (feedWidgetHost != null) add(R.string.feed_featured_widget) { pickFeedWidget(draft) }
+                show {}
             }
         }
         refreshSaveControls = {
-            save.isEnabled = !cardSavePending && !externalSaveInProgress && name.text.isNotBlank() && (actions.isNotEmpty() || featured != null)
+            save.isEnabled = !cardSavePending && !externalSaveInProgress && draft.pendingWidgetId == null && name.text.isNotBlank() && (actions.isNotEmpty() || featured != null || featuredWidget != null)
             save.alpha = if (save.isEnabled) 1f else 0.48f
             deleteButton?.apply {
                 visibility = if (draft.index == null) View.GONE else View.VISIBLE
@@ -1733,6 +1849,11 @@ internal class FeedView(
             preview.removeAllViews()
             if (name.text.isNotBlank() && name.text.toString() != appsByKey[featured]?.label) {
                 preview.addView(label(name.text.toString(), 18f, editorText))
+            }
+            featuredWidget?.let { widget ->
+                val providerLabel = feedWidgetHost?.label(widget)?.toString()
+                    ?: context.getString(R.string.feed_widget_unavailable)
+                preview.addView(label(providerLabel, 14f, editorText), margins(before = 4))
             }
             (listOfNotNull(featured) + actions).filter { it.userSerial in eligibleProfileSerials }.forEach { key ->
                 val app = appsByKey[key]
@@ -1755,10 +1876,26 @@ internal class FeedView(
                         LinearLayout.LayoutParams(dp(48), dp(48)))
                 })
             }
-            addFeatured.setText(if (featured == null) R.string.feed_add_featured else R.string.feed_replace_featured)
-            addFeatured.visibility = if (featured == null || featured?.let { it.userSerial in eligibleProfileSerials } == true) {
+            featuredWidget?.let { widget ->
+                val title = feedWidgetHost?.label(widget)?.toString()
+                    ?: context.getString(R.string.feed_widget_unavailable)
+                featuredRows.addView(row().apply {
+                    addView(label(title, 16f, editorText), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                    addView(iconButton(R.drawable.ic_clear_search, context.getString(R.string.feed_remove_action, title)) {
+                        if (featuredWidget != draft.original?.widget) featuredWidget?.let(onReleaseFeedWidget)
+                        featuredWidget = null
+                        draft.widget = null
+                        redraw()
+                    },
+                        LinearLayout.LayoutParams(dp(48), dp(48)))
+                })
+            }
+            addFeatured.setText(if (featured == null && featuredWidget == null) R.string.feed_add_featured else R.string.feed_replace_featured)
+            addFeatured.visibility = if (featuredWidget != null || featured == null || featured?.let { it.userSerial in eligibleProfileSerials } == true) {
                 View.VISIBLE
             } else View.GONE
+            addFeatured.isEnabled = draft.pendingWidgetId == null
+            addFeatured.alpha = if (addFeatured.isEnabled) 1f else 0.48f
             actionRows.removeAllViews()
             actions.filter { it.userSerial in eligibleProfileSerials }.forEach { key ->
                 val title = appsByKey[key]?.accessibilityLabel ?: unavailable(key)
@@ -1777,6 +1914,21 @@ internal class FeedView(
         editor.addView(preview, margins(before = 18, after = 28))
         name.minimumHeight = dp(56)
         editor.addView(name, margins(after = 12))
+        editor.addView(ComposeView(context).apply {
+            setContent {
+                VesnaTheme(dark = darkEditor, colorScheme = editorColors) {
+                    FeedCardConditionsEditor(
+                        draft.conditions,
+                        connectionState,
+                        onChange = {
+                            draft.conditions = it
+                            refreshCardConnectionState()
+                            refreshSaveControls?.invoke()
+                        },
+                    )
+                }
+            }
+        }, margins(after = 20))
         editor.addView(ComposeView(context).apply {
             id = R.id.feed_card_hours
             setContent {
@@ -1871,6 +2023,10 @@ internal class FeedView(
             cardSavePending = false
             val current = editing && editorDraft === draft && generation == screenGeneration && !detached && feedResumed
             if (success) {
+                val retainedWidget = if (delete) null else committed.widget
+                draft.original?.widget?.takeIf { it != retainedWidget }?.let(onReleaseFeedWidget)
+                draft.pendingWidgetId?.let(onReleaseFeedWidgetId)
+                draft.pendingWidgetId = null
                 refreshSavedCards()
                 if (current) {
                     if (!delete) {

@@ -103,7 +103,7 @@
     <string name="settings_directory_search_detail">Set where the Home search bar appears</string>
     <string name="settings_root_feed_detail">%1$s. Choose how the feed opens at the edge of the Home screen</string>
     <string name="settings_cards">Cards</string>
-    <string name="settings_cards_detail">Build cards for launcher search with apps and shortcuts</string>
+    <string name="settings_cards_detail">Build Feed cards with apps, shortcuts, and widgets</string>
     <string name="settings_backup_restore">Backup &amp; restore</string>
     <string name="settings_backup_restore_detail">Backup, restore, share, Nova import, reset, setup.</string>
     <string name="settings_layout_share">Share layout</string>
