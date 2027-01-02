@@ -15,8 +15,8 @@ android {
         minSdk = 26
         targetSdk = 37
         // Android upgrades require a strictly increasing version code.
-        versionCode = 158
-        versionName = "0.4.153"
+        versionCode = 159
+        versionName = "0.4.154"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
