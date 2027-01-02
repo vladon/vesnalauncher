@@ -104,17 +104,19 @@ class SettingsSearchIntegrationTest {
 
     @Test
     fun backupDirectoryOpensExistingLayoutControlsAndHomeRouteStillWorks() {
-        fun pickerMonitor(action: String) = instrumentation.addMonitor(
-            IntentFilter(action).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                addCategory(Intent.CATEGORY_DEFAULT)
-                addDataType("*/*")
-            },
-            null,
-            true,
-        )
-        val createMonitor = pickerMonitor(Intent.ACTION_CREATE_DOCUMENT)
-        val openMonitor = pickerMonitor(Intent.ACTION_OPEN_DOCUMENT)
+        val workspacePreferences = WorkspacePreferences(context)
+        val originalSearchPlacement = workspacePreferences.searchBarPlacement
+        workspacePreferences.searchBarPlacement = HomeSearchBarPlacement.BELOW_DOCK
+        val shareIntent = java.util.concurrent.atomic.AtomicReference<Intent?>()
+        var generatedShare: java.io.File? = null
+        val chooserMonitor = object : android.app.Instrumentation.ActivityMonitor() {
+            override fun onStartActivity(intent: Intent): android.app.Instrumentation.ActivityResult? {
+                if (intent.action != Intent.ACTION_CHOOSER) return null
+                shareIntent.set(intent)
+                return android.app.Instrumentation.ActivityResult(android.app.Activity.RESULT_CANCELED, null)
+            }
+        }
+        instrumentation.addMonitor(chooserMonitor)
         try {
             ActivityScenario.launch(SettingsActivity::class.java).use {
                 val backup = context.getString(R.string.settings_backup_restore)
@@ -122,12 +124,71 @@ class SettingsSearchIntegrationTest {
                 assertTrue(requireNotNull(namedClickable(backup)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
                 val export = context.getString(R.string.settings_layout_export)
                 val restore = context.getString(R.string.settings_layout_restore)
+                val share = context.getString(R.string.settings_layout_share)
+                val replay = context.getString(R.string.settings_setup_replay)
                 assertTrue(revealDrawer { namedClickable(export) != null })
                 assertTrue(requireNotNull(namedClickable(export)).isClickable)
-                assertTrue(revealDrawer { namedClickable(restore) != null })
                 assertTrue(requireNotNull(namedClickable(restore)).isClickable)
-                assertEquals(0, createMonitor.hits)
-                assertEquals(0, openMonitor.hits)
+                val repository = dev.vladon.vesna.launcher.VesnaApplication.graph(context).workspaceRepository
+                val original = kotlinx.coroutines.runBlocking { repository.exportLayout() }
+                assertTrue(requireNotNull(namedClickable(share)).isClickable)
+                assertTrue(requireNotNull(namedClickable(restore)).isClickable)
+                val shareDir = context.cacheDir.resolve("layout_share")
+                val filesBeforeCancel = shareDir.listFiles()?.map { it.name }?.toSet().orEmpty()
+                assertTrue(revealDrawer { namedClickable(share) != null })
+                assertTrue(requireNotNull(namedClickable(share)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                val cancel = context.getString(R.string.settings_workspace_grid_cancel)
+                assertTrue(until { namedClickable(cancel) != null })
+                assertTrue(requireNotNull(namedClickable(cancel)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                assertEquals(null, shareIntent.get())
+                assertEquals(filesBeforeCancel, shareDir.listFiles()?.map { it.name }?.toSet().orEmpty())
+                assertTrue(revealDrawer { namedClickable(share) != null })
+                assertTrue(requireNotNull(namedClickable(share)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                val proceed = context.getString(R.string.pin_icon_photo_backup_continue)
+                assertTrue(until { namedClickable(proceed) != null })
+                assertTrue(requireNotNull(namedClickable(proceed)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                assertTrue(until { shareIntent.get() != null })
+                val chooser = requireNotNull(shareIntent.get())
+                val send = requireNotNull(chooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT))
+                val uri = requireNotNull(send.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
+                assertEquals("content", uri.scheme)
+                assertEquals("${context.packageName}.backup-share", uri.authority)
+                assertTrue(send.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
+                assertEquals(0, send.flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                val sharedSnapshot = context.contentResolver.openInputStream(uri)!!.use {
+                    dev.vladon.vesna.launcher.data.LayoutSnapshot.fromJson(it.bufferedReader().readText())
+                }
+                assertEquals(original, sharedSnapshot)
+                val generated = java.io.File(shareDir, requireNotNull(uri.lastPathSegment))
+                generatedShare = generated
+                assertTrue(generated.isFile && generated.length() > 0)
+                assertEquals(original, kotlinx.coroutines.runBlocking { repository.exportLayout() })
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                assertTrue(until { find { it.isEditable } != null })
+                assertTrue(scrollUntil { namedClickable(backup) != null })
+                assertTrue(requireNotNull(namedClickable(backup)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                assertTrue(revealDrawer { namedClickable(replay) != null })
+                assertTrue(requireNotNull(namedClickable(replay)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                val replayTitle = context.getString(R.string.setup_replay_title)
+                val saveReplay = context.getString(R.string.setup_replay_save)
+                val skipReplay = context.getString(R.string.setup_skip)
+                assertTrue(until { find { it.text?.toString() == replayTitle } != null && namedClickable(saveReplay) != null })
+                assertTrue(requireNotNull(namedClickable(skipReplay)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                assertTrue(until { namedClickable(replay) != null })
+                assertEquals(HomeSearchBarPlacement.BELOW_DOCK, workspacePreferences.searchBarPlacement)
+                assertEquals(original, kotlinx.coroutines.runBlocking { repository.exportLayout() })
+                assertTrue(requireNotNull(namedClickable(replay)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                val searchBar = context.getString(R.string.settings_search_bar)
+                assertTrue(until { namedClickable(searchBar) != null })
+                assertTrue(requireNotNull(namedClickable(searchBar)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                val off = context.getString(R.string.settings_search_bar_off)
+                assertTrue(until { namedClickable(off) != null })
+                assertTrue(requireNotNull(namedClickable(off)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                assertTrue(scrollUntil { namedClickable(saveReplay) != null })
+                assertTrue(requireNotNull(namedClickable(saveReplay)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                assertTrue(until { namedClickable(replay) != null })
+                assertEquals(HomeSearchBarPlacement.OFF, workspacePreferences.searchBarPlacement)
+                assertEquals(original, kotlinx.coroutines.runBlocking { repository.exportLayout() })
                 instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
                 assertTrue(until { find { it.isEditable } != null })
                 val home = context.getString(R.string.settings_home_screen)
@@ -139,8 +200,9 @@ class SettingsSearchIntegrationTest {
                 assertTrue(until { find { it.isEditable } != null })
             }
         } finally {
-            instrumentation.removeMonitor(createMonitor)
-            instrumentation.removeMonitor(openMonitor)
+            generatedShare?.delete()
+            instrumentation.removeMonitor(chooserMonitor)
+            workspacePreferences.searchBarPlacement = originalSearchPlacement
         }
     }
 

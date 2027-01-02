@@ -9,6 +9,7 @@ import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
+import android.content.ClipData
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
@@ -24,6 +25,7 @@ import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import android.view.ContextThemeWrapper
 import android.view.View
 import android.view.ViewGroup
@@ -93,6 +95,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
 
 internal const val EXTRA_DRAWER_FOLDER_ID = "dev.vladon.vesna.launcher.extra.DRAWER_FOLDER_ID"
 internal const val EXTRA_FEED_OVERFLOW_ORIGIN = "dev.vladon.vesna.launcher.extra.FEED_OVERFLOW_ORIGIN"
@@ -599,6 +603,8 @@ class SettingsActivity : ComponentActivity() {
                             dockFollowsHome = follow
                         },
                         onExportLayout = { uriText -> exportLayout(workspaceRepository, uriText) },
+                        onShareLayout = ::shareLayout,
+                        onSetupReplayFinished = ::readPreferences,
                         onRestoreLayout = { uriText -> openRestore(workspaceRepository, uriText) },
                         onNovaRestoreLayout = { uriText -> openNovaRestore(workspaceRepository, uriText) },
                         onConfirmRestore = { preview -> confirmLayoutRestore(preview) },
@@ -1071,6 +1077,33 @@ class SettingsActivity : ComponentActivity() {
         } != null
     } catch (e: Exception) {
         false
+    }
+
+    private fun shareLayout() {
+        val repository = VesnaApplication.graph(this).workspaceRepository
+        lifecycleScope.launch {
+            try {
+                val uri = withContext(Dispatchers.IO) {
+                    val directory = File(cacheDir, "layout_share")
+                    if (!directory.exists() && !directory.mkdirs()) throw java.io.IOException("Cannot create temporary backup directory")
+                    val expiresBefore = System.currentTimeMillis() - 24L * 60 * 60 * 1000
+                    directory.listFiles()?.filter { it.isFile && it.lastModified() < expiresBefore }?.forEach { it.delete() }
+                    val file = File(directory, "vesna-layout-${UUID.randomUUID()}.json")
+                    file.writeText(repository.exportLayout().toJson(), Charsets.UTF_8)
+                    FileProvider.getUriForFile(this@SettingsActivity, "${packageName}.backup-share", file)
+                }
+                val share = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/json"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    clipData = ClipData.newUri(contentResolver, getString(R.string.settings_layout_share), uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(share, getString(R.string.settings_layout_share_chooser_title)))
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                Toast.makeText(this@SettingsActivity, R.string.settings_layout_share_failure, Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
 }

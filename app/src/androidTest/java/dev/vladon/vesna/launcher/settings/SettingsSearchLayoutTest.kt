@@ -2696,7 +2696,7 @@ class SettingsSearchLayoutTest {
         val automation = instrumentation.uiAutomation
         val height = mutableStateOf(520.dp)
         val label = context.getString(R.string.settings_widget_corner_radius)
-        val lastTitle = context.getString(R.string.settings_reset)
+        val lastTitle = context.getString(R.string.settings_pin_new_apps)
         ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
             composeGridFixture(scenario, mutableStateOf<GridCanvas?>(GridCanvas.DEFAULT), height, 260.dp, 2f, labelScale = 150, iconScale = 150) {
                 GridResizeResult.APPLIED
@@ -3043,7 +3043,7 @@ class SettingsSearchLayoutTest {
             assertTrue(scrolledSettings.isSelected || (scrolledSettings.isCheckable && scrolledSettings.isChecked))
             assertTrue(Rect().also(backupRow::getBoundsInScreen).height() >= minimum)
             assertTrue(backupRow.performAction(AccessibilityNodeInfo.ACTION_CLICK))
-            assertTrue(until { navigation.get() == SettingsPage.HOME_SCREEN && target.get() == R.string.settings_layout_export })
+            assertTrue(until { navigation.get() == SettingsPage.BACKUP_RESTORE && target.get() == null })
 
             val descriptionQuery = instrumentation.targetContext.getString(R.string.settings_cards_detail).substringBefore('.')
             assertTrue(requireNotNull(editor()).performAction(AccessibilityNodeInfo.ACTION_FOCUS))
@@ -3200,7 +3200,7 @@ class SettingsSearchLayoutTest {
                 },
             ) { GridResizeResult.APPLIED }
             fun root() = automation.freshGridRoot()
-            for (id in listOf(R.string.settings_layout_export, R.string.settings_layout_restore, R.string.settings_layout_nova)) {
+            for (id in listOf(R.string.settings_layout_export, R.string.settings_layout_restore, R.string.settings_layout_nova, R.string.settings_layout_share, R.string.settings_setup_replay)) {
                 val title = context.getString(id)
                 assertTrue(until { root()?.findVisible { it.isEditable }?.setQuery(title) == true })
                 assertTrue(until { query.value == title })
@@ -3208,7 +3208,7 @@ class SettingsSearchLayoutTest {
                     root()?.findVisibleClickableLabel(title)
                 })
                 assertTrue(result.performAction(AccessibilityNodeInfo.ACTION_CLICK))
-                assertTrue(until { page.value == SettingsPage.HOME_SCREEN && target.value == id })
+                assertTrue(until { page.value == SettingsPage.BACKUP_RESTORE && target.value == id })
                 assertTrue(until {
                     root()?.findVisible { it.text?.toString() == context.getString(R.string.settings_search_match) } != null &&
                         root()?.findVisibleClickableLabel(title) != null
@@ -3257,7 +3257,7 @@ class SettingsSearchLayoutTest {
             assertTrue(until { query.value == title && button(R.string.settings_reset) != null })
             click(R.string.settings_reset)
             assertTrue(until {
-                page.value == SettingsPage.HOME_SCREEN && target.value == R.string.settings_reset &&
+                page.value == SettingsPage.BACKUP_RESTORE && target.value == R.string.settings_reset &&
                     visible(R.string.settings_search_match) && button(R.string.settings_reset) != null
             })
             click(R.string.settings_reset)
@@ -3314,8 +3314,7 @@ class SettingsSearchLayoutTest {
                 }?.let { node -> generateSequence(node) { it.parent }.firstOrNull { it == backup && it.isVisibleToUser && it.isClickable } }
             }) { "Missing backup description: $description\n${automation.visibleFixtureTree()}" }
             assertTrue(describedBackup.performAction(AccessibilityNodeInfo.ACTION_CLICK))
-            assertTrue(until { page.value == SettingsPage.HOME_SCREEN &&
-                target.value == R.string.settings_layout_export })
+            assertTrue(until { page.value == SettingsPage.BACKUP_RESTORE && target.value == null })
             val export = button(R.string.settings_layout_export)
                 ?: reveal(automation, forward = false, maxAttempts = 32) { button(R.string.settings_layout_export) }
                 ?: reveal(automation, maxAttempts = 32) { button(R.string.settings_layout_export) }
@@ -3980,7 +3979,7 @@ homeButtonBinding = dev.vladon.vesna.launcher.settings.GestureAction.NONE,
                 assertFalse("Backup result must not expose a root breadcrumb", backupContains(rootBreadcrumb))
                 assertCardFill("backup") { backupResult() }
                 assertTrue(requireNotNull(backupResult()).performAction(AccessibilityNodeInfo.ACTION_CLICK))
-                assertTrue(until { destination.get() == SettingsPage.HOME_SCREEN && target.get() == R.string.settings_layout_export })
+                assertTrue(until { destination.get() == SettingsPage.BACKUP_RESTORE && target.get() == null })
             }
         }
     }

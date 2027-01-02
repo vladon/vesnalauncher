@@ -53,13 +53,14 @@ internal fun FirstRunSetup(
     workspace: WorkspacePreferences,
     drawer: DrawerPreferences,
     appearance: AppearancePreferences,
+    replay: Boolean = false,
     onFinish: () -> Unit,
 ) {
     val context = LocalContext.current
     val repository = VesnaApplication.graph(context).workspaceRepository
     var ready by remember { mutableStateOf(false) }
-    LaunchedEffect(repository) {
-        if (repository.canOfferSetup()) ready = true else onFinish()
+    LaunchedEffect(repository, replay) {
+        if (replay || repository.canOfferSetup()) ready = true else onFinish()
     }
     var search by rememberSaveable { mutableStateOf(workspace.searchBarPlacement) }
     var layout by rememberSaveable { mutableStateOf(drawer.layoutMode) }
@@ -87,8 +88,8 @@ internal fun FirstRunSetup(
                             Text(stringResource(R.string.setup_skip))
                         }
                     }
-                    Text(stringResource(R.string.setup_title), Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLarge)
-                    Text(stringResource(R.string.setup_detail), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(stringResource(if (replay) R.string.setup_replay_title else R.string.setup_title), Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLarge)
+                    Text(stringResource(if (replay) R.string.setup_replay_detail else R.string.setup_detail), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     DrawerChoiceRow(
                         stringResource(R.string.settings_search_bar), search, HomeSearchBarPlacement.entries,
                         { search = it }, { stringResource(searchBarPlacementLabel(it)) }, wholeRow = true,
@@ -103,27 +104,29 @@ internal fun FirstRunSetup(
                     )
                     val action = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                     Button(onClick = ::applyChoices, modifier = action.vesnaFocusRing()) {
-                        Text(stringResource(R.string.setup_start), textAlign = TextAlign.Center)
+                        Text(stringResource(if (replay) R.string.setup_replay_save else R.string.setup_start), textAlign = TextAlign.Center)
                     }
-                    HorizontalDivider(Modifier.padding(vertical = 12.dp))
-                    Text(stringResource(R.string.setup_backup), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
-                    Text(stringResource(R.string.setup_backup_detail), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    LayoutRestoreActions(
-                        onRestoreLayout = { context.openRestore(repository, it) },
-                        onNovaRestoreLayout = { context.openNovaRestore(repository, it) },
-                        onConfirmRestore = { preview ->
-                            val restored = context.confirmLayoutRestore(preview, firstRun = true)
-                            if (restored) applyChoices()
-                            restored
-                        },
-                    ) { restore, importNova ->
-                        val border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-                        val colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.primary)
-                        OutlinedButton(onClick = restore, modifier = action.vesnaFocusRing(), border = border, colors = colors) {
-                            Text(stringResource(R.string.settings_layout_restore), textAlign = TextAlign.Center)
-                        }
-                        OutlinedButton(onClick = importNova, modifier = action.vesnaFocusRing(), border = border, colors = colors) {
-                            Text(stringResource(R.string.settings_layout_nova), textAlign = TextAlign.Center)
+                    if (!replay) {
+                        HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                        Text(stringResource(R.string.setup_backup), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+                        Text(stringResource(R.string.setup_backup_detail), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        LayoutRestoreActions(
+                            onRestoreLayout = { context.openRestore(repository, it) },
+                            onNovaRestoreLayout = { context.openNovaRestore(repository, it) },
+                            onConfirmRestore = { preview ->
+                                val restored = context.confirmLayoutRestore(preview, firstRun = true)
+                                if (restored) applyChoices()
+                                restored
+                            },
+                        ) { restore, importNova ->
+                            val border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                            val colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.primary)
+                            OutlinedButton(onClick = restore, modifier = action.vesnaFocusRing(), border = border, colors = colors) {
+                                Text(stringResource(R.string.settings_layout_restore), textAlign = TextAlign.Center)
+                            }
+                            OutlinedButton(onClick = importNova, modifier = action.vesnaFocusRing(), border = border, colors = colors) {
+                                Text(stringResource(R.string.settings_layout_nova), textAlign = TextAlign.Center)
+                            }
                         }
                     }
                 }
