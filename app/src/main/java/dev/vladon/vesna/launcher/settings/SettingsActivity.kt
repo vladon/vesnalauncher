@@ -147,9 +147,13 @@ class SettingsActivity : ComponentActivity() {
     private var folderHorizontalPaging by mutableStateOf(false)
     private var searchBarPlacement by mutableStateOf(HomeSearchBarPlacement.BELOW_DOCK)
     private var pageTransition by mutableStateOf(PageTransition.SIMPLE)
+    private var reduceMotion by mutableStateOf(false)
+    private var appLaunchAnimation by mutableStateOf(AppLaunchAnimation.SYSTEM)
     private var pageLoop by mutableStateOf(false)
     private var pageIndicator by mutableStateOf(PageIndicator.LINE)
     private var wallpaperScroll by mutableStateOf(WallpaperScroll.ON)
+    private var wallpaperTopShadow by mutableStateOf(false)
+    private var wallpaperBottomShadow by mutableStateOf(false)
     private var gestureBindings by mutableStateOf(emptyMap<GestureId, GestureAction>())
     private var labelFontScalePercent by mutableStateOf(LabelFontScale.DEFAULT)
     private var labelFont by mutableStateOf(LabelFont.CONDENSED)
@@ -211,6 +215,7 @@ class SettingsActivity : ComponentActivity() {
     private var notificationAccessGranted by mutableStateOf(false)
     internal var notificationListenerAccessCheck: () -> Boolean = { NotificationManagerCompat.getEnabledListenerPackages(this).contains(packageName) }
     private var showAppNames by mutableStateOf(true)
+    private var showHomeDragTargets by mutableStateOf(false)
     private var drawerApps by mutableStateOf<List<LauncherApp>>(emptyList())
     private var hiddenDrawerApps by mutableStateOf<Set<AppKey>>(emptySet())
     private var setupIntent: Intent? = null
@@ -464,6 +469,11 @@ class SettingsActivity : ComponentActivity() {
                         onStyleMinimumAccentContrastChange = ::changeStyleMinimumAccentContrast,
                         showAppNames = showAppNames,
                         onShowAppNamesChanged = ::changeAppNameVisibility,
+                        showHomeDragTargets = showHomeDragTargets,
+                        onShowHomeDragTargetsChanged = { enabled ->
+                            appearance.showHomeDragTargets = enabled
+                            showHomeDragTargets = enabled
+                        },
                         layoutLocked = layoutLocked,
                         drawerOpening = drawerOpening,
                         onDrawerOpeningChanged = { workspace.drawerOpening = it },
@@ -500,6 +510,16 @@ class SettingsActivity : ComponentActivity() {
                             workspace.pageTransition = transition
                             pageTransition = transition
                         },
+                        reduceMotion = reduceMotion,
+                        onReduceMotionChanged = { enabled ->
+                            appearance.reduceMotion = enabled
+                            reduceMotion = enabled
+                        },
+                        appLaunchAnimation = appLaunchAnimation,
+                        onAppLaunchAnimationChanged = { animation ->
+                            appearance.appLaunchAnimation = animation
+                            appLaunchAnimation = animation
+                        },
                         pageLoop = pageLoop,
                         onPageLoopChanged = { loop ->
                             workspace.pageLoop = loop
@@ -518,6 +538,16 @@ class SettingsActivity : ComponentActivity() {
                         onWallpaperScrollChanged = { scroll ->
                             workspace.wallpaperScroll = scroll
                             wallpaperScroll = scroll
+                        },
+                        wallpaperTopShadow = wallpaperTopShadow,
+                        onWallpaperTopShadowChanged = { enabled ->
+                            appearance.homeTopShadow = enabled
+                            wallpaperTopShadow = enabled
+                        },
+                        wallpaperBottomShadow = wallpaperBottomShadow,
+                        onWallpaperBottomShadowChanged = { enabled ->
+                            appearance.homeBottomShadow = enabled
+                            wallpaperBottomShadow = enabled
                         },
                         labelFontScalePercent = labelFontScalePercent,
                         onLabelFontScaleChanged = { percent ->
@@ -767,14 +797,19 @@ class SettingsActivity : ComponentActivity() {
         refreshPalette()
         surfaceStyles = StyleSurface.entries.associateWith(stylePreferences::get)
         showAppNames = appearance.showAppNames
+        showHomeDragTargets = appearance.showHomeDragTargets
         layoutLocked = workspace.layoutLocked
         autoRelock = workspace.autoRelock
         folderHorizontalPaging = FolderPreferences(this).horizontalPaging
         searchBarPlacement = workspace.searchBarPlacement
         pageTransition = workspace.pageTransition
+        reduceMotion = appearance.reduceMotion
+        appLaunchAnimation = appearance.appLaunchAnimation
         pageLoop = workspace.pageLoop
         pageIndicator = workspace.pageIndicator
         wallpaperScroll = workspace.wallpaperScroll
+        wallpaperTopShadow = appearance.homeTopShadow
+        wallpaperBottomShadow = appearance.homeBottomShadow
         gestureBindings = GestureId.ALL.associateWith { workspace.gestureBinding(it) }
         labelFontScalePercent = workspace.labelFontScalePercent
         labelFont = workspace.labelFont

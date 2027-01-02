@@ -1,6 +1,7 @@
 package dev.vladon.vesna.launcher.workspace
 
 import android.database.sqlite.SQLiteException
+import android.os.Bundle
 import android.graphics.drawable.Drawable
 import android.util.Log
 import java.io.IOException
@@ -582,13 +583,13 @@ class LauncherController(
         recheckAppActions()
     }
 
-    internal fun launch(app: LauncherApp): Boolean {
+    internal fun launch(app: LauncherApp, launchOptions: Bundle? = null): Boolean {
         if (app.key.shortcutId != null) {
-            val launched = appLauncher.launch(app)
+            val launched = appLauncher.launch(app, launchOptions)
             if (!launched) shortcutRevision.update { it + 1 }
             return launched
         }
-        if (appLauncher.launch(app)) return true
+        if (appLauncher.launch(app, launchOptions)) return true
         // A package change may have made the tile stale. Refresh the catalogue.
         scope.launch { refresh() }
         return false
@@ -692,8 +693,8 @@ class LauncherController(
     internal fun folderActionApp(key: AppKey): LauncherApp? =
         if (appLauncher.shortcuts.folderProfileAvailable(key.userSerial)) pageModels.value?.layout?.renderedApps?.get(key) else null
 
-    internal fun launchFolderShortcut(key: AppKey): Boolean {
-        val launched = appLauncher.shortcuts.launchFolderShortcut(key)
+    internal fun launchFolderShortcut(key: AppKey, launchOptions: Bundle? = null): Boolean {
+        val launched = appLauncher.shortcuts.launchFolderShortcut(key, launchOptions)
         if (!launched) shortcutRevision.update { it + 1 }
         return launched
     }

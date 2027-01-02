@@ -100,6 +100,26 @@ internal class AppearancePreferences internal constructor(
         get() = prefs.getBoolean(SHOW_UNDO_BAR, true)
         set(value) = prefs.edit { putBoolean(SHOW_UNDO_BAR, value) }
 
+    var reduceMotion: Boolean
+        get() = prefs.getBoolean(REDUCE_MOTION, false)
+        set(value) = prefs.edit { putBoolean(REDUCE_MOTION, value) }
+
+    var showHomeDragTargets: Boolean
+        get() = prefs.getBoolean(SHOW_HOME_DRAG_TARGETS, false)
+        set(value) = prefs.edit { putBoolean(SHOW_HOME_DRAG_TARGETS, value) }
+
+    var homeTopShadow: Boolean
+        get() = prefs.getBoolean(HOME_TOP_SHADOW, false)
+        set(value) = prefs.edit { putBoolean(HOME_TOP_SHADOW, value) }
+
+    var homeBottomShadow: Boolean
+        get() = prefs.getBoolean(HOME_BOTTOM_SHADOW, false)
+        set(value) = prefs.edit { putBoolean(HOME_BOTTOM_SHADOW, value) }
+
+    var appLaunchAnimation: AppLaunchAnimation
+        get() = AppLaunchAnimation.fromPreference(prefs.getString(APP_LAUNCH_ANIMATION, null))
+        set(value) = prefs.edit { putString(APP_LAUNCH_ANIMATION, value.preferenceValue) }
+
     // Pack changes must reach Home while Settings is foregrounded.
     fun registerIconPackListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
         prefs.registerOnSharedPreferenceChangeListener(listener)
@@ -148,6 +168,11 @@ internal class AppearancePreferences internal constructor(
         const val THEME_SCHEDULE_NIGHT = "theme_schedule_night"
         const val SHOW_APP_NAMES = "show_app_names"
         const val SHOW_UNDO_BAR = "appearance_show_undo_bar"
+        const val REDUCE_MOTION = "home_reduce_motion"
+        const val SHOW_HOME_DRAG_TARGETS = "home_show_drag_targets"
+        const val HOME_TOP_SHADOW = "home_top_shadow"
+        const val HOME_BOTTOM_SHADOW = "home_bottom_shadow"
+        const val APP_LAUNCH_ANIMATION = "home_app_launch_animation"
         const val ICON_SHAPE = "icon_shape"
         const val PALETTE = "palette"
         const val PALETTE_CUSTOM_SEED = "palette_custom_seed"

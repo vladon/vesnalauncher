@@ -78,6 +78,7 @@ import dev.vladon.vesna.launcher.platform.ShortcutSearchKey
 import dev.vladon.vesna.launcher.platform.ShortcutSearchSnapshot
 import dev.vladon.vesna.launcher.platform.ShortcutSearchSource
 import dev.vladon.vesna.launcher.platform.ShortcutHostAccess
+import dev.vladon.vesna.launcher.settings.AnimationPolicy
 import dev.vladon.vesna.launcher.settings.DrawerGrid
 import dev.vladon.vesna.launcher.settings.DrawerPreferences
 import dev.vladon.vesna.launcher.settings.DrawerLabelStyle
@@ -2835,6 +2836,12 @@ class DrawerView @JvmOverloads constructor(
     }
 
     private fun animateDrawer(opening: Boolean, fromClosed: Boolean = false) {
+        if (!AnimationPolicy.isEnabled(context)) {
+            resetTransition()
+            if (!opening) visibility = GONE
+            syncSearchCalendarVisibility()
+            return
+        }
         val transition = drawerPreferences.transition
         val slide = transition == DrawerTransition.SLIDE_UP
         val offset = if (slide) height.toFloat() else 0f

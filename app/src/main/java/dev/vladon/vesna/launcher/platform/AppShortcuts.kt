@@ -129,16 +129,16 @@ internal class AppShortcuts(private val context: Context, private val platform: 
         }
     }
 
-    fun launch(key: AppKey): Boolean = available {
-        platform.profileAvailable(key.userSerial) && platform.launch(key)
+    fun launch(key: AppKey, options: android.os.Bundle? = null): Boolean = available {
+        platform.profileAvailable(key.userSerial) && platform.launch(key, options)
     } == true
 
-    fun launchFolderShortcut(key: AppKey): Boolean = available {
+    fun launchFolderShortcut(key: AppKey, options: android.os.Bundle? = null): Boolean = available {
         val id = key.shortcutId ?: return@available false
         platform.canQuery() && platform.profileAvailable(key.userSerial) && platform.folderProfileAvailable(key.userSerial) &&
             platform.query(ShortcutPublisher(key), listOf(id), ShortcutQuery.FLAG_MATCH_PINNED)
                 ?.any { it.id == id && it.pinned && it.enabled } == true &&
-            platform.canQuery() && platform.folderProfileAvailable(key.userSerial) && platform.launch(key)
+            platform.canQuery() && platform.folderProfileAvailable(key.userSerial) && platform.launch(key, options)
     } == true
 
     fun isGestureShortcutSelectable(key: AppKey): Boolean = available {

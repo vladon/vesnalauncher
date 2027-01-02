@@ -7,6 +7,7 @@ import android.util.AttributeSet
 import android.view.View
 import android.widget.Button
 import dev.vladon.vesna.launcher.R
+import dev.vladon.vesna.launcher.settings.AnimationPolicy
 import dev.vladon.vesna.launcher.settings.PageIndicator
 import kotlin.math.ceil
 
@@ -93,9 +94,7 @@ class WorkspacePageIndicatorOverlay(context: Context, attrs: AttributeSet) : Vie
     private var position = 0f
     private var count = 0
     private val hide = Runnable {
-        if (!android.animation.ValueAnimator.areAnimatorsEnabled() ||
-            android.provider.Settings.Secure.getInt(context.contentResolver, "accessibility_remove_animations", 0) == 1
-        ) {
+        if (!AnimationPolicy.isEnabled(context)) {
             hideNow()
         } else {
             animate().alpha(0f).setDuration(200L).withEndAction {

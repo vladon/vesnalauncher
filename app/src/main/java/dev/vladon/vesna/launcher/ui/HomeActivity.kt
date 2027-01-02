@@ -21,6 +21,7 @@ import dev.vladon.vesna.launcher.workspace.SearchWidgetProvider
 import dev.vladon.vesna.launcher.workspace.ShortcutDragSource
 import dev.vladon.vesna.launcher.workspace.DockOrdering
 import dev.vladon.vesna.launcher.settings.AutoThemeLocation
+import dev.vladon.vesna.launcher.settings.AnimationPolicy
 import dev.vladon.vesna.launcher.data.PinIconOverride
 import dev.vladon.vesna.launcher.data.DRAWER_LABEL_MAX_CHARS
 import dev.vladon.vesna.launcher.data.DrawerAppOverrideEntity
@@ -656,6 +657,8 @@ internal object LiveHomeIconGeometry {
 class HomeActivity : ComponentActivity() {
 
     private lateinit var dragLayer: LauncherDragLayer
+    private var homeDragTargets: HomeDragTargetsView? = null
+    private var homeDragAppAction: PopupAppTarget? = null
     private val homeIconGeometryLayoutListener = ViewTreeObserver.OnGlobalLayoutListener {
         LiveHomeIconGeometry.changed(this)
     }
@@ -1507,6 +1510,7 @@ class HomeActivity : ComponentActivity() {
                     pinId = content?.pinId, exactX = content?.exactX, exactY = content?.exactY,
                 )
                 dragSource = source
+                showHomeDragTargets(source)
                 if (renderedState.pageIds.size > 1 ||
                     ((renderedState.grid.subgrid || app.key.shortcutId == null) && renderedState.pageIds.isNotEmpty())
                 ) {
@@ -1555,6 +1559,7 @@ class HomeActivity : ComponentActivity() {
                         fromDrawer = false, pageEpoch = controller.workspacePageEpoch, dockPinId = entry.pin.id,
                     )
                     dragSource = source
+                    showHomeDragTargets(source)
                     if (renderedState.grid.subgrid && renderedState.pageIds.isNotEmpty()) {
                         edgePageDrag = EdgePageDrag(homePin = source)
                         backCallback.isEnabled = true
@@ -3461,9 +3466,8 @@ class HomeActivity : ComponentActivity() {
         val originalPageId = state.activePageId
         val epoch = controller.workspacePageEpoch
         val rtl = workspace.layoutDirection == View.LAYOUT_DIRECTION_RTL
-        val reducedMotion = !ValueAnimator.areAnimatorsEnabled() ||
-            Settings.Secure.getInt(contentResolver, "accessibility_remove_animations", 0) == 1
-        val effect = if (reducedMotion) PageTransition.SIMPLE else workspacePreferences.pageTransition
+        val reducedMotion = !AnimationPolicy.isEnabled(this@HomeActivity)
+        val effect = if (reducedMotion) PageTransition.NONE else workspacePreferences.pageTransition
         val width = workspace.width.toFloat()
         val privacy = PageSnapshotPrivacyGuard(homeContent)
         val layer = createWorkspacePageLayer()
@@ -4306,13 +4310,106 @@ class HomeActivity : ComponentActivity() {
         }
     }
 
+    private fun hideHomeDragTargets() {
+        homeDragTargets?.hide()
+        homeDragAppAction = null
+    }
+
+    private fun performHomeDragTarget(source: DragSource, target: HomeDragTarget, appAction: PopupAppTarget?) {
+        if (effectiveLayoutLocked() || !pageGestureIsCurrent(source.pageEpoch) ||
+            !drawer.isProfileCurrent(source.app.key.userSerial)
+        ) return
+        when (target) {
+            HomeDragTarget.REMOVE -> when (source.container) {
+                Container.WORKSPACE -> source.pinId?.let { controller.removeFromWorkspace(source.app, source.fromCell, source.pageId, it) }
+                Container.DOCK -> if (source.dockPinId != 0L) controller.removeFromDock(source.dockPinId)
+            }
+            HomeDragTarget.INFO -> if (homeDragSourceIsCurrent(source) && !source.app.key.className.startsWith(LAUNCHER_ACTION_PREFIX)) controller.openAppInfo(source.app)
+            HomeDragTarget.UNINSTALL -> {
+                if (!popupMenuPreferences.actions().uninstallHome || appAction == null ||
+                    !homeDragSourceIsCurrent(source) || !popupAppActions.uninstall(appAction)
+                ) {
+                    showSnackbar(R.string.menu_action_unavailable, null)
+                }
+            }
+        }
+    }
+
+    private fun homeDragSourceIsCurrent(source: DragSource): Boolean {
+        val state = controller.state.value
+        return when (source.container) {
+            Container.WORKSPACE -> source.pinId != null && state.activePageId == source.pageId &&
+                (state.workspaceCells[source.fromCell] as? CellContent.App)?.let {
+                    it.pinId == source.pinId && it.app.key == source.app.key
+                } == true
+            Container.DOCK -> (state.dock.entryAt(source.fromCell) as? DockEntry.App)?.pin?.let {
+                it.id == source.dockPinId && it.app.key == source.app.key
+            } == true
+            else -> false
+        }
+    }
+
+
+    private fun showHomeDragTargets(source: DragSource) {
+        homeDragAppAction = null
+        if (!appearance.showHomeDragTargets || effectiveLayoutLocked() ||
+            !pageGestureIsCurrent(source.pageEpoch) || !drawer.isProfileCurrent(source.app.key.userSerial) ||
+            source.fromDrawer || source.systemDrag ||
+            (source.container == Container.WORKSPACE && source.pinId == null) ||
+            (source.container == Container.DOCK && source.dockPinId == 0L)
+        ) return
+        val appActions = popupMenuPreferences.actions()
+        val appAction = if (appActions.uninstallHome) popupAppActions.target(source.app.key) else null
+        homeDragAppAction = appAction
+        val actions = buildList {
+            add(HomeDragTarget.REMOVE)
+            if (!source.app.key.className.startsWith(LAUNCHER_ACTION_PREFIX)) add(HomeDragTarget.INFO)
+            if (appAction != null && popupAppActions.canUninstall(appAction)) add(HomeDragTarget.UNINSTALL)
+        }
+        val margin = (16 * resources.displayMetrics.density).toInt()
+        val host = homeDragTargets ?: HomeDragTargetsView(this).also {
+            homeDragTargets = it
+            dragLayer.addView(it, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP,
+            ).apply {
+                setMargins(
+                    safeHomeInsets.left + margin,
+                    safeHomeInsets.top + margin,
+                    safeHomeInsets.right + margin,
+                    0,
+                )
+            })
+        }
+        host.show(actions)
+    }
+
     private fun updateDragTarget(x: Float, y: Float) {
         val source = dragSource ?: return
+        val target = homeDragTargets?.targetAt(dragLayer, x, y)
+        homeDragTargets?.highlight(target)
+        if (target != null) {
+            workspace.showDropHighlight(null)
+            dock.showSlotHighlight(null)
+            clearSubgridPreview()
+            return
+        }
+        if (homeDragTargets?.containsPoint(dragLayer, x, y) == true) {
+            workspace.showDropHighlight(null)
+            dock.showSlotHighlight(null)
+            clearSubgridPreview()
+            return
+        }
         val edge = edgePageDrag
         if (edge?.requestedPage == null && dock.isVisible && withinDockDropBounds(x, y)) {
             workspace.showDropHighlight(null)
             clearSubgridPreview()
             dock.showGlobalSlotHighlight(dockDropColumn(x, y))
+            return
+        }
+        if (dock.isVisible && withinDockDropBounds(x, y)) {
+            workspace.showDropHighlight(null)
+            dock.showSlotHighlight(null)
+            clearSubgridPreview()
             return
         }
         dock.showSlotHighlight(null)
@@ -4335,14 +4432,36 @@ class HomeActivity : ComponentActivity() {
         anchor: View,
     ) {
         val source = dragSource
+        val releasedTarget = if (moved && !cancelled) homeDragTargets?.targetAt(dragLayer, x, y) else null
+        val releasedInStrip = moved && !cancelled && homeDragTargets?.containsPoint(dragLayer, x, y) == true
+        val releasedAppAction = homeDragAppAction
         workspace.showDropHighlight(null)
         dock.showSlotHighlight(null)
+        hideHomeDragTargets()
         dragSource = null
         val edge = edgePageDrag?.takeIf { it.homePin != null && it.homePin === source }
         if (controller.workspaceRestoreInProgress ||
             source != null && !drawer.isProfileCurrent(source.app.key.userSerial) ||
             source != null && !pageGestureIsCurrent(source.pageEpoch) ||
             edge != null && !pageGestureIsCurrent(edge.epoch)
+        ) {
+            clearSubgridPreview()
+            if (edge != null && edgePageDrag === edge) clearEdgeDrag()
+            return
+        }
+        if (source != null && releasedTarget != null) {
+            clearSubgridPreview()
+            if (edge != null && edgePageDrag === edge) clearEdgeDrag()
+            performHomeDragTarget(source, releasedTarget, releasedAppAction)
+            return
+        }
+        if (releasedInStrip) {
+            clearSubgridPreview()
+            if (edge != null && edgePageDrag === edge) clearEdgeDrag()
+            return
+        }
+        if (source != null && !cancelled && moved && edge?.requestedPage == null && dock.isVisible &&
+            withinDockDropBounds(x, y) && dockDropColumn(x, y) == null
         ) {
             clearSubgridPreview()
             if (edge != null && edgePageDrag === edge) clearEdgeDrag()
@@ -4409,6 +4528,7 @@ class HomeActivity : ComponentActivity() {
     }
 
     private fun onRootDragCancelled() {
+        hideHomeDragTargets()
         catalogShortcutDragging = false
         if (dragSource?.fromDrawer == true && dragSource?.systemDrag != true) drawer.transferHeldDrawerAppToRoot()
         if (edgePageDrag?.homePin != null && edgePageDrag?.submitting == false) clearEdgeDrag()
@@ -6462,7 +6582,9 @@ class HomeActivity : ComponentActivity() {
             openDrawer()
             return drawer.isOpen
         }
-        val launched = if (folderShortcut) controller.launchFolderShortcut(app.key) else controller.launch(app)
+        val launchOptions = AnimationPolicy.appLaunchOptions(this)
+        val launched = if (folderShortcut) controller.launchFolderShortcut(app.key, launchOptions)
+            else controller.launch(app, launchOptions)
         if (launched) {
             FeedCards(getSharedPreferences("feed_cards", MODE_PRIVATE)).recordLaunch(app.key)
             if (canRecordFeedShortcut(app.key)) feedShortcutHistory.recordSuccessfulLaunch(app.key)
@@ -6476,7 +6598,7 @@ class HomeActivity : ComponentActivity() {
     /** Hands an explicitly selected search action to another app. */
     private fun launchSearchAction(intent: Intent): Boolean {
         return try {
-            startActivity(intent)
+            startActivity(intent, AnimationPolicy.appLaunchOptions(this))
             true
         } catch (_: ActivityNotFoundException) {
             showSnackbar(R.string.app_launch_failed, folderDialog)

@@ -18,6 +18,8 @@
 
     <string name="settings_home_screen">Home screen</string>
     <string name="settings_home_screen_detail">Set grid, icon layout, dock settings, and more</string>
+    <string name="settings_drag_targets">Show drag targets</string>
+    <string name="settings_drag_targets_detail">Drag a pinned app to show Remove, App info, and eligible Uninstall targets. Use its context menu with a keyboard or TalkBack. Uninstall opens the system confirmation.</string>
     <string name="settings_tab_settings">Settings</string>
     <string name="settings_tab_style">Style</string>
     <string name="settings_style_mode">Mode</string>
@@ -327,6 +329,14 @@
     <string name="settings_search_bar_assistant">Assistant</string>
     <string name="settings_search_bar_assistant_detail">Show the assistant button on the Home search bar.</string>
     <string name="settings_page_transition">Transition effect</string>
+    <string name="settings_motion">Motion</string>
+    <string name="settings_reduce_motion">Reduce motion</string>
+    <string name="settings_reduce_motion_detail">Turn off Vesna launch and page animations. Android accessibility settings also suppress motion.</string>
+    <string name="settings_app_launch_animation">App launch animation</string>
+    <string name="settings_app_launch_animation_detail">Choose how apps open. Android controls the return transition from external apps.</string>
+    <string name="settings_app_launch_animation_system">System</string>
+    <string name="settings_app_launch_animation_fade">Fade</string>
+    <string name="settings_app_launch_animation_none">None</string>
     <string name="settings_page_transition_detail">Animation when swiping between home screen pages</string>
     <string name="settings_page_transition_instant">Instant (default)</string>
     <string name="settings_page_transition_slide">Slide</string>
@@ -341,10 +351,14 @@
     <string name="settings_page_indicator_line">Line (default)</string>
     <string name="settings_page_indicator_counter">Counter (legacy)</string>
     <string name="settings_wallpaper_scroll">Wallpaper scrolling</string>
-    <string name="settings_wallpaper_scroll_detail">Scroll wallpaper when swiping between home screen pages.</string>
+    <string name="settings_wallpaper_scroll_detail">Choose how wallpaper moves between Home pages. Android controls wallpaper zoom automatically.</string>
     <string name="settings_wallpaper_scroll_on">On</string>
     <string name="settings_wallpaper_scroll_off">Off</string>
     <string name="settings_wallpaper_scroll_reverse">Reverse</string>
+    <string name="settings_wallpaper_top_shadow">Top shadow</string>
+    <string name="settings_wallpaper_top_shadow_detail">Show a fading shade behind the Home status bar icons.</string>
+    <string name="settings_wallpaper_bottom_shadow">Bottom shadow</string>
+    <string name="settings_wallpaper_bottom_shadow_detail">Show an independent fading shade behind the Home navigation icons.</string>
     <string name="settings_gestures">Gestures &amp; inputs</string>
     <string name="settings_gestures_detail">Assign actions to Home screen gestures. Set swipes, taps, pinches and the Home button</string>
     <string name="settings_gesture_swipe_down">Swipe down</string>
