@@ -1443,11 +1443,11 @@ private fun SettingsDirectory(
                         else -> entry.page.title
                     })
                     val titleKey = searchKey(title)
-                    val textMatches = term in titleKey || run {
-                        val summaryKey = searchKey(summary)
-                        term in summaryKey ||
-                            (terms.isNotEmpty() && terms.all { it in titleKey || it in summaryKey })
-                    }
+                    val summaryKey = searchKey(summary)
+                    val pageAliasKey = if (entry.page == SettingsPage.APPEARANCE)
+                        searchKey(stringResource(R.string.settings_appearance_search_alias)) else ""
+                    val textMatches = term in titleKey || term in summaryKey || term in pageAliasKey ||
+                        (terms.isNotEmpty() && terms.all { it in titleKey || it in summaryKey || it in pageAliasKey })
                     if (!textMatches && (entry.page != SettingsPage.STYLE_FEED || term !in searchKey(stringResource(R.string.settings_style_search_title, pageLabel)))) continue
                     found = true
                     SettingsSearchResult(pageLabel, title, summary, resultColor) {
@@ -1706,6 +1706,9 @@ private fun CardsDirectoryGraphic() {
 
 private data class SearchEntry(val page: SettingsPage, val title: Int, val summary: Int)
 
+internal fun searchTargetContentColor(colors: ColorScheme): Color =
+    gestureReadableColor(colors.onTertiaryContainer, colors.onSurface, colors.tertiaryContainer, MIN_STYLE_TEXT_CONTRAST)
+
 @Composable
 internal fun SearchTarget(highlighted: Boolean, revealTop: Boolean = false, content: @Composable () -> Unit) {
     if (!highlighted) {
@@ -1736,7 +1739,7 @@ internal fun SearchTarget(highlighted: Boolean, revealTop: Boolean = false, cont
             },
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.tertiaryContainer,
-        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+        contentColor = searchTargetContentColor(MaterialTheme.colorScheme),
     ) {
         Column {
             Text(stringResource(R.string.settings_search_match), Modifier.padding(start = 16.dp, top = 8.dp),
@@ -1828,7 +1831,7 @@ private fun <T> StyleChoiceRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, style = homePreferenceStyle(), color = MaterialTheme.colorScheme.onSurface)
+            Text(title, style = homePreferenceStyle(), color = LocalContentColor.current)
             summary?.invoke()
         }
         Box(Modifier.weight(1f, fill = false)) {
@@ -2481,6 +2484,7 @@ internal fun WallpaperScrollRow(mode: WallpaperScroll, onSelect: (WallpaperScrol
                 },
                 shape = RoundedCornerShape(16.dp),
                 border = BorderStroke(2.dp, MaterialTheme.colorScheme.primary),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = LocalContentColor.current),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
             ) {
                 Text(currentLabel, style = MaterialTheme.typography.bodyLarge)

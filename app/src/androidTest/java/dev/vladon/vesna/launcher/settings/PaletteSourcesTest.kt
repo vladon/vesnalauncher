@@ -385,6 +385,17 @@ class PaletteSourcesTest {
     }
 
     @Test
+    fun searchTargetContentMeetsContrastWithWeakDynamicTertiaryInk() {
+        val colors = darkColorScheme(
+            tertiaryContainer = Color(0xFF808080),
+            onTertiaryContainer = Color(0xFF858585),
+            onSurface = Color(0xFF121212),
+        )
+        val content = searchTargetContentColor(colors)
+        assertTrue(ColorUtils.calculateContrast(content.toArgb(), colors.tertiaryContainer.toArgb()) >= 4.5)
+    }
+
+    @Test
     fun systemAndWallpaperSourcesTrackOnlyTheirOwnInputsAndReportMissingColors() {
         val systemA = lightColorScheme(primary = Color.Red) to darkColorScheme(primary = Color.Cyan)
         val systemB = lightColorScheme(primary = Color.Blue) to darkColorScheme(primary = Color.Yellow)

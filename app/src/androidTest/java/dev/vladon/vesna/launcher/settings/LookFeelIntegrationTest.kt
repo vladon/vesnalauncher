@@ -68,6 +68,7 @@ class LookFeelIntegrationTest {
     fun controlsPersistThroughSettingsRecreationAndApplyOnlyToHome() {
         val monitor = instrumentation.addMonitor(SettingsActivity::class.java.name, null, false)
         try {
+            WorkspacePreferences(context).orientation = HomeOrientation.SYSTEM
             ActivityScenario.launch(HomeActivity::class.java).use { home ->
                 home.onActivity { it.findViewById<DrawerView>(R.id.drawer).close() }
                 val intent = Intent(Intent.ACTION_VIEW, Uri.parse("vesna://settings/appearance"))

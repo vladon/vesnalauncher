@@ -36,6 +36,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -412,7 +414,8 @@ class SettingsActivity : ComponentActivity() {
                             onBack = ::finish,
                             initialFolderId = intent.getStringExtra(EXTRA_DRAWER_FOLDER_ID),
                         )
-                    } else SettingsScreen(
+                    } else CompositionLocalProvider(LocalContentColor provides pageColors.onSurface) {
+                        SettingsScreen(
                         page = navigation.page,
                         query = navigation.query,
                         onQueryChange = { navigation.query = it },
@@ -682,7 +685,8 @@ class SettingsActivity : ComponentActivity() {
                         drawerProfilesAvailable = drawerProfilesAvailable,
                         hiddenDrawerApps = hiddenDrawerApps,
                         onDrawerAppHiddenChanged = ::changeDrawerVisibility,
-                    )
+                        )
+                    }
                 }
             }
         }
