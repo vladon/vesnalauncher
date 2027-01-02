@@ -2,6 +2,7 @@ package dev.vladon.vesna.launcher.ui
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.BluetoothManager
 import android.content.Context
@@ -61,7 +62,7 @@ private fun connectedBluetooth(context: Context): Boolean? {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(BluetoothProfile.LE_AUDIO)
         }
         // Read profile connection state only; never scan or enumerate paired devices.
-        profiles.any { adapter.getProfileConnectionState(it) == BluetoothProfile.STATE_CONNECTED }
+        profiles.any { adapter.getProfileConnectionState(it) == BluetoothAdapter.STATE_CONNECTED }
     } catch (_: SecurityException) {
         null
     }
