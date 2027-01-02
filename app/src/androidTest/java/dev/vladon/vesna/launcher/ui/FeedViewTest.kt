@@ -650,6 +650,21 @@ class FeedViewTest {
                         checkStep("$step: feed overflow did not open", opened)
                     }
                     backAndOpenOverflow("Cards manager")
+                    checkStep("Cards manager popup row could not be activated", until {
+                        findNode(freshRoot(), context.getString(R.string.feed_cards_manager), popupRow = true)
+                            ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+                    })
+                    checkStep("Cards manager did not reopen from popup", until {
+                        var ready = false
+                        scenario.onActivity { activity ->
+                            val candidate = activity.findViewById<View>(android.R.id.content).walk()
+                                .filterIsInstance<FeedView>().firstOrNull()
+                            ready = candidate?.byText(context.getString(R.string.feed_cards_manager)) != null
+                            if (ready) feed = candidate!!
+                        }
+                        ready
+                    })
+                    backAndOpenOverflow("Reopened cards manager")
                     checkStep("Add card popup row could not be activated", until {
                         findNode(freshRoot(),
                             context.getString(R.string.feed_add_card), popupRow = true)

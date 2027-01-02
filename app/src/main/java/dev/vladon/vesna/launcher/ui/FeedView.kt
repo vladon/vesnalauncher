@@ -82,6 +82,7 @@ import dev.vladon.vesna.launcher.settings.defaultFeedText
 import dev.vladon.vesna.launcher.settings.defaultFeedAccent
 import dev.vladon.vesna.launcher.settings.feedSearchMutedColor
 import java.util.WeakHashMap
+import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -262,6 +263,14 @@ internal class FeedView(
     private var mediaSettings = false
     private var mediaSettingsView: FeedMediaSettings? = null
     private var pendingImageCollection: FeedImageCollection? = null
+    private val weatherSource = OpenMeteoWeatherSource()
+    private val weatherStore = FeedWeatherStore(context)
+    private var weatherRefreshJob: Job? = null
+    private var weatherRefreshFailed = false
+    private var weatherSearchJob: Job? = null
+    private var weatherRequestGeneration = 0
+    private var weatherSearchGeneration = 0
+    private var weatherDialog: AlertDialog? = null
     internal var onAppCardEditorClosed: (() -> Unit)? = null
     internal var onCardsManagerClosed: (() -> Unit)? = null
     private val darkEditor = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
@@ -393,6 +402,7 @@ internal class FeedView(
         if (feedResumed) refreshDeferredCards()
         if (hasWindowFocus() && !editing && !managing && !mediaSettings) renderResults()
         restoreResultFocus()
+        refreshWeatherIfStale()
     }
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
@@ -446,6 +456,13 @@ internal class FeedView(
         searchExtras = null
         submissionGeneration++
         invalidateChooser()
+        weatherRequestGeneration++
+        weatherSearchGeneration++
+        weatherRefreshJob?.cancel()
+        weatherRefreshJob = null
+        weatherSearchJob?.cancel()
+        weatherSearchJob = null
+        weatherDialog?.dismiss()
         eligibleProfileSerials = emptySet()
         shortcutCatalogueRevision = -1L
         mediaSettingsView?.updateApps(emptyList(), invalidate = true)
@@ -894,7 +911,7 @@ internal class FeedView(
             setOnClickListener { anchor ->
                 VesnaPopupMenu(anchor, feedColors = feedColors, showDividers = false).apply {
                     add(R.string.feed_add_card) { editCard(null) }
-                    if (cards.any { it.hours != null }) add(R.string.feed_cards_manager) { showCardsManager() }
+                    add(R.string.feed_cards_manager) { showCardsManager() }
                     add(R.string.settings_tab_settings) { onSettings(true) }
                     show {}
                 }
@@ -924,6 +941,8 @@ internal class FeedView(
         mediaCard.applyFeedColors(feedColors)
         if (managing) screen.findViewWithTag<FeedMediaCard>(FeedMediaCard::class.java)?.applyFeedColors(feedColors)
         calendarCard.applyFeedColors(feedColors)
+        screen.findViewWithTag<FeedWeatherCard>(FeedWeatherCard::class.java)?.applyFeedColors(feedColors)
+        results.findViewWithTag<FeedWeatherCard>(FeedWeatherCard::class.java)?.applyFeedColors(feedColors)
         screen.findViewWithTag<FeedDestinationsCard>(FeedDestinationsCard::class.java)?.applyFeedColors(feedColors)
         results.findViewWithTag<FeedDestinationsCard>(FeedDestinationsCard::class.java)?.applyFeedColors(feedColors)
         FeedImageCollection.entries.forEach { collection ->
@@ -1091,6 +1110,7 @@ internal class FeedView(
             query.setText(context.getString(R.string.feed_calendar_title))
             showFeed()
         }, margins(after = 8))
+        list.addView(weatherCard(managing = true), margins(after = 16))
         list.addView(destinationCard(managing = true), margins(after = 16))
         FeedImageCollection.entries.forEach { collection ->
             list.addView(imageCollectionCard(collection), margins(after = 16))
@@ -1161,6 +1181,186 @@ internal class FeedView(
             if (withContext(Dispatchers.IO) { imageSelections.remove(collection, uri) }) refreshImageCollections()
         } }
     ).apply { tag = collection; applyFeedColors(feedColors) }
+
+    private fun weatherCard(managing: Boolean) = FeedWeatherCard(
+        context,
+        weatherStore.city,
+        weatherStore.snapshot,
+        managing,
+        weatherRefreshJob?.isActive == true,
+        weatherRefreshFailed,
+        ::showWeatherCityPicker,
+        { refreshWeather(force = true) },
+        ::removeWeatherCity,
+        ::openWeatherSource,
+    ).apply {
+        tag = FeedWeatherCard::class.java
+        applyFeedColors(feedColors)
+    }
+
+    private fun showWeatherCityPicker() {
+        if (weatherDialog?.isShowing == true) return
+        val field = EditText(context).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            setSingleLine(true)
+            hint = context.getString(R.string.feed_weather_search_hint)
+            setText(weatherStore.city?.name.orEmpty())
+            setSelection(text.length)
+        }
+        lateinit var dialog: AlertDialog
+        dialog = AlertDialog.Builder(context)
+            .setTitle(R.string.feed_weather_choose_city)
+            .setMessage(R.string.feed_weather_search_notice)
+            .setView(field)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.feed_weather_search, null)
+            .create()
+        weatherDialog = dialog
+        dialog.setOnDismissListener {
+            if (weatherDialog === dialog) weatherDialog = null
+            weatherSearchGeneration++
+            weatherSearchJob?.cancel()
+            weatherSearchJob = null
+        }
+        dialog.setOnShowListener {
+            val searchButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            searchButton.setOnClickListener {
+                val cityName = field.text.toString().trim()
+                if (cityName.length < 2) {
+                    field.error = context.getString(R.string.feed_weather_city_required)
+                    return@setOnClickListener
+                }
+                field.error = null
+                val scope = providerScope ?: return@setOnClickListener
+                weatherSearchJob?.cancel()
+                val generation = ++weatherSearchGeneration
+                searchButton.isEnabled = false
+                searchButton.text = context.getString(R.string.feed_weather_searching)
+                weatherSearchJob = scope.launch {
+                    val found = try {
+                        withContext(Dispatchers.IO) {
+                            weatherSource.searchCities(cityName, resources.configuration.locales[0].language)
+                        }
+                    } catch (_: IOException) {
+                        if (weatherDialog === dialog && dialog.isShowing && generation == weatherSearchGeneration) {
+                            searchButton.isEnabled = true
+                            searchButton.text = context.getString(R.string.feed_weather_search)
+                            Toast.makeText(context, R.string.feed_weather_search_error, Toast.LENGTH_SHORT).show()
+                        }
+                        weatherSearchJob = null
+                        return@launch
+                    } catch (_: SecurityException) {
+                        if (weatherDialog === dialog && dialog.isShowing && generation == weatherSearchGeneration) {
+                            searchButton.isEnabled = true
+                            searchButton.text = context.getString(R.string.feed_weather_search)
+                            Toast.makeText(context, R.string.feed_weather_search_error, Toast.LENGTH_SHORT).show()
+                        }
+                        weatherSearchJob = null
+                        return@launch
+                    }
+                    if (weatherDialog !== dialog || !dialog.isShowing || generation != weatherSearchGeneration) return@launch
+                    weatherSearchJob = null
+                    if (found.isEmpty()) {
+                        searchButton.isEnabled = true
+                        searchButton.text = context.getString(R.string.feed_weather_search)
+                        Toast.makeText(context, R.string.feed_weather_no_results, Toast.LENGTH_SHORT).show()
+                    } else {
+                        dialog.dismiss()
+                        showWeatherCityChoices(found)
+                    }
+                }
+            }
+        }
+        dialog.show()
+        field.requestFocus()
+    }
+
+    private fun showWeatherCityChoices(cities: List<FeedWeatherCity>) {
+        lateinit var dialog: AlertDialog
+        dialog = AlertDialog.Builder(context)
+            .setTitle(R.string.feed_weather_choose_city)
+            .setItems(cities.map { it.displayName }.toTypedArray()) { _, index ->
+                selectWeatherCity(cities[index], dialog)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+        weatherDialog = dialog
+        dialog.setOnDismissListener { if (weatherDialog === dialog) weatherDialog = null }
+        dialog.show()
+    }
+
+    private fun selectWeatherCity(city: FeedWeatherCity, dialog: AlertDialog) {
+        if (!weatherStore.selectCity(city)) {
+            Toast.makeText(context, R.string.feed_weather_save_failed, Toast.LENGTH_SHORT).show()
+            return
+        }
+        weatherRequestGeneration++
+        weatherRefreshJob?.cancel()
+        weatherRefreshJob = null
+        weatherRefreshFailed = false
+        dialog.dismiss()
+        refreshWeather(force = true)
+    }
+
+    private fun removeWeatherCity() {
+        if (!weatherStore.removeCity()) {
+            Toast.makeText(context, R.string.feed_weather_save_failed, Toast.LENGTH_SHORT).show()
+            return
+        }
+        weatherRequestGeneration++
+        weatherRefreshJob?.cancel()
+        weatherRefreshJob = null
+        weatherRefreshFailed = false
+        refreshWeatherCard()
+    }
+
+    private fun refreshWeatherIfStale() {
+        if (weatherStore.city != null) refreshWeather(force = false)
+    }
+
+    private fun refreshWeather(force: Boolean) {
+        val city = weatherStore.city ?: return
+        val cached = weatherStore.snapshot?.takeIf { it.city == city }
+        if (!force && cached != null && System.currentTimeMillis() - cached.fetchedAt.toEpochMilli() < 15 * 60 * 1000L) return
+        if (!force && weatherRefreshJob?.isActive == true) return
+        val scope = providerScope ?: return
+        weatherRefreshJob?.cancel()
+        val generation = ++weatherRequestGeneration
+        weatherRefreshFailed = false
+        weatherRefreshJob = scope.launch {
+            val latest = try {
+                withContext(Dispatchers.IO) { weatherSource.currentWeather(city) }
+            } catch (_: IOException) {
+                null
+            } catch (_: SecurityException) {
+                null
+            }
+            if (generation != weatherRequestGeneration || weatherStore.city != city) return@launch
+            weatherRefreshFailed = latest == null
+            if (latest != null) weatherStore.saveSnapshot(latest)
+            weatherRefreshJob = null
+            refreshWeatherCard()
+        }
+        refreshWeatherCard()
+    }
+
+    private fun refreshWeatherCard() {
+        if (!isAttachedToWindow) return
+        when {
+            managing -> refreshManagerPreservingFocus()
+            !editing && !mediaSettings -> renderResultsPreservingFocus()
+        }
+    }
+
+    private fun openWeatherSource(url: String) {
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(context, R.string.feed_weather_source_unavailable, Toast.LENGTH_SHORT).show()
+        } catch (_: SecurityException) {
+            Toast.makeText(context, R.string.feed_weather_source_unavailable, Toast.LENGTH_SHORT).show()
+        }
+    }
 
     private fun refreshImageCollections() {
         when {
@@ -1277,6 +1477,7 @@ internal class FeedView(
             }, margins(before = 6, after = 12))
             results.addView(mediaCard, margins(before = 8))
             results.addView(calendarCard, margins(before = 8))
+            if (weatherStore.city != null) results.addView(weatherCard(managing = false), margins(before = 8))
             if (destinations.load().isNotEmpty()) results.addView(destinationCard(managing = false), margins(before = 8))
             FeedImageCollection.entries.forEach { collection ->
                 if (imageSelections.load(collection).isNotEmpty()) {
@@ -1322,6 +1523,13 @@ internal class FeedView(
         }
         if (calendarSearchMatches(rawQuery, context.getString(R.string.feed_calendar_title))) {
             results.addView(calendarCard, margins(before = 8))
+            matched = true
+        }
+        val weatherCityMatches = weatherStore.city?.let { searchKey(it.displayName).contains(needle) } == true
+        if (searchKey(context.getString(R.string.feed_weather_title)).contains(needle) ||
+            "weather".contains(needle) || weatherCityMatches
+        ) {
+            results.addView(weatherCard(managing = false), margins(before = 8))
             matched = true
         }
         if (destinations.load().any { searchKey(it.name).contains(needle) }) {
