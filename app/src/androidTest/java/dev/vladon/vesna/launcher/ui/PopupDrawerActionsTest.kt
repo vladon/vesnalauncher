@@ -9,6 +9,7 @@ import android.os.UserManager
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.EditText
+import android.widget.LinearLayout
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -40,7 +41,7 @@ class PopupDrawerActionsTest {
         DrawerPreferences.WORK_APPS_IN_OWN_TAB, "drawer_work_tab",
         DrawerPreferences.GRID, DrawerPreferences.LABELS_INITIALIZED, DrawerPreferences.LABEL_VISIBLE,
         DrawerPreferences.LABEL_FONT_SCALE_PERCENT, DrawerPreferences.LABEL_FONT, DrawerPreferences.LABEL_SHADOW,
-        DrawerPreferences.LABEL_SINGLE_LINE,
+        DrawerPreferences.LABEL_SINGLE_LINE, DrawerPreferences.SHOW_FREQUENT_APPS,
         PopupMenuPreferences.UNINSTALL_HOME, PopupMenuPreferences.UNINSTALL_DRAWER,
         PopupMenuPreferences.STORE_HOME, PopupMenuPreferences.STORE_DRAWER, PopupMenuPreferences.HIDE_DRAWER,
     )
@@ -284,6 +285,131 @@ class PopupDrawerActionsTest {
             home.onActivity { preferences.hiddenApps = preferences.hiddenApps - key }
             assertTrue(until { visible(home, key) })
             assertTrue(otherActivity in preferences.hiddenApps && work in preferences.hiddenApps)
+        }
+    }
+
+    @Test
+    fun frequentPredictionDismissalSurvivesRecreationAndCanBeRestoredFromAppMenu() {
+        val serial = context.getSystemService(UserManager::class.java).getSerialNumberForUser(Process.myUserHandle())
+        val feedPreferences = context.getSharedPreferences("feed_cards", Context.MODE_PRIVATE)
+        val usageKeys = listOf("usage", "usage_sequence", "drawer_frequent_app_dismissed")
+        val previousUsage = usageKeys.associateWith { feedPreferences.all[it] }
+        try {
+            feedPreferences.edit()
+                .putString("usage", "[]")
+                .putLong("usage_sequence", 0L)
+                .putString("drawer_frequent_app_dismissed", "[]")
+                .commit()
+            ActivityScenario.launch(HomeActivity::class.java).use { home ->
+                var target: AppKey? = null
+                var accessibilityLabel = ""
+                var label = ""
+                home.onActivity { activity ->
+                    DrawerPreferences(activity).showFrequentApps = true
+                    val drawer = activity.findViewById<DrawerView>(R.id.drawer)
+                    drawer.open(showKeyboard = false)
+                }
+                assertTrue(until {
+                    home.onActivity { activity ->
+                        val app = activity.findViewById<DrawerView>(R.id.drawer).visibleApps.firstOrNull {
+                            it.key.userSerial == serial && it.key.shortcutId == null && it.key.legacyId == null
+                        }
+                        if (app != null) {
+                            target = app.key
+                            accessibilityLabel = app.accessibilityLabel
+                            label = app.label
+                        }
+                    }
+                    target != null
+                })
+                val key = requireNotNull(target)
+                FeedCards(feedPreferences).recordLaunch(key)
+                home.onActivity {
+                    val drawer = it.findViewById<DrawerView>(R.id.drawer)
+                    drawer.close()
+                    drawer.open(showKeyboard = false)
+                }
+                assertTrue(until {
+                    var shown = false
+                    home.onActivity { shown = it.findViewById<DrawerView>(R.id.drawer).isFrequentPrediction(key) }
+                    shown
+                })
+
+                home.onActivity { activity ->
+                    val row = activity.findViewById<LinearLayout>(R.id.drawer_predictions)
+                    val tile = (0 until row.childCount).map(row::getChildAt)
+                        .first { it.contentDescription?.toString() == accessibilityLabel }
+                    assertTrue(tile.performLongClick())
+                }
+                val dismiss = context.getString(R.string.menu_dismiss_frequent_app)
+                assertTrue(until { row(dismiss) != null })
+                assertTrue(requireNotNull(row(dismiss)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                assertTrue(until {
+                    var dismissed = false
+                    home.onActivity { activity ->
+                        val drawer = activity.findViewById<DrawerView>(R.id.drawer)
+                        dismissed = drawer.isFrequentAppDismissed(key) && !drawer.isFrequentPrediction(key)
+                    }
+                    dismissed
+                })
+                assertTrue(visible(home, key))
+                home.onActivity { activity ->
+                    val search = activity.findViewById<EditText>(R.id.drawer_search)
+                    search.setText(label)
+                }
+                assertTrue("Dismissal must not hide an app from search", until { visible(home, key) })
+                home.onActivity { it.findViewById<EditText>(R.id.drawer_search).setText("") }
+                home.onActivity { it.findViewById<DrawerView>(R.id.drawer).close() }
+
+                home.recreate()
+                home.onActivity { it.findViewById<DrawerView>(R.id.drawer).open(showKeyboard = false) }
+                assertTrue(until {
+                    var dismissed = false
+                    home.onActivity { activity ->
+                        val drawer = activity.findViewById<DrawerView>(R.id.drawer)
+                        dismissed = drawer.isFrequentAppDismissed(key) && !drawer.isFrequentPrediction(key)
+                    }
+                    dismissed
+                })
+                home.onActivity { DrawerPreferences(it).showFrequentApps = false }
+                assertTrue(until {
+                    var hidden = false
+                    home.onActivity { hidden = !it.findViewById<DrawerView>(R.id.drawer).showFrequentApps }
+                    hidden
+                })
+                home.onActivity { DrawerPreferences(it).showFrequentApps = true }
+                assertTrue(until {
+                    var restoredPreference = false
+                    home.onActivity { activity ->
+                        val drawer = activity.findViewById<DrawerView>(R.id.drawer)
+                        restoredPreference = drawer.showFrequentApps &&
+                            drawer.isFrequentAppDismissed(key) && !drawer.isFrequentPrediction(key)
+                    }
+                    restoredPreference
+                })
+
+                val restore = context.getString(R.string.menu_restore_frequent_app)
+                openMenu(home, key, restore)
+                assertTrue(requireNotNull(row(restore)).performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                assertTrue(until {
+                    var restored = false
+                    home.onActivity { activity ->
+                        val drawer = activity.findViewById<DrawerView>(R.id.drawer)
+                        restored = !drawer.isFrequentAppDismissed(key) && drawer.isFrequentPrediction(key)
+                    }
+                    restored
+                })
+            }
+        } finally {
+            feedPreferences.edit().apply {
+                previousUsage.forEach { (name, value) ->
+                    when (value) {
+                        null -> remove(name)
+                        is String -> putString(name, value)
+                        is Long -> putLong(name, value)
+                    }
+                }
+            }.commit()
         }
     }
 
