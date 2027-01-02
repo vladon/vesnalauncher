@@ -26,6 +26,16 @@ internal fun drawerSmartCategory(category: Int): DrawerSmartCategory? = when (ca
     else -> null
 }
 
+// Exact package IDs; provenance: https://play.google.com/store/apps/details?id=com.google.android.apps.walletnfcrel,
+// https://play.google.com/store/apps/details?id=com.mcdonalds.app, https://play.google.com/store/apps/details?id=com.amazon.mShop.android.shopping
+private fun drawerExactPackageCategory(packageName: String): DrawerSmartCategory? = when (packageName) {
+    "com.google.android.apps.walletnfcrel" -> DrawerSmartCategory.FINANCE
+    "com.mcdonalds.app" -> DrawerSmartCategory.FOOD
+    "com.amazon.mShop.android.shopping" -> DrawerSmartCategory.SHOPPING
+    else -> null
+}
+
+
 internal class DrawerCategoryResolver(
     private val personalSerial: Long?,
     private val dialerPackage: String?,
@@ -35,6 +45,7 @@ internal class DrawerCategoryResolver(
         if (key.userSerial == personalSerial &&
             (key.packageName == dialerPackage || key.packageName == smsPackage)
         ) return DrawerSmartCategory.SOCIAL
+        drawerExactPackageCategory(key.packageName)?.let { return it }
         if (category == ApplicationInfo.CATEGORY_SOCIAL && flags and ApplicationInfo.FLAG_HAS_CODE == 0) return null
         return drawerSmartCategory(category)
     }
