@@ -4,6 +4,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.text.TextRange
+import org.json.JSONException
 import android.app.KeyguardManager
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
@@ -2129,10 +2130,23 @@ class HomeActivity : ComponentActivity() {
         if (::drawer.isInitialized) drawer.refreshCardHours()
     }
 
+    private fun readFeedCardsForHome(): List<FeedCard>? {
+        val store = FeedCards(getSharedPreferences("feed_cards", MODE_PRIVATE))
+        return try {
+            val saved = store.load()
+            val recovery = store.recoveryCards()
+            if (recovery.isEmpty()) saved else saved + recovery
+        } catch (_: ClassCastException) {
+            null
+        } catch (_: JSONException) {
+            null
+        }
+    }
+
     private fun reconcileFeedWidgets() {
-        val retainedIds = FeedCards(getSharedPreferences("feed_cards", MODE_PRIVATE)).load()
-            .mapNotNull { it.widget?.appWidgetId }
-            .toMutableSet()
+        // A failed read cannot authorize deleting allocations.
+        val cards = readFeedCardsForHome() ?: return
+        val retainedIds = cards.mapNotNull { it.widget?.appWidgetId }.toMutableSet()
         retainedIds.addAll(feed?.retainedWidgetIds().orEmpty())
         pendingFeedWidgetId?.let(retainedIds::add)
         feedWidgetHost.reconcile(retainedIds)
@@ -2140,7 +2154,7 @@ class HomeActivity : ComponentActivity() {
 
     private fun syncFeedCardConditionObservers() {
         if (!homeResumed) return
-        val cards = FeedCards(getSharedPreferences("feed_cards", MODE_PRIVATE)).load()
+        val cards = readFeedCardsForHome() ?: return
         val needsWifi = cards.any { it.conditions.wifiConnected }
         val needsBluetooth = cards.any { it.conditions.bluetoothConnected }
 
