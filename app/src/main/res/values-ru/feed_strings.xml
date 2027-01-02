@@ -36,9 +36,12 @@
     <string name="feed_back_to_cards">Вернуться к карточкам</string>
     <string name="feed_cards_manager">Карточки</string>
     <string name="feed_featured">Главное содержимое</string>
-    <string name="feed_featured_detail">Выберите приложение или ярлык для карточки (необязательно).</string>
+    <string name="feed_featured_detail">Выберите приложение, ярлык или виджет для карточки (необязательно).</string>
     <string name="feed_add_featured">Добавить главное действие</string>
     <string name="feed_replace_featured">Изменить главное действие</string>
+    <string name="feed_featured_app">Приложение или ярлык</string>
+    <string name="feed_featured_widget">Виджет</string>
+    <string name="feed_widget_unavailable">Виджет недоступен</string>
     <string name="feed_empty_cards">Карточек пока нет</string>
     <string name="feed_destinations_title">Места на карте</string>
     <string name="feed_destinations_empty">Сохранённых мест пока нет</string>
@@ -82,4 +85,15 @@
     <string name="feed_calendar_action_unavailable">Приложение календаря недоступно</string>
     <string name="feed_calendar_untitled">Событие без названия</string>
     <string name="feed_calendar_all_day">Весь день</string>
+    <string name="feed_conditions_title">Условия отображения</string>
+    <string name="feed_conditions_detail">Карточка отображается, только когда выполнены все выбранные условия. Имена и идентификаторы устройств не сохраняются; списки устройств поблизости и сопряжённых устройств не сканируются.</string>
+    <string name="feed_condition_wifi">Сеть Wi‑Fi подключена</string>
+    <string name="feed_condition_wifi_detail">Показывать карточку при подключении к любой сети Wi‑Fi. Название сети не считывается и не сохраняется.</string>
+    <string name="feed_condition_bluetooth">Подключение Bluetooth</string>
+    <string name="feed_condition_bluetooth_detail">Показывать карточку при подключении поддерживаемого профиля Bluetooth. Данные об устройстве не считываются и не сохраняются.</string>
+    <string name="feed_condition_connected">Подключено</string>
+    <string name="feed_condition_not_connected">Не подключено</string>
+    <string name="feed_condition_unavailable">Условие недоступно</string>
+    <string name="feed_condition_bluetooth_denied">Для проверки подключения Bluetooth требуется разрешение на доступ к устройствам поблизости.</string>
+    <string name="feed_condition_bluetooth_revoked">Сохранённое условие можно изменить, но оно не будет выполняться, пока доступ не будет восстановлен.</string>
 </resources>

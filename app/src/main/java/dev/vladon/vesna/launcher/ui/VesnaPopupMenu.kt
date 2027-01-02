@@ -459,7 +459,7 @@ internal class VesnaPopupMenu(
         val belowTop = location[1] + artwork.height + margin
         val belowHeight = frame.bottom - belowTop
         val above = aboveHeight >= desiredHeight || (belowHeight < desiredHeight && aboveHeight >= belowHeight)
-        val availableHeight = if (feedColors != null) frame.bottom - margin - location[1]
+        val availableHeight = if (feedColors != null && !above) frame.bottom - margin - location[1]
             else if (above) aboveHeight else belowHeight
         val height = desiredHeight.coerceAtMost(availableHeight)
         if (height <= arrowHeight) {
@@ -470,7 +470,7 @@ internal class VesnaPopupMenu(
         val left = if (feedColors != null) {
             if (anchor.layoutDirection == View.LAYOUT_DIRECTION_RTL) frame.left + margin else frame.right - margin - width
         } else idealLeft.coerceIn(frame.left + margin, (frame.right - margin - width).coerceAtLeast(frame.left + margin))
-        val top = if (feedColors != null) location[1] else if (above) location[1] - margin - height else belowTop
+        val top = if (feedColors != null && !above) location[1] else if (above) location[1] - margin - height else belowTop
         val appIcon = (anchor as? AppIconView).takeIf { appMenu && !above }
         var restoreLabel: (() -> Unit)? = null
 

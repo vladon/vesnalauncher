@@ -1,5 +1,6 @@
 package dev.vladon.vesna.launcher.ui
 
+import android.Manifest
 import android.content.Context
 import android.text.format.DateFormat
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -17,6 +18,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.annotation.StringRes
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -134,5 +138,82 @@ internal fun FeedCardHoursEditor(hours: FeedCardHours?, onChange: (FeedCardHours
                 )
             }
         }
+    }
+}
+
+@Composable
+internal fun FeedCardConditionsEditor(
+    conditions: FeedCardConditions,
+    connectionState: FeedCardConnectionState,
+    onChange: (FeedCardConditions) -> Unit,
+) {
+    var bluetoothDenied by rememberSaveable { mutableStateOf(false) }
+    val bluetoothPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            bluetoothDenied = false
+            onChange(conditions.copy(bluetoothConnected = true))
+        } else bluetoothDenied = true
+    }
+    Column(Modifier.padding(4.dp)) {
+        Text(
+            stringResource(R.string.feed_conditions_title),
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+            stringResource(R.string.feed_conditions_detail),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        FeedConditionToggleRow(R.string.feed_condition_wifi, R.string.feed_condition_wifi_detail, conditions.wifiConnected) {
+            onChange(conditions.copy(wifiConnected = it))
+        }
+        if (conditions.wifiConnected) Text(stringResource(connectionState.wifiConnected.conditionStatus()))
+        FeedConditionToggleRow(R.string.feed_condition_bluetooth, R.string.feed_condition_bluetooth_detail, conditions.bluetoothConnected) {
+            if (!it) {
+                bluetoothDenied = false
+                onChange(conditions.copy(bluetoothConnected = false))
+            } else if (connectionState.bluetoothPermissionGranted) {
+                bluetoothDenied = false
+                onChange(conditions.copy(bluetoothConnected = true))
+            } else {
+                bluetoothPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+            }
+        }
+        if (conditions.bluetoothConnected) {
+            Text(stringResource(connectionState.bluetoothConnected.conditionStatus()))
+            if (!connectionState.bluetoothPermissionGranted) {
+                Text(stringResource(R.string.feed_condition_bluetooth_revoked))
+            }
+        }
+        if (bluetoothDenied) Text(stringResource(R.string.feed_condition_bluetooth_denied), color = MaterialTheme.colorScheme.error)
+    }
+}
+
+private fun Boolean?.conditionStatus(): Int = when (this) {
+    true -> R.string.feed_condition_connected
+    false -> R.string.feed_condition_not_connected
+    null -> R.string.feed_condition_unavailable
+}
+
+@Composable
+private fun FeedConditionToggleRow(
+    @StringRes label: Int,
+    @StringRes detail: Int,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).vesnaFocusRing(8.dp)
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(stringResource(label), color = MaterialTheme.colorScheme.onSurface)
+            Text(stringResource(detail), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = null)
     }
 }

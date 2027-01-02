@@ -37,7 +37,10 @@
     <string name="feed_back_to_cards">Back to cards</string>
     <string name="feed_cards_manager">Cards</string>
     <string name="feed_featured">Featured content</string>
-    <string name="feed_featured_detail">Choose an app or shortcut to feature in your card (optional).</string>
+    <string name="feed_featured_detail">Choose an app, shortcut, or widget to feature in your card (optional).</string>
+    <string name="feed_featured_app">App or shortcut</string>
+    <string name="feed_featured_widget">Widget</string>
+    <string name="feed_widget_unavailable">Widget unavailable</string>
     <string name="feed_add_featured">Add featured action</string>
     <string name="feed_replace_featured">Change featured action</string>
     <string name="feed_empty_cards">No cards yet</string>
@@ -83,4 +86,15 @@
     <string name="feed_calendar_action_unavailable">No calendar app available</string>
     <string name="feed_calendar_untitled">Untitled event</string>
     <string name="feed_calendar_all_day">All day</string>
+    <string name="feed_conditions_title">Connection conditions</string>
+    <string name="feed_conditions_detail">All selected conditions are required. Network names and Bluetooth identifiers are not stored. No nearby-device or pairing scan occurs.</string>
+    <string name="feed_condition_wifi">Wi-Fi connected</string>
+    <string name="feed_condition_wifi_detail">The card is active on any connected Wi-Fi network. The network name is not read or saved.</string>
+    <string name="feed_condition_bluetooth">Bluetooth connected</string>
+    <string name="feed_condition_bluetooth_detail">The card is active while a supported Bluetooth profile is connected. No device identity is read or saved.</string>
+    <string name="feed_condition_connected">Connected</string>
+    <string name="feed_condition_not_connected">Not connected</string>
+    <string name="feed_condition_unavailable">Connection status is unavailable</string>
+    <string name="feed_condition_bluetooth_denied">Bluetooth permission was denied. Allow it in Settings to use Bluetooth conditions.</string>
+    <string name="feed_condition_bluetooth_revoked">The saved Bluetooth condition stays editable but will not match until permission is restored.</string>
 </resources>

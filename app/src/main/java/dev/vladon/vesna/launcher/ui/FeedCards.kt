@@ -49,13 +49,19 @@ internal data class FeedCard(
     val name: String,
     val actions: List<AppKey>,
     val featured: AppKey? = null,
-    val hours: FeedCardHours? = null
+    val hours: FeedCardHours? = null,
+    val conditions: FeedCardConditions = FeedCardConditions(),
+    val widget: FeedCardWidget? = null
 ) {
     private val nameKey = searchKey(name)
 
-    fun visibleAt(now: ZonedDateTime) = hours?.contains(now.dayOfWeek, now.toLocalTime().toSecondOfDay() / 60) != false
+    fun visibleAt(now: ZonedDateTime, state: FeedCardConnectionState = FeedCardConnectionState()) =
+        hours?.contains(now.dayOfWeek, now.toLocalTime().toSecondOfDay() / 60) != false && conditions.matches(state)
 
     fun matches(normalizedQuery: String): Boolean = nameKey.contains(normalizedQuery)
+
+    fun visibleForQuery(normalizedQuery: String, now: ZonedDateTime, state: FeedCardConnectionState = FeedCardConnectionState()): Boolean =
+        matches(normalizedQuery) && (normalizedQuery.isNotEmpty() || visibleAt(now, state))
 
     companion object {
         const val MAX_ACTIONS = 6
@@ -222,11 +228,28 @@ internal class FeedCards(private val preferences: SharedPreferences) {
                     }
                     FeedCardHours.fromMinutes(start, end, days)
                 }
+                val conditions = card.optJSONObject("conditions")?.let {
+                    FeedCardConditions(
+                        wifiConnected = it.optBoolean("wifiConnected", false),
+                        bluetoothConnected = it.optBoolean("bluetoothConnected", false)
+                    )
+                } ?: FeedCardConditions()
+                val widget = card.optJSONObject("widget")?.let {
+                    val id = it.opt("id") as? Int ?: return@let null
+                    val providerPackage = it.optString("package", "")
+                    val providerClass = it.optString("class", "")
+                    val userSerial = it.opt("user") as? Long ?: (it.opt("user") as? Int)?.toLong()
+                        ?: return@let null
+                    if (id <= 0 || providerPackage.isBlank() || providerClass.isBlank() || userSerial < 0) null
+                    else FeedCardWidget(id, providerPackage, providerClass, userSerial)
+                }
                 FeedCard(
                     name = card.getString("name"),
                     actions = List(actions.length()) { readKey(actions.getJSONObject(it)) },
                     featured = card.optJSONObject("featured")?.let { readKey(it) },
-                    hours = hours
+                    hours = hours,
+                    conditions = conditions,
+                    widget = widget
                 )
             }
         }
@@ -239,6 +262,18 @@ internal class FeedCards(private val preferences: SharedPreferences) {
                 array.put(
                     JSONObject().put("name", card.name).put("actions", actions).apply {
                         card.featured?.let { put("featured", writeKey(it)) }
+                        card.widget?.let {
+                            put("widget", JSONObject()
+                                .put("id", it.appWidgetId)
+                                .put("package", it.providerPackage)
+                                .put("class", it.providerClass)
+                                .put("user", it.userSerial))
+                        }
+                        if (!card.conditions.isEmpty) {
+                            put("conditions", JSONObject()
+                                .put("wifiConnected", card.conditions.wifiConnected)
+                                .put("bluetoothConnected", card.conditions.bluetoothConnected))
+                        }
                         card.hours?.let {
                             val hours = JSONObject().put("start", it.start).put("end", it.end)
                             if (it.days != DayOfWeek.entries.toSet()) {

@@ -656,7 +656,7 @@ class DrawerView @JvmOverloads constructor(
     private var shortcutEpoch = 0L
     private var filterEpoch = 0L
     private var scheduledActionCard: FeedCard? = null
-    private var cardActionsInHours = false
+    private var cardActionsActive = false
     private var renderedQuery: String? = null
     private var renderedScope: String? = null
     private var renderedSearch: Boolean? = null
@@ -2307,17 +2307,25 @@ class DrawerView @JvmOverloads constructor(
     internal fun refreshCardHours() {
         val card = scheduledActionCard ?: return
         if (!isOpen || obscuredByFeed || !hasWindowFocus()) return
-        if (card.visibleAt(currentCardTime()) != cardActionsInHours) applyFilter(resetScroll = false)
+        val active = card.visibleAt(
+            currentCardTime(),
+            currentFeedCardConnectionState(context, card.conditions),
+        )
+        if (active != cardActionsActive) applyFilter(resetScroll = false)
     }
 
     private fun addCardActions(featured: AppKey, snapshot: ShortcutSearchSnapshot?) {
         if (!isOpen || obscuredByFeed || !hasWindowFocus() || privacyRefreshPending || profileAccessPending) return
         val card = frequentApps.load().firstOrNull { it.featured == featured } ?: return
         if (card.actions.isEmpty()) return
-        if (card.hours != null) {
+        val activationGated = card.hours != null || !card.conditions.isEmpty
+        if (activationGated) {
             scheduledActionCard = card
-            cardActionsInHours = card.visibleAt(currentCardTime())
-            if (!cardActionsInHours) return
+            cardActionsActive = card.visibleAt(
+                currentCardTime(),
+                currentFeedCardConnectionState(context, card.conditions),
+            )
+            if (!cardActionsActive) return
         }
         val epoch = filterEpoch
         val profiles = visibleProfileSerials()
@@ -2350,7 +2358,10 @@ class DrawerView @JvmOverloads constructor(
                 setTextColor(surfaceStyling.supportingTextColor)
                 setOnClickListener {
                     if (!isShown || !isOpen || obscuredByFeed || !hasWindowFocus() || epoch != filterEpoch ||
-                        !card.visibleAt(currentCardTime()) ||
+                        (activationGated && !card.visibleAt(
+                            currentCardTime(),
+                            currentFeedCardConnectionState(context, card.conditions),
+                        )) ||
                         drawerGroups !== groupsStore.state.value || !isProfileCurrent(featured.userSerial) ||
                         !canUseApp(app) || frequentApps.load().firstOrNull { it.featured == featured } != card) return@setOnClickListener
                     if (shortcut == null) launchApp(app)

@@ -109,7 +109,9 @@ class FeedViewTest {
     fun managerCanEditHiddenCardAfterRecreationWithoutLosingHours() = withFeedStore { context, store ->
         val app = LauncherApp(AppKey("test.maps", "Main"), "Maps")
         val hours = FeedCardHours(540, 1020, setOf(DayOfWeek.MONDAY))
-        val card = FeedCard("Commute", emptyList(), app.key, hours)
+        val conditions = FeedCardConditions()
+        val widget = FeedCardWidget(321, "fixture.widget", "fixture.widget.Provider", 0L)
+        val card = FeedCard("Commute", emptyList(), hours = hours, conditions = conditions, widget = widget)
         assertTrue(store.save(listOf(card)))
         val clock = ThemeTimeSource.nowZoned
         val utc = ZoneId.of("UTC")
@@ -129,6 +131,8 @@ class FeedViewTest {
             requireNotNull(restored.byText(context.getString(R.string.feed_save))).performClick()
             assertEquals(listOf(card.copy(name = "Ride")), store.load())
             assertEquals(hours, store.load().single().hours)
+            assertEquals(conditions, store.load().single().conditions)
+            assertEquals(widget, store.load().single().widget)
             assertNotNull(restored.byText(context.getString(R.string.feed_cards_manager)))
             assertTrue(restored.handleBack())
             assertEquals(null, restored.byText("Ride"))

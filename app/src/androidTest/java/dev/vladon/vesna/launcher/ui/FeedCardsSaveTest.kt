@@ -33,6 +33,27 @@ class FeedCardsSaveTest {
     }
 
     @Test
+    fun savesBooleanNetworkConditionsWithoutPersistingNames() = withPreferences { stored ->
+        val widget = FeedCardWidget(321, "fixture.widget", "fixture.widget.Provider", 0L)
+        val card = oldCard.copy(
+            conditions = FeedCardConditions(wifiConnected = true, bluetoothConnected = true),
+            widget = widget,
+        )
+
+        assertTrue(FeedCards(stored).save(listOf(card)))
+
+        val loaded = FeedCards(stored).load().single()
+        assertTrue(loaded.conditions.wifiConnected)
+        assertTrue(loaded.conditions.bluetoothConnected)
+        assertEquals(widget, loaded.widget)
+        val json = stored.getString("cards", null).orEmpty()
+        assertFalse(json.contains("networkName"))
+        assertFalse(json.contains("wifiNetwork"))
+        assertFalse(json.contains("bluetoothDevice"))
+        assertFalse(json.contains("deviceName"))
+    }
+
+    @Test
     fun failedWriteRestoresExistingCardsAndOtherPreferences() = withPreferences { stored ->
         assertTrue(FeedCards(stored).save(listOf(oldCard)))
         assertTrue(stored.edit().putString("usage", "history").commit())

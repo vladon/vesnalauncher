@@ -5,6 +5,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.text.TextRange
 import android.app.KeyguardManager
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import androidx.core.content.ContextCompat
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ComponentName
@@ -228,6 +235,8 @@ import kotlinx.coroutines.delay
 
 private const val WIDGET_RECONFIGURE_REQUEST = 12918
 private const val WIDGET_CONFIGURE_SENDER_BRIDGE = -12917
+private const val FEED_WIDGET_CONFIGURE_SENDER_BRIDGE = -12916
+private const val FEED_WIDGET_PENDING_STATE = "feed_widget_pending"
 private const val DRAWER_OPEN_STATE = "drawer_open"
 private const val WIDGET_OPERATION_STATE = "widget_operation"
 private const val WIDGET_PHASE_STATE = "widget_phase"
@@ -663,6 +672,8 @@ class HomeActivity : ComponentActivity() {
     private lateinit var dock: DockView
     private lateinit var drawer: DrawerView
     private var feed: FeedView? = null
+    private val feedWidgetHost by lazy { FeedWidgetHost(this) }
+    private var pendingFeedWidgetId: Int? = null
     private var feedReturnFocus: View? = null
     private var cardsSettingsQuery: String? = null
     private data class PendingHomeFeed(val pageId: Long, val pageEpoch: Long, val mainPageId: Long?, val mainPageOnly: Boolean, val binding: GestureBinding, val eligibleProfiles: Set<Long>)
@@ -758,6 +769,14 @@ class HomeActivity : ComponentActivity() {
     private var drawerCatalogue: List<LauncherApp> = emptyList()
     private var drawerOverrideRows: List<DrawerAppOverrideEntity>? = null
     private var homeResumed = false
+    private var feedCardNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    private var feedBluetoothReceiverRegistered = false
+    private val feedCardBluetoothReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            feed?.refreshCardHours()
+            if (::drawer.isInitialized) drawer.refreshCardHours()
+        }
+    }
     private var legacyProfileWatch: Job? = null
     private var watchedLegacySerials: Set<Long> = emptySet()
     internal var legacyProfileWatchSdk = Build.VERSION.SDK_INT
@@ -1118,6 +1137,12 @@ class HomeActivity : ComponentActivity() {
 
     private var widgetResultLauncher: androidx.activity.result.ActivityResultLauncher<Intent>? = null
     private var widgetConfigureResultLauncher: androidx.activity.result.ActivityResultLauncher<IntentSenderRequest>? = null
+    private val feedWidgetPickerRequest = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        receiveFeedWidgetPicker(it)
+    }
+    private val feedWidgetConfigureRequest = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
+        receiveFeedWidgetConfiguration(it)
+    }
     private var widgetResizeJob: Job? = null
     private var widgetResizeAccessGeneration = 0L
     private var widgetResizeOutsideTouch = false
@@ -1139,7 +1164,6 @@ class HomeActivity : ComponentActivity() {
     private val contactsPermissionRequest = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (::drawer.isInitialized) drawer.onContactsPermissionResult(granted)
     }
-
     private lateinit var feedImagePickerRequest: androidx.activity.result.ActivityResultLauncher<Array<String>>
 
     private fun receiveConfiguredShortcut(result: androidx.activity.result.ActivityResult, direct: Boolean) {
@@ -1147,6 +1171,100 @@ class HomeActivity : ComponentActivity() {
         homeUiState.pendingConfiguredShortcut = null
         val data = result.data
         if (result.resultCode == RESULT_OK && data != null) finishConfiguredShortcut(pending, data)
+    }
+
+    private fun launchFeedWidgetPicker(id: Int) {
+        if (pendingFeedWidgetId != null) {
+            feed?.cancelFeedWidgetPick(id)
+            feedWidgetHost.release(id)
+            return
+        }
+        if (!VesnaApplication.graph(this).homeRoleChecker.isDefaultHome()) {
+            feed?.cancelFeedWidgetPick(id)
+            feedWidgetHost.release(id)
+            val request = VesnaApplication.graph(this).homeRoleChecker.defaultHomeRequestIntent()
+            if (request != null) defaultHomeRequest.launch(request)
+            else showSnackbar(R.string.widget_setup_failed, null)
+            return
+        }
+        pendingFeedWidgetId = id
+        try {
+            feedWidgetPickerRequest.launch(
+                Intent(AppWidgetManager.ACTION_APPWIDGET_PICK)
+                    .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id),
+            )
+        } catch (_: ActivityNotFoundException) {
+            cancelFeedWidgetPick(id)
+            showSnackbar(R.string.widget_setup_failed, null)
+        } catch (_: SecurityException) {
+            cancelFeedWidgetPick(id)
+            showSnackbar(R.string.widget_setup_failed, null)
+        }
+    }
+
+    private fun receiveFeedWidgetPicker(result: androidx.activity.result.ActivityResult) {
+        val id = pendingFeedWidgetId ?: return
+        val resultId = result.data?.takeIf { it.hasExtra(AppWidgetManager.EXTRA_APPWIDGET_ID) }
+            ?.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
+        val provider = feedWidgetHost.providerInfo(id)
+        if (result.resultCode != RESULT_OK || resultId != id || provider == null) {
+            cancelFeedWidgetPick(id)
+            return
+        }
+        if (provider.configure == null) {
+            finishFeedWidgetSelection(id)
+            return
+        }
+        try {
+            if (!feedWidgetHost.startConfiguration(this, id, FEED_WIDGET_CONFIGURE_SENDER_BRIDGE)) {
+                cancelFeedWidgetPick(id)
+                showSnackbar(R.string.widget_setup_failed, null)
+            }
+        } catch (_: ActivityNotFoundException) {
+            cancelFeedWidgetPick(id)
+            showSnackbar(R.string.widget_setup_failed, null)
+        } catch (_: SecurityException) {
+            cancelFeedWidgetPick(id)
+            showSnackbar(R.string.widget_setup_failed, null)
+        } catch (_: IllegalStateException) {
+            cancelFeedWidgetPick(id)
+            showSnackbar(R.string.widget_setup_failed, null)
+        }
+    }
+
+    private fun receiveFeedWidgetConfiguration(result: androidx.activity.result.ActivityResult) {
+        val id = pendingFeedWidgetId ?: return
+        val resultId = result.data?.takeIf { it.hasExtra(AppWidgetManager.EXTRA_APPWIDGET_ID) }
+            ?.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
+        if (resultId != null && resultId != id) cancelFeedWidgetPick(id)
+        else if (result.resultCode == RESULT_OK) finishFeedWidgetSelection(id)
+        else cancelFeedWidgetPick(id)
+    }
+
+    private fun cancelFeedWidgetPick(id: Int) {
+        feed?.cancelFeedWidgetPick(id)
+        feedWidgetHost.release(id)
+        if (pendingFeedWidgetId == id) pendingFeedWidgetId = null
+    }
+
+    private fun releaseFeedWidgetId(id: Int) {
+        feedWidgetHost.release(id)
+        if (pendingFeedWidgetId == id) pendingFeedWidgetId = null
+    }
+
+    private fun finishFeedWidgetSelection(id: Int) {
+        if (pendingFeedWidgetId != id) return
+        val provider = feedWidgetHost.providerInfo(id)
+        val serial = provider?.profile?.let { getSystemService(UserManager::class.java).getSerialNumberForUser(it) }
+        val widget = if (provider != null && serial != null && serial >= 0) {
+            FeedCardWidget(id, provider.provider.packageName, provider.provider.className, serial)
+        } else null
+        if (widget == null || feed?.acceptFeedWidget(widget) != true) {
+            cancelFeedWidgetPick(id)
+            showSnackbar(R.string.widget_setup_failed, null)
+            return
+        }
+        pendingFeedWidgetId = null
     }
 
     private fun registerWidgetResult(pending: dev.vladon.vesna.launcher.workspace.PendingWidgetPlacement) {
@@ -1175,6 +1293,14 @@ class HomeActivity : ComponentActivity() {
         extraFlags: Int,
         options: Bundle?,
     ) {
+        if (requestCode == FEED_WIDGET_CONFIGURE_SENDER_BRIDGE) {
+            val request = IntentSenderRequest.Builder(intent)
+                .setFillInIntent(fillInIntent)
+                .setFlags(flagsValues, flagsMask)
+                .build()
+            feedWidgetConfigureRequest.launch(request)
+            return
+        }
         if (requestCode == WIDGET_CONFIGURE_SENDER_BRIDGE) {
             val launcher = requireNotNull(widgetConfigureResultLauncher)
             val request = IntentSenderRequest.Builder(intent)
@@ -1244,6 +1370,8 @@ class HomeActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingFeedWidgetId = savedInstanceState?.getInt(FEED_WIDGET_PENDING_STATE, AppWidgetManager.INVALID_APPWIDGET_ID)
+            ?.takeIf { it > 0 }
         feedImagePickerRequest = activityResultRegistry.register(
             "feed-image-picker", this, ActivityResultContracts.OpenMultipleDocuments(),
         ) { uris -> feed?.acceptPickedImages(uris) }
@@ -1885,6 +2013,7 @@ class HomeActivity : ComponentActivity() {
         val pending = widgetHostManager.pending()
         outState.putString(WIDGET_OPERATION_STATE, pending?.token)
         outState.putString(WIDGET_PHASE_STATE, pending?.phase?.name)
+        pendingFeedWidgetId?.let { outState.putInt(FEED_WIDGET_PENDING_STATE, it) }
         feed?.let { overlay ->
             outState.putBundle(FEED_OPEN_STATE, overlay.saveFeedState())
             outState.putString(EXTRA_CARDS_FROM_SETTINGS, cardsSettingsQuery)
@@ -1908,6 +2037,9 @@ class HomeActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         homeResumed = true
+        syncFeedCardConditionObservers()
+        refreshFeedCardConditions()
+        reconcileFeedWidgets()
         homeUiState.activeHome = WeakReference(this)
         homeUiState.rename?.takeIf { it.saveSucceeded || it.editor.saveFailed }?.let { finishPinRename(it) }
         renderFolderUi(renderedState)
@@ -1989,6 +2121,94 @@ class HomeActivity : ComponentActivity() {
         autoLocation.update(appearance.themeMode == ThemeMode.AUTO && appearance.locationEnhancement)
         if (appearance.themeMode != themeMode || appearance.resolveTheme().nightOverride != appliedThemeMode.nightOverride) {
             requestThemeRecreation()
+        }
+    }
+
+    private fun refreshFeedCardConditions() {
+        feed?.refreshCardHours()
+        if (::drawer.isInitialized) drawer.refreshCardHours()
+    }
+
+    private fun reconcileFeedWidgets() {
+        val retainedIds = FeedCards(getSharedPreferences("feed_cards", MODE_PRIVATE)).load()
+            .mapNotNull { it.widget?.appWidgetId }
+            .toMutableSet()
+        retainedIds.addAll(feed?.retainedWidgetIds().orEmpty())
+        pendingFeedWidgetId?.let(retainedIds::add)
+        feedWidgetHost.reconcile(retainedIds)
+    }
+
+    private fun syncFeedCardConditionObservers() {
+        if (!homeResumed) return
+        val cards = FeedCards(getSharedPreferences("feed_cards", MODE_PRIVATE)).load()
+        val needsWifi = cards.any { it.conditions.wifiConnected }
+        val needsBluetooth = cards.any { it.conditions.bluetoothConnected }
+
+        if (needsWifi) {
+            if (feedCardNetworkCallback == null) {
+                val callback = object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        runOnUiThread { refreshFeedCardConditions() }
+                    }
+
+                    override fun onLost(network: Network) {
+                        runOnUiThread { refreshFeedCardConditions() }
+                    }
+
+                    override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                        runOnUiThread { refreshFeedCardConditions() }
+                    }
+                }
+                val request = android.net.NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .build()
+                (getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager).registerNetworkCallback(request, callback)
+                feedCardNetworkCallback = callback
+            }
+        } else {
+            feedCardNetworkCallback?.let { callback ->
+                try {
+                    (getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(callback)
+                } catch (_: IllegalArgumentException) {
+                }
+                feedCardNetworkCallback = null
+            }
+        }
+
+        if (needsBluetooth && hasBluetoothConnectionPermission(this)) {
+            if (!feedBluetoothReceiverRegistered) {
+                val filter = IntentFilter().apply {
+                    addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
+                    addAction(BluetoothAdapter.ACTION_CONNECTION_STATE_CHANGED)
+                    addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+                    addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+                }
+                ContextCompat.registerReceiver(this, feedCardBluetoothReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+                feedBluetoothReceiverRegistered = true
+            }
+        } else if (feedBluetoothReceiverRegistered) {
+            try {
+                unregisterReceiver(feedCardBluetoothReceiver)
+            } catch (_: IllegalArgumentException) {
+            }
+            feedBluetoothReceiverRegistered = false
+        }
+    }
+
+    private fun stopFeedCardConditionObservers() {
+        feedCardNetworkCallback?.let { callback ->
+            try {
+                (getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(callback)
+            } catch (_: IllegalArgumentException) {
+            }
+            feedCardNetworkCallback = null
+        }
+        if (feedBluetoothReceiverRegistered) {
+            try {
+                unregisterReceiver(feedCardBluetoothReceiver)
+            } catch (_: IllegalArgumentException) {
+            }
+            feedBluetoothReceiverRegistered = false
         }
     }
 
@@ -2227,6 +2447,7 @@ class HomeActivity : ComponentActivity() {
 
     override fun onPause() {
         if (homeUiState.activeHome?.get() === this) homeUiState.activeHome = null
+        stopFeedCardConditionObservers()
         homeResumed = false
         updateLegacyProfileWatch()
         autoLocation.stop(locationChanged)
@@ -2723,6 +2944,7 @@ class HomeActivity : ComponentActivity() {
         getSystemService(DisplayManager::class.java).registerDisplayListener(displayListener, null)
         refreshPhysicalDockSide()
         widgetHostManager.startListening()
+        feedWidgetHost.startListening()
         workspace.refreshWidgetHosts()
     }
 
@@ -2740,6 +2962,7 @@ class HomeActivity : ComponentActivity() {
         workspace.isLongClickable = true
         widgetHostManager.removeProvidersChangedListener(widgetProvidersChanged)
         widgetHostManager.stopListening()
+        feedWidgetHost.stopListening()
         workspace.cancelDrag()
         dock.cancelDrag()
         folderDialog?.cancelMemberDrag()
@@ -3208,7 +3431,10 @@ class HomeActivity : ComponentActivity() {
                     state.viewModelScope.launch {
                         try {
                             val success = controller.saveFeedCards(cards)
-                            if (success) state.activeFeed?.get()?.refreshSavedCards()
+                            if (success) {
+                                state.activeFeed?.get()?.refreshSavedCards()
+                                syncFeedCardConditionObservers()
+                            }
                             result(success)
                         } catch (_: SQLiteException) {
                             result(false)
@@ -3225,6 +3451,10 @@ class HomeActivity : ComponentActivity() {
             },
             onConnectCalendar = { calendarPermissionRequest.launch(android.Manifest.permission.READ_CALENDAR) },
             onPickImages = { feedImagePickerRequest.launch(arrayOf("image/*")) },
+            feedWidgetHost = feedWidgetHost,
+            onPickFeedWidget = ::launchFeedWidgetPicker,
+            onReleaseFeedWidget = feedWidgetHost::release,
+            onReleaseFeedWidgetId = ::releaseFeedWidgetId,
         )
         feed = overlay
         overlay.onAppCardEditorClosed = { if (feed === overlay) closeFeed() }
