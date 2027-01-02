@@ -454,7 +454,7 @@ internal class WorkspacePreferences(
     var orientation: HomeOrientation
         get() {
             val saved = prefs.getString(HOME_ORIENTATION, null)
-            return HomeOrientation.entries.firstOrNull { it.preferenceValue == saved } ?: HomeOrientation.SYSTEM
+            return HomeOrientation.entries.firstOrNull { it.preferenceValue == saved } ?: HomeOrientation.PORTRAIT
         }
         set(value) = prefs.edit { putString(HOME_ORIENTATION, value.preferenceValue) }
 

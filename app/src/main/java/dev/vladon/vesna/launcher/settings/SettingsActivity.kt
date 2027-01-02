@@ -173,7 +173,7 @@ class SettingsActivity : ComponentActivity() {
     private var dockPageCount by mutableStateOf<Int?>(null)
     private var dockPreviewLayout by mutableStateOf<DockLayout?>(null)
     private var dockPreviewFolderContents by mutableStateOf<Map<Long, List<FolderPin>>>(emptyMap())
-    private var homeOrientation by mutableStateOf(HomeOrientation.SYSTEM)
+    private var homeOrientation by mutableStateOf(HomeOrientation.PORTRAIT)
     private var homeIconPercent by mutableStateOf(IconScale.DEFAULT)
     private var dockIconPercent by mutableStateOf(IconScale.DEFAULT)
     private var dockFollowsHome by mutableStateOf(false)

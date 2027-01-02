@@ -143,13 +143,11 @@ internal class HomeSystemBars(
         val transparentStatus = preferences.transparentNotificationBar
         val transparentNavigation = preferences.transparentNavigationBar
         val explicitIcons = preferences.hasDarkStatusIconsChoice
-        val darkStatus = when {
-            !explicitIcons -> surfaceIsDrawer && lightSurface && transparentStatus
-            preferences.darkStatusIcons == DarkStatusIcons.ON -> true
-            preferences.darkStatusIcons == DarkStatusIcons.OFF -> false
-            !transparentStatus -> false
-            surfaceIsDrawer -> lightSurface
-            else -> wallpaperSupportsDarkText()
+        val darkStatus = when (preferences.darkStatusIcons) {
+            DarkStatusIcons.ON -> true
+            DarkStatusIcons.OFF -> false
+            DarkStatusIcons.AUTO -> transparentStatus &&
+                if (surfaceIsDrawer) lightSurface else wallpaperSupportsDarkText()
         }
         val darkNavigation = transparentNavigation && surfaceIsDrawer && lightSurface
         val statusColor = when {
@@ -157,7 +155,7 @@ internal class HomeSystemBars(
             explicitIcons && preferences.darkStatusIcons == DarkStatusIcons.ON -> 0xC0FFFFFF.toInt()
             explicitIcons && preferences.darkStatusIcons == DarkStatusIcons.OFF -> 0x99000000.toInt()
             // Older Android versions do not expose the wallpaper's contrast hints.
-            explicitIcons && preferences.darkStatusIcons == DarkStatusIcons.AUTO && !surfaceIsDrawer &&
+            preferences.darkStatusIcons == DarkStatusIcons.AUTO && !surfaceIsDrawer &&
                 Build.VERSION.SDK_INT < Build.VERSION_CODES.S -> if (darkStatus) 0xC0FFFFFF.toInt() else 0x99000000.toInt()
             else -> Color.TRANSPARENT
         }
@@ -167,7 +165,10 @@ internal class HomeSystemBars(
             window.navigationBarColor = Color.TRANSPARENT
         }
         if (Build.VERSION.SDK_INT >= 29) {
-            window.isStatusBarContrastEnforced = if (explicitIcons || preferences.hasStatusTransparencyChoice) false else originalStatusContrast
+            window.isStatusBarContrastEnforced = if (
+                explicitIcons || preferences.hasStatusTransparencyChoice ||
+                (transparentStatus && preferences.darkStatusIcons == DarkStatusIcons.AUTO)
+            ) false else originalStatusContrast
             window.isNavigationBarContrastEnforced = if (preferences.hasNavigationTransparencyChoice) false else originalNavigationContrast
         }
         controller.isAppearanceLightStatusBars = darkStatus

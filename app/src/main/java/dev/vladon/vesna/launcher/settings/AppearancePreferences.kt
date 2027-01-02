@@ -120,7 +120,7 @@ internal class AppearancePreferences internal constructor(
     var darkStatusIcons: DarkStatusIcons
         get() {
             val saved = prefs.getString(DARK_STATUS_ICONS, null)
-            return DarkStatusIcons.entries.firstOrNull { it.preferenceValue == saved } ?: DarkStatusIcons.OFF
+            return DarkStatusIcons.entries.firstOrNull { it.preferenceValue == saved } ?: DarkStatusIcons.AUTO
         }
         set(value) = prefs.edit { putString(DARK_STATUS_ICONS, value.preferenceValue) }
 
