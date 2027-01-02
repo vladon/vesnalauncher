@@ -65,6 +65,8 @@ import dev.vladon.vesna.launcher.settings.AppearancePreferences
 import dev.vladon.vesna.launcher.settings.DrawerPreferences
 import dev.vladon.vesna.launcher.settings.FeedPreferences
 import dev.vladon.vesna.launcher.settings.LauncherSearchPreferences
+import dev.vladon.vesna.launcher.settings.SearchProviderHistory
+import dev.vladon.vesna.launcher.settings.currentSearchProfileSerial
 import dev.vladon.vesna.launcher.settings.MIN_STYLE_TEXT_CONTRAST
 import java.time.DayOfWeek
 import java.time.ZonedDateTime
@@ -1299,6 +1301,15 @@ internal class FeedView(
             providerCache, { if (searchDrawerPreferences.externalSearchActions && hasWindowFocus()) eligibleProfileSerials else emptySet() },
             { activeQuery },
             { if (isAttachedToWindow && !editing && !managing && !mediaSettings) renderResults() },
+            onProviderDispatch = { providerId, submittedQuery ->
+                val profileSerial = currentSearchProfileSerial(context)
+                if (LauncherSearchPreferences(context).providerHistoryEnabled &&
+                    profileSerial in eligibleProfileSerials && hasWindowFocus()
+                ) {
+                    SearchProviderHistory(context).record(profileSerial, providerId, submittedQuery)
+                }
+            },
+            showProviderNotice = isAttachedToWindow && hasWindowFocus() && !editing && !managing && !mediaSettings,
         ) {
             context.startActivity(it)
         }

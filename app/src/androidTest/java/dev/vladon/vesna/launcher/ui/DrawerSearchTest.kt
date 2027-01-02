@@ -1761,6 +1761,55 @@ class DrawerSearchTest {
     }
 
     @Test
+    fun providerSettingsNoticeDoesNotBlockEnterForUniqueApp() {
+        val launched = mutableListOf<AppKey>()
+        onDrawer { host ->
+            host.profileAccessProvider = { required ->
+                DrawerProfileAccess(required + setOf(0L, 10L, 11L), true, personalSerial = 0L)
+            }
+            host.externalSearchActions = false
+            host.closeOnLaunch = { false }
+            host.onAppClick = { launched.add(it.key); true }
+            host.submitApps(listOf(fixture[1]))
+            host.openSearch()
+            host.findViewById<EditText>(R.id.drawer_search).setText("quokka")
+        }
+        assertVisibleLabels(listOf("Quokka"))
+        awaitDrawerState("Provider settings route must be displayed in search") { host ->
+            val actions = host.findViewById<ViewGroup>(R.id.drawer_search_actions)
+            (0 until actions.childCount).any {
+                actions.getChildAt(it).isShown &&
+                    actions.getChildAt(it).contentDescription ==
+                    host.context.getString(R.string.provider_settings_route)
+            }
+        }
+        onDrawer { host ->
+            val actions = host.findViewById<ViewGroup>(R.id.drawer_search_actions)
+            val route = (0 until actions.childCount).map(actions::getChildAt).firstOrNull {
+                it.contentDescription == host.context.getString(R.string.provider_settings_route)
+            }
+            assertTrue(route?.isShown == true)
+            val search = host.findViewById<EditText>(R.id.drawer_search)
+            search.requestFocus()
+            typeKey(host, KeyEvent.KEYCODE_ENTER)
+            assertEquals(listOf(fixture[1].key), launched)
+            search.setText("quokka ")
+        }
+        assertVisibleLabels(listOf("Quokka"))
+        onDrawer { host ->
+            val actions = host.findViewById<ViewGroup>(R.id.drawer_search_actions)
+            val route = (0 until actions.childCount).map(actions::getChildAt).first {
+                it.contentDescription == host.context.getString(R.string.provider_settings_route)
+            }
+            route.visibility = View.GONE
+            val search = host.findViewById<EditText>(R.id.drawer_search)
+            search.requestFocus()
+            typeKey(host, KeyEvent.KEYCODE_ENTER)
+            assertEquals(listOf(fixture[1].key, fixture[1].key), launched)
+        }
+    }
+
+    @Test
     fun enterLaunchesOnlyTheLatestUniqueNonblankMatch() {
         val launched = mutableListOf<AppKey>()
         setQuery("quokka")
