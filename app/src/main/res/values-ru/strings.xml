@@ -282,6 +282,10 @@
     <string name="settings_widget_corner_radius_value">%1$ddp</string>
     <string name="settings_widget_corner_radius_decrease">Уменьшить радиус углов виджетов</string>
     <string name="settings_widget_corner_radius_increase">Увеличить радиус углов виджетов</string>
+    <string name="settings_widget_overlap_placement">Перекрытие при размещении виджетов</string>
+    <string name="settings_widget_overlap_placement_detail">При добавлении или перемещении виджеты могут перекрывать значки приложений, папки и другие виджеты.</string>
+    <string name="settings_widget_overlap_resize">Перекрытие при изменении размера</string>
+    <string name="settings_widget_overlap_resize_detail">При изменении размера виджеты могут перекрывать значки приложений, папки и другие виджеты.</string>
     <string name="settings_padding_horizontal">Горизонтальные отступы</string>
     <string name="settings_padding_vertical">Вертикальные отступы</string>
     <string name="settings_padding_summary">%1$s × %2$s</string>

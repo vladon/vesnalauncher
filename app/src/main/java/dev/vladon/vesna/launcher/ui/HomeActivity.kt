@@ -1441,6 +1441,7 @@ class HomeActivity : ComponentActivity() {
         workspace.onGestureHomeOptions = ::showLauncherMenu
         workspace.widgetViewProvider = { widget -> widgetHostManager.createHostView(widget) }
         workspace.widgetCanAttach = { currentWidgetInfo(it) != null }
+        workspace.allowWidgetOverlapOnResize = { workspacePreferences.widgetOverlapOnResize }
         workspace.onWidgetOptions = ::showWidgetOptions
         workspace.onWidgetMoveCellPicked = ::commitWidgetMove
         val pendingWidget = widgetHostManager.pending()
@@ -1828,14 +1829,17 @@ class HomeActivity : ComponentActivity() {
         host.setContent {
             VesnaTheme(dark = appliedThemeMode.isDark(isSystemInDarkTheme()), palette = palette) {
                 FirstRunSetup(workspacePreferences, drawerPreferences, appearance) {
-                    workspacePreferences.finishSetup()
-                    (host.parent as? ViewGroup)?.removeView(host)
-                    if (appearance.iconShape != iconShape) {
-                        requestThemeRecreation()
-                    } else {
-                        drawer.layoutMode = drawerPreferences.layoutMode
-                        controller.refreshCatalogue()
-                        maybeShowGestureHint()
+                    lifecycleScope.launch {
+                        VesnaApplication.graph(this@HomeActivity).workspaceRepository.initializeFreshSetupDefaults()
+                        workspacePreferences.finishSetup()
+                        (host.parent as? ViewGroup)?.removeView(host)
+                        if (appearance.iconShape != iconShape) {
+                            requestThemeRecreation()
+                        } else {
+                            drawer.layoutMode = drawerPreferences.layoutMode
+                            controller.refreshCatalogue()
+                            maybeShowGestureHint()
+                        }
                     }
                 }
             }
@@ -2001,7 +2005,7 @@ class HomeActivity : ComponentActivity() {
             !pageGestureIsCurrent(controller.workspacePageEpoch)
         ) return
         folderAppearanceRefreshPending = false
-        workspace.bind(renderedState.grid, renderedState.workspaceCells, renderedState.isDragPagePreview, renderedState.folderContents)
+        workspace.bind(renderedState.grid, renderedState.workspaceCells, renderedState.isDragPagePreview, renderedState.folderContents, renderedState.workspaceWidgets)
         dock.bind(renderedState.dock.entries, renderedState.folderContents, renderedState.dock.slots)
         folderDialog?.refreshAppearance()
     }
@@ -2867,7 +2871,7 @@ class HomeActivity : ComponentActivity() {
         val gridChanged = state.grid != previous.grid
         val geometryChanged = gridChanged || state.activePageId != previous.activePageId ||
             state.reservedWorkspaceCellsMask != previous.reservedWorkspaceCellsMask
-        val cellsChanged = state.workspaceCells != previous.workspaceCells
+        val cellsChanged = state.workspaceCells != previous.workspaceCells || state.workspaceWidgets != previous.workspaceWidgets
         if (geometryChanged || cellsChanged) {
             clearSubgridPreview()
             if (homeUiState.folderAppSelection == null && (appPickerHost != null || appPickerPending != null) &&
@@ -2922,7 +2926,7 @@ class HomeActivity : ComponentActivity() {
         // A geometry-only change rebinds the same cells so the grid still resizes.
         if (gridChanged || cellsChanged) {
             pageDragSession?.observeLiveSensitivity()
-            workspace.bind(state.grid, state.workspaceCells, state.isDragPagePreview, state.folderContents)
+            workspace.bind(state.grid, state.workspaceCells, state.isDragPagePreview, state.folderContents, state.workspaceWidgets)
         } else if (state.folderContents != previous.folderContents) {
             workspace.refreshFolderThumbnails(previous.folderContents, state.folderContents)
         }
@@ -3018,6 +3022,7 @@ class HomeActivity : ComponentActivity() {
     private fun focusedHomeShortcut(): ShortcutFocus? {
         if (drawer.isOpen || folderDialog != null || renameHost != null || folderEditHost != null || appPickerHost != null) return null
         val state = renderedState
+        if (workspace.focusedChild is WidgetCellView) return null
         val cell = workspace.focusedChild?.tag as? Int
         if (cell != null) {
             return when (val content = state.workspaceCells[cell]) {
@@ -3407,7 +3412,7 @@ class HomeActivity : ComponentActivity() {
     private data class CapturedWorkspacePage(val state: LauncherUiState, val snapshot: PagePrivacySnapshot)
 
     private fun pageSnapshot(state: LauncherUiState, previewWidget: ((dev.vladon.vesna.launcher.data.WidgetEntity) -> View?)?): PagePrivacySnapshot {
-        val containsWidget = Build.VERSION.SDK_INT >= 35 && state.workspaceCells.values.any { it is CellContent.WidgetCell }
+        val containsWidget = Build.VERSION.SDK_INT >= 35 && state.workspaceWidgets.isNotEmpty()
         val snapshot = if (previewWidget == null) {
             workspace.refreshWidgetHosts()
             capturePagePrivacySnapshot(workspace, containsWidget)
@@ -3522,7 +3527,7 @@ class HomeActivity : ComponentActivity() {
                 cancelPageTransitionsForLayout()
                 if (livePage != null) {
                     workspace.reservedCellsMask = livePage.reservedCellsMask
-                    workspace.bind(visuals.grid, livePage.cells, folderContents = visuals.folderContents)
+                    workspace.bind(visuals.grid, livePage.cells, folderContents = visuals.folderContents, widgets = livePage.widgets)
                     emptyHint.visibility = if (livePage.cells.isEmpty() && liveState.newPagePreviewAfter == null)
                         View.VISIBLE else View.INVISIBLE
                 }
@@ -4115,7 +4120,7 @@ class HomeActivity : ComponentActivity() {
             return
         }
         val state = renderedState
-        if (group != null && state.reservedWorkspaceCellsMask == -1) { clearSubgridPreview(); return }
+        if (group != null && (state.reservedWorkspaceCellsMask and state.grid.fullMask) == state.grid.fullMask) { clearSubgridPreview(); return }
         val request = SubgridRequest(state, controller.workspacePageEpoch, position, excludedItemId, excludedFolderId, group, popupSource)
         if (subgridRequest == request) return
         clearSubgridPreview()
@@ -7666,7 +7671,7 @@ class HomeActivity : ComponentActivity() {
     private fun reconfigureWidget(widget: dev.vladon.vesna.launcher.data.WidgetEntity) {
         val info = currentWidgetInfo(widget)
         if (info == null || !canReconfigureWidget(info) ||
-            (renderedState.workspaceCells[widget.cellIndex] as? CellContent.WidgetCell)?.widget != widget
+            renderedState.workspaceWidgets.none { it == widget }
         ) {
             showSnackbar(R.string.widget_settings_unavailable, null)
             return
@@ -7694,14 +7699,11 @@ class HomeActivity : ComponentActivity() {
 
     private fun tryStartPendingWidgetEditor() {
         val id = homeUiState.pendingWidgetEditor.value ?: return
-        if (renderedState.workspaceCells.values.none {
-                it is CellContent.WidgetCell && it.widget.appWidgetId == id
-            }) return
+        if (renderedState.workspaceWidgets.none { it.appWidgetId == id }) return
         workspace.doOnLayout {
             if (homeUiState.pendingWidgetEditor.value != id) return@doOnLayout
             if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@doOnLayout
-            val widget = renderedState.workspaceCells.values.filterIsInstance<CellContent.WidgetCell>()
-                .firstOrNull { it.widget.appWidgetId == id }?.widget ?: return@doOnLayout
+            val widget = renderedState.workspaceWidgets.firstOrNull { it.appWidgetId == id } ?: return@doOnLayout
             homeUiState.pendingWidgetEditor.value = null
             beginWidgetResize(widget)
         }

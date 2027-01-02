@@ -251,7 +251,7 @@ class WidgetHostManager(
                 providerPackage = json.getString("providerPackage"), providerClass = json.getString("providerClass"),
                 pageId = json.getLong("pageId"), cell = json.getInt("cell"), spanX = json.getInt("spanX"),
                 spanY = json.getInt("spanY"), userSerial = json.getLong("userSerial"),
-                grid = GridCanvas(json.getInt("gridColumns"), json.getInt("gridRows")),
+                grid = GridCanvas(json.getInt("gridColumns"), json.getInt("gridRows"), json.optBoolean("gridSubgrid", false)),
                 phase = WidgetPlacementPhase.valueOf(json.getString("phase")), replacement = replacement,
             )
         } catch (_: org.json.JSONException) {
@@ -267,6 +267,7 @@ class WidgetHostManager(
             .put("pageId", pending.pageId).put("cell", pending.cell).put("spanX", pending.spanX)
             .put("spanY", pending.spanY).put("userSerial", pending.userSerial).put("phase", pending.phase.name)
             .put("gridColumns", pending.grid.columns).put("gridRows", pending.grid.rows)
+            .put("gridSubgrid", pending.grid.subgrid)
         pending.replacement?.let {
             json.put("replacement", JSONObject().put("id", it.id).put("appWidgetId", it.appWidgetId)
                 .put("providerPackage", it.providerPackage).put("providerClass", it.providerClass)

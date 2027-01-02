@@ -12,6 +12,11 @@ class SeedPlannerTest {
         label = "App $index",
     )
 
+    private fun app(packageName: String, userSerial: Long = 0L) = LauncherApp(
+        key = AppKey(packageName, "$packageName.MainActivity", userSerial),
+        label = packageName,
+    )
+
     @Test
     fun `dock gets the first apps in order`() {
         val items = SeedPlanner.plan((0 until 30).map(::app))
@@ -78,5 +83,49 @@ class SeedPlannerTest {
         val total = GridCanvas.DOCK_CAPACITY + GridCanvas.DEFAULT.capacity
         val items = SeedPlanner.plan((0 until total).map(::app))
         assertEquals(total, items.size)
+    }
+
+    @Test
+    fun `fresh seed uses handler order and only selected personal Home apps`() {
+        val personalSerial = 7L
+        val apps = listOf(
+            app("dialer", personalSerial), app("sms", personalSerial), app("maps", personalSerial),
+            app("browser", personalSerial), app("camera", personalSerial), app("unselected", personalSerial),
+            app("com.google.android.gm", personalSerial), app("com.google.android.apps.photos", personalSerial),
+            app("dialer", 8L), app("com.google.android.gm", 8L),
+        )
+        val items = SeedPlanner.planFresh(
+            apps,
+            listOf("dialer", "sms", "maps", "browser", "camera"),
+            personalProfileSerial = personalSerial,
+        )
+
+        assertEquals(
+            listOf("dialer", "sms", "maps", "browser", "camera"),
+            items.filter { it.container == Container.DOCK }.map { it.key.packageName },
+        )
+        assertEquals(
+            listOf("com.google.android.gm", "com.google.android.apps.photos"),
+            items.filter { it.container == Container.WORKSPACE }.map { it.key.packageName },
+        )
+        assertEquals(
+            listOf(
+                GridCanvas.FIRST_RUN_DEFAULT.capacity - GridCanvas.FIRST_RUN_DEFAULT.columns,
+                GridCanvas.FIRST_RUN_DEFAULT.capacity - GridCanvas.FIRST_RUN_DEFAULT.columns + 1,
+            ),
+            items.filter { it.container == Container.WORKSPACE }.map { it.cellIndex },
+        )
+        assertEquals(setOf(personalSerial), items.map { it.key.userSerial }.toSet())
+        assertEquals(5 + 2, items.size)
+    }
+
+    @Test
+    fun `fresh seed does not fill missing roles or Home apps with unrelated apps`() {
+        val items = SeedPlanner.planFresh(
+            listOf(app("unselected", 7L)),
+            emptyList(),
+            personalProfileSerial = 7L,
+        )
+        assertEquals(emptyList<WorkspaceItem>(), items)
     }
 }

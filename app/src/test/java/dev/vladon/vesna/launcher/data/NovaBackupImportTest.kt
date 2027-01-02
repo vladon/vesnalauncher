@@ -182,8 +182,8 @@ class NovaBackupImportTest {
             favorites,
             emptyMap(),
         )
-        assertEquals(5 to 6, snapshot.columns to snapshot.rows)
-        assertEquals(mapOf("pkg1" to 0, "pkg2" to 29), snapshot.pins.associate { it.packageName to it.cell })
+        assertEquals(6 to 7, snapshot.columns to snapshot.rows)
+        assertEquals(mapOf("pkg1" to 0, "pkg2" to 34), snapshot.pins.associate { it.packageName to it.cell })
     }
 
     @Test

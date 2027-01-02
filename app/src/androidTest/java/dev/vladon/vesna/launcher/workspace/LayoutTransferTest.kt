@@ -1228,15 +1228,33 @@ class LayoutTransferTest {
     fun pendingSetupDefersSeedingAndNewAppPlacementUntilFinished() = runBlocking {
         workspace.initializeDefaults(upgradedInstall = false)
         workspace.pinNewApps = true
-        val apps = listOf(app("candidate"))
+        val apps = listOf(
+            app("dialer"),
+            app("com.google.android.gm"),
+            app("com.google.android.apps.photos"),
+            app("unrelated.candidate"),
+        )
         assertFalse(repo.seedOrAdopt(apps))
         repo.pinNewlyInstalledApp(app("new"))
         assertTrue(db.workspaceItemDao().getAll().isEmpty())
         assertTrue(repo.canOfferSetup())
+        assertTrue(repo.initializeFreshSetupDefaults())
+        assertEquals(GridCanvas.FIRST_RUN_DEFAULT, repo.savedLayout.first().grid)
+        assertFalse(repo.initializeFreshSetupDefaults())
         workspace.finishSetup()
         assertFalse(repo.canOfferSetup())
-        assertTrue(repo.seedOrAdopt(apps))
-        assertEquals("candidate", db.workspaceItemDao().getAll().single().packageName)
+        var dialerSupplierCalls = 0
+        assertTrue(repo.seedOrAdopt(apps) {
+            dialerSupplierCalls++
+            listOf("dialer")
+        })
+        assertEquals(1, dialerSupplierCalls)
+        val seededItems = db.workspaceItemDao().getAll()
+        assertEquals(listOf("dialer"), seededItems.filter { it.container == Container.DOCK.name }.map { it.packageName })
+        val workspaceItems = seededItems.filter { it.container == Container.WORKSPACE.name }.sortedBy { it.cellIndex }
+        assertEquals(listOf("com.google.android.gm", "com.google.android.apps.photos"), workspaceItems.map { it.packageName })
+        val firstCell = GridCanvas.FIRST_RUN_DEFAULT.capacity - GridCanvas.FIRST_RUN_DEFAULT.columns
+        assertEquals(listOf(firstCell, firstCell + 1), workspaceItems.map { it.cellIndex })
     }
 
     @Test
@@ -1244,6 +1262,7 @@ class LayoutTransferTest {
         workspace.initializeDefaults(upgradedInstall = false)
         val empty = snapshot(dock = emptyList(), pins = emptyList(), seeded = false)
         repo.applyRestore(empty, firstRun = true)
+        assertFalse(repo.initializeFreshSetupDefaults())
         assertSetupBlocked()
         workspace.finishSetup()
         assertFalse(repo.seedOrAdopt(listOf(app("candidate"))))
@@ -1256,6 +1275,7 @@ class LayoutTransferTest {
         workspace.initializeDefaults(upgradedInstall = false)
         assertTrue(repo.canOfferSetup())
         assertTrue(repo.insertWorkspaceAt(app("early"), cell = 2, pageId = DEFAULT_WORKSPACE_PAGE_ID))
+        assertFalse(repo.initializeFreshSetupDefaults())
         assertSetupBlocked()
         assertFalse(repo.seedOrAdopt(listOf(app("candidate"))))
         assertTrue(repo.isSeeded())

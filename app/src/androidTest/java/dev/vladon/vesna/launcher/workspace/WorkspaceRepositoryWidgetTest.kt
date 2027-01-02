@@ -215,6 +215,38 @@ class WorkspaceRepositoryWidgetTest {
         assertEquals(4, db.widgetDao().all().single { it.appWidgetId == 1 }.cellIndex)
     }
 
+    @Test fun placementAndResizeOverlapPreferencesAreIndependent() = runBlocking {
+        val settings = WorkspacePreferences(preferences)
+        assertTrue(repo.insertWorkspaceAt(app("pinned"), 0))
+        assertTrue(repo.commitWidget(widget(1, cell = 1)))
+        assertFalse(settings.widgetOverlapOnPlacement)
+        assertFalse(settings.widgetOverlapOnResize)
+        var first = db.widgetDao().all().single()
+        assertFalse(repo.updateWidgetPlacement(first, 0, 2, 2))
+        assertFalse(repo.updateWidgetPlacement(first, 0, 3, 2))
+
+        settings.widgetOverlapOnPlacement = true
+        assertTrue(repo.commitWidget(widget(2, cell = 0)))
+        first = db.widgetDao().all().single { it.appWidgetId == 1 }
+        assertTrue(repo.updateWidgetPlacement(first, 0, 2, 2))
+        first = db.widgetDao().all().single { it.appWidgetId == 1 }
+        assertFalse(repo.updateWidgetPlacement(first, 0, 3, 2))
+        val second = db.widgetDao().all().single { it.appWidgetId == 2 }
+        assertTrue(repo.removeWidget(second))
+
+        settings.widgetOverlapOnPlacement = false
+        settings.widgetOverlapOnResize = true
+        first = db.widgetDao().all().single { it.appWidgetId == 1 }
+        assertTrue(repo.updateWidgetPlacement(first, 1, 2, 2))
+        first = db.widgetDao().all().single { it.appWidgetId == 1 }
+        assertTrue(repo.updateWidgetPlacement(first, 0, 3, 2))
+
+        settings.widgetOverlapOnPlacement = true
+        assertTrue(repo.commitWidget(widget(3, cell = 0)))
+        first = db.widgetDao().all().single { it.appWidgetId == 1 }
+        assertTrue(repo.updateWidgetPlacement(first, 0, 4, 2))
+    }
+
     @Test fun resizeTransactionsRejectLockAndCompetingStaleSources() = runBlocking {
         assertTrue(repo.commitWidget(widget(1, cell = 5)))
         val original = db.widgetDao().all().single()

@@ -167,6 +167,8 @@ class SettingsActivity : ComponentActivity() {
     }
     private var homePadding by mutableStateOf(WorkspacePadding.NONE to WorkspacePadding.NONE)
     private var widgetCornerRadiusDp by mutableIntStateOf(WorkspacePreferences.DEFAULT_WIDGET_CORNER_RADIUS_DP)
+    private var widgetOverlapOnPlacement by mutableStateOf(false)
+    private var widgetOverlapOnResize by mutableStateOf(false)
     private var pinNewApps by mutableStateOf(false)
     private var hideHomeAppNames by mutableStateOf(false)
     private var showDock by mutableStateOf(true)
@@ -244,6 +246,8 @@ class SettingsActivity : ComponentActivity() {
         if (key == null || GestureId.ALL.any { it.preferenceKey == key }) {
             gestureBindings = GestureId.ALL.associateWith { workspace.gestureBinding(it) }
         }
+        if (key == null || key == WorkspacePreferences.WIDGET_OVERLAP_ON_PLACEMENT) widgetOverlapOnPlacement = workspace.widgetOverlapOnPlacement
+        if (key == null || key == WorkspacePreferences.WIDGET_OVERLAP_ON_RESIZE) widgetOverlapOnResize = workspace.widgetOverlapOnResize
         if (key == null || key == "workspace_icon_scale_percent") homeIconPercent = workspace.iconScalePercent
         if (key == null || key == DockPreferences.ICON_SCALE_PERCENT) dockIconPercent = dockPreferences.iconScalePercent
         if (key == null || key == DockPreferences.FOLLOWS_HOME_ICON_SCALE) dockFollowsHome = dockPreferences.followsHomeIconScale
@@ -545,6 +549,16 @@ class SettingsActivity : ComponentActivity() {
                             workspace.widgetCornerRadiusDp = radius
                             widgetCornerRadiusDp = radius
                         },
+                        widgetOverlapOnPlacement = widgetOverlapOnPlacement,
+                        onWidgetOverlapOnPlacementChanged = { enabled ->
+                            workspace.widgetOverlapOnPlacement = enabled
+                            widgetOverlapOnPlacement = enabled
+                        },
+                        widgetOverlapOnResize = widgetOverlapOnResize,
+                        onWidgetOverlapOnResizeChanged = { enabled ->
+                            workspace.widgetOverlapOnResize = enabled
+                            widgetOverlapOnResize = enabled
+                        },
                         grid = grid,
                         onApplyGridResize = { target -> workspaceRepository.resizeGrid(target, updateSubgrid = true) },
                         pinNewApps = pinNewApps,
@@ -768,6 +782,8 @@ class SettingsActivity : ComponentActivity() {
         labelSingleLine = workspace.labelSingleLine
         homePadding = workspace.homePadding
         widgetCornerRadiusDp = workspace.widgetCornerRadiusDp
+        widgetOverlapOnPlacement = workspace.widgetOverlapOnPlacement
+        widgetOverlapOnResize = workspace.widgetOverlapOnResize
         pinNewApps = workspace.pinNewApps
         hideHomeAppNames = workspace.hideHomeAppNames
         showDock = dockPreferences.visible

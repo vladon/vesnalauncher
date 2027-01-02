@@ -100,6 +100,50 @@ class WorkspaceGridResizeTest {
     }
 
     @Test
+    fun resizeToSixBySevenKeepsLastRowContentAndFullSecondPage() = withLayout { db, repo, prefs ->
+        assertTrue(repo.setSubgridEnabled(true))
+        assertEquals(GridResizeResult.APPLIED, repo.resizeGrid(GridCanvas(6, 7, subgrid = true)))
+        val second = checkNotNull(repo.createPage())
+
+        assertTrue(repo.insertWorkspaceAtPosition(app(1), DEFAULT_WORKSPACE_PAGE_ID, 3.5f, 5.5f))
+        assertTrue(repo.insertWorkspaceAt(app(4), 36))
+        assertTrue(repo.createFolderFromDrop(app(2), 36, "Last row folder", WorkspaceRepository.FolderDropSource.Drawer))
+        assertTrue(repo.commitWidget(dev.vladon.vesna.launcher.data.WidgetEntity(
+            appWidgetId = 81, providerPackage = "provider", providerClass = "WideWidget",
+            pageId = DEFAULT_WORKSPACE_PAGE_ID, cellIndex = 37, spanX = 2, spanY = 1,
+        )))
+        assertFalse(repo.insertWorkspaceAt(app(5), 38)) // The widget's 2×1 footprint covers cells 37 and 38.
+        assertTrue(repo.insertWorkspaceAt(app(3), 41))
+        assertFalse(repo.insertWorkspaceAt(app(6), 36))
+        for (cell in 0 until 42) assertTrue(repo.insertWorkspaceAt(app(100 + cell), cell, second))
+        val occupied = setOf(33, 34, 36, 37, 38, 39, 40, 41)
+        for (cell in 0 until 42) {
+            if (cell !in occupied) assertTrue(repo.insertWorkspaceAt(app(200 + cell), cell))
+        }
+        assertFalse(repo.insertWorkspaceAt(app(300), 32))
+
+        val grid = repo.savedLayout.first().grid
+        assertEquals(GridCanvas(6, 7, subgrid = true), grid)
+        val item = db.workspaceItemDao().getAll().single { it.packageName == "qa.resize.1" }
+        assertEquals(DEFAULT_WORKSPACE_PAGE_ID, item.pageId)
+        assertEquals(3.5f, item.exactX)
+        assertEquals(5.5f, item.exactY)
+        val folder = db.folderDao().getAll().single()
+        assertEquals(36, folder.cellIndex)
+        assertEquals(41, db.workspaceItemDao().getAll().single { it.packageName == "qa.resize.3" }.cellIndex)
+        val widget = db.widgetDao().all().single()
+        assertEquals(37, widget.cellIndex)
+        assertEquals(2, widget.spanX)
+        assertEquals(1, widget.spanY)
+        assertEquals(42, db.workspaceItemDao().getAll().count { it.pageId == second })
+        val exported = repo.exportLayout()
+        assertTrue(exported.pins.any { it.packageName == "qa.resize.1" })
+        assertTrue(exported.folders.any { it.title == "Last row folder" })
+        val reopened = WorkspaceRepository(db.workspaceItemDao(), db, db.folderDao(), prefs)
+        assertEquals(GridCanvas(6, 7, subgrid = true), reopened.savedLayout.first().grid)
+    }
+
+    @Test
     fun resizePreservesOrExplicitlyUpdatesSubgridMode() = withLayout { db, repo, prefs ->
         repo.setSubgridEnabled(true)
         assertEquals(GridResizeResult.APPLIED, repo.resizeGrid(GridCanvas(3, 4)))
@@ -132,8 +176,10 @@ class WorkspaceGridResizeTest {
     @Test
     fun overCapacityAndLockedResizesLeaveEveryRowUntouched() = withLayout { db, repo, prefs ->
         val second = checkNotNull(repo.createPage())
-        for (cell in 0 until 20) assertTrue(repo.insertWorkspaceAt(app(cell), cell))
-        for (cell in 0 until 13) assertTrue(repo.insertWorkspaceAt(app(20 + cell), cell, second))
+        for (cell in 0 until GridCanvas.DEFAULT.capacity) assertTrue(repo.insertWorkspaceAt(app(cell), cell))
+        for (cell in 0 until (MAX_WORKSPACE_PAGES * GridCanvas(2, 2).capacity + 1 - GridCanvas.DEFAULT.capacity)) {
+            assertTrue(repo.insertWorkspaceAt(app(GridCanvas.DEFAULT.capacity + cell), cell, second))
+        }
         repo.setSubgridEnabled(true)
         val before = db.workspaceItemDao().getAll().associateBy { it.id }
         val pages = db.workspacePageDao().getAll()
@@ -181,7 +227,7 @@ class WorkspaceGridResizeTest {
         val db = Room.inMemoryDatabaseBuilder(context, LauncherDatabase::class.java)
             .addCallback(LauncherDatabase.DEFAULT_PAGE_SEED_CALLBACK).build()
         try {
-            block(db, WorkspaceRepository(db.workspaceItemDao(), db, db.folderDao(), prefs), prefs)
+            block(db, WorkspaceRepository(db.workspaceItemDao(), db, db.folderDao(), prefs) { 0L }, prefs)
         } finally {
             db.close()
             context.deleteSharedPreferences(prefsName)

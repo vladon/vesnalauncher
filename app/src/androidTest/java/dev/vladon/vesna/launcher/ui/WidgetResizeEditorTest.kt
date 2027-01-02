@@ -344,6 +344,25 @@ class WidgetResizeEditorTest {
         }
     }
 
+    @Test fun allowWidgetOverlapOnResizeControlsExpansionOverAnotherWidget() {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            val blocker = widget().copy(id = 2, appWidgetId = -1002, cellIndex = 8, spanX = 1, spanY = 1)
+            val rejected = Harness(blocker = blocker)
+            rejected.workspace.allowWidgetOverlapOnResize = { false }
+            rejected.begin()
+            rejected.drag(WidgetResizeEdge.RIGHT, 1)
+            assertEquals(widget(), rejected.current)
+            assertTrue(rejected.commits.isEmpty())
+
+            val accepted = Harness(blocker = blocker)
+            accepted.workspace.allowWidgetOverlapOnResize = { true }
+            accepted.begin()
+            accepted.drag(WidgetResizeEdge.RIGHT, 1)
+            assertEquals(widget().copy(spanX = 3), accepted.current)
+            assertEquals(1, accepted.commits.size)
+        }
+    }
+
     @Test fun resizeUsesPaddedStridesAndKeepsTheLiveHostInBothDirections() {
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
             for (rtl in listOf(false, true)) {

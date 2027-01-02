@@ -491,7 +491,7 @@ class WorkspaceDropTargetTest {
             val pin = original.dock.pins.single { it.id == fixture.dockPinId }
             val subgrid = original.grid.copy(subgrid = true)
             try {
-                for ((mask, shouldPreview) in listOf((1 shl 1) to true, -1 to false, (1 shl 1) to true)) {
+                for ((mask, shouldPreview) in listOf((1L shl 1) to true, -1L to false, (1L shl 1) to true)) {
                     render.invoke(activity, original.copy(grid = subgrid, reservedWorkspaceCellsMask = mask))
                     workspace.forceLayout()
                     workspace.measure(
@@ -537,7 +537,7 @@ class WorkspaceDropTargetTest {
     fun folderDragSkipsTheHiddenPinAndStillDropsInAnEmptyCell() = withWorkspace { grid, rtl ->
         val folder = Folder(1L, "Fixture folder", 0)
         grid.bind(GridCanvas.DEFAULT, mapOf(0 to CellContent.FolderCell(folder, memberCount = 2)))
-        grid.reservedCellsMask = 1 shl 1
+        grid.reservedCellsMask = 1L shl 1
         layOut(grid)
 
         val tile = requireNotNull(grid.findChildForCell(0))
@@ -602,7 +602,7 @@ class WorkspaceDropTargetTest {
             2 to CellContent.FolderCell(otherFolder, memberCount = 2),
             4 to CellContent.WidgetCell(widget),
         ))
-        val reserved = (1 shl 3) or (1 shl 4) or (1 shl 5)
+        val reserved = (1L shl 3) or (1L shl 4) or (1L shl 5)
         grid.reservedCellsMask = reserved
         layOut(grid)
 
@@ -655,7 +655,7 @@ class WorkspaceDropTargetTest {
 
         drag(1) { assertNotEquals(before, grid.pixel(sampleX, y)) }
         for (cell in listOf(2, 3, 4, 5)) drag(cell)
-        grid.reservedCellsMask = reserved or (1 shl 1)
+        grid.reservedCellsMask = reserved or (1L shl 1)
         drag(1) { assertEquals(before, grid.pixel(sampleX, y)) }
         assertEquals(listOf<Int?>(1, null, null, null, null, null), drops.map { it.second })
         assertTrue(drops.all { it.first == folder })
@@ -818,7 +818,7 @@ class WorkspaceDropTargetTest {
         val work = personal.copy(key = personal.key.copy(userSerial = 10))
         val cells = mapOf(0 to CellContent.App(personal), 1 to CellContent.App(work))
         grid.bind(GridCanvas.DEFAULT, cells)
-        grid.reservedCellsMask = 1 shl 2
+        grid.reservedCellsMask = 1L shl 2
         grid.setWorkspacePadding(12, 8)
         layOut(grid)
         val first = requireNotNull(grid.findChildForCell(0))

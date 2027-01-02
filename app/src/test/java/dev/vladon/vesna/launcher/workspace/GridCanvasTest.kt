@@ -10,6 +10,15 @@ class GridCanvasTest {
     private val grid = GridCanvas.DEFAULT
 
     @Test
+    fun `maximum grid dimensions and capacity support cell 41`() {
+        val maxGrid = GridCanvas(6, 7)
+        assertEquals(6, maxGrid.columns)
+        assertEquals(7, maxGrid.rows)
+        assertEquals(42, maxGrid.capacity)
+        assertEquals(1L shl 41, maxGrid.rectangleMask(41, 1, 1))
+    }
+
+    @Test
     fun `empty grid places at cell zero`() {
         assertEquals(0, grid.firstFreeCell(emptySet()))
     }
@@ -51,7 +60,7 @@ class GridCanvasTest {
 
     @Test
     fun `rectangleMask validates bounds and spans`() {
-        assertEquals((1 shl 1) or (1 shl 2) or (1 shl 5) or (1 shl 6), grid.rectangleMask(1, 2, 2))
+        assertEquals((1L shl 1) or (1L shl 2) or (1L shl 5) or (1L shl 6), grid.rectangleMask(1, 2, 2))
         assertNull(grid.rectangleMask(grid.columns - 1, 2, 2))
         assertNull(grid.rectangleMask(grid.capacity - grid.columns, 2, 2))
         assertNull(grid.rectangleMask(-1, 1, 1))
@@ -122,7 +131,7 @@ class GridCanvasTest {
         val from = GridCanvas(4, 4)
         val to = GridCanvas(3, 4)
         val placements = mutableListOf(GridPlacement(1, false, 0, 4, 0f, 1.5f), GridPlacement(2, true, 0, 2))
-        val reserved = IntArray(MAX_WORKSPACE_PAGES).apply { this[0] = 1 shl 2 }
+        val reserved = LongArray(MAX_WORKSPACE_PAGES).apply { this[0] = 1L shl 2 }
         assertEquals(1, reflowWorkspaceGrid(from, to, 1, placements, reserved))
         val app = placements.single { it.id == 1L }
         val folder = placements.single { it.id == 2L }

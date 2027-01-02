@@ -53,7 +53,11 @@ data class DockLayout(
 }
 
 /** Visible cells and a bit per cell held by an unavailable shortcut on the same page. */
-internal data class WorkspaceLayout(val cells: Map<Int, CellContent>, val reservedCellsMask: Int)
+internal data class WorkspaceLayout(
+    val cells: Map<Int, CellContent>,
+    val reservedCellsMask: Long,
+    val widgets: List<WidgetEntity> = emptyList(),
+)
 
 /**
  * Pure projection of persisted layout items onto live apps. Unavailable apps
@@ -95,18 +99,19 @@ internal object WorkspaceResolver {
         artwork: Map<Long, Drawable> = emptyMap(),
     ): WorkspaceLayout {
         val cells = LinkedHashMap<Int, CellContent>()
-        var reservedCellsMask = 0
+        var reservedCellsMask = 0L
+        val pageWidgets = widgets.filter { it.pageId == pageId }.sortedBy { it.id }
         for (item in items) {
             if (item.container != Container.WORKSPACE) continue
             if (item.folderId != null || item.pageId != pageId) continue
             val cell = item.cellIndex
             val covered = grid.coveredCells(cell, item.exactX, item.exactY)
-            if (covered.isEmpty()) reservedCellsMask = -1
+            if (covered.isEmpty()) reservedCellsMask = -1L
             if (!grid.isValidCell(cell) || cells.containsKey(cell)) continue
             val app = appsByKey[item.key]
             for (coveredCell in covered) {
                 if (app == null || coveredCell != cell) {
-                    reservedCellsMask = reservedCellsMask or (1 shl coveredCell)
+                    reservedCellsMask = reservedCellsMask or (1L shl coveredCell)
                 }
             }
             if (app != null) {
@@ -117,27 +122,26 @@ internal object WorkspaceResolver {
             if (folder.container != Container.WORKSPACE) continue
             if (folder.pageId != pageId) continue
             val covered = grid.coveredCells(folder.cellIndex, folder.exactX, folder.exactY)
-            if (covered.isEmpty()) reservedCellsMask = -1
+            if (covered.isEmpty()) reservedCellsMask = -1L
             if (!grid.isValidCell(folder.cellIndex)) continue
             if (cells.containsKey(folder.cellIndex)) continue
             for (coveredCell in covered) {
                 if (coveredCell != folder.cellIndex) {
-                    reservedCellsMask = reservedCellsMask or (1 shl coveredCell)
+                    reservedCellsMask = reservedCellsMask or (1L shl coveredCell)
                 }
             }
             val members = items.count { it.folderId == folder.id }
             cells[folder.cellIndex] = CellContent.FolderCell(folder, members)
         }
-        for (widget in widgets) {
-            if (widget.pageId != pageId) continue
+        for (widget in pageWidgets) {
             // Reserve the whole page if the stored rectangle is invalid.
             reservedCellsMask = reservedCellsMask or
-                (grid.rectangleMask(widget.cellIndex, widget.spanX, widget.spanY) ?: -1)
+                (grid.rectangleMask(widget.cellIndex, widget.spanX, widget.spanY) ?: -1L)
             if (!grid.isValidCell(widget.cellIndex)) continue
             if (cells.containsKey(widget.cellIndex)) continue
             cells[widget.cellIndex] = CellContent.WidgetCell(widget)
         }
-        return WorkspaceLayout(cells, reservedCellsMask)
+        return WorkspaceLayout(cells, reservedCellsMask, pageWidgets)
     }
 
     private val folderMemberOrder = compareBy<WorkspaceItem> { it.cellIndex }.thenBy { it.id }

@@ -394,6 +394,8 @@ class WorkspaceRepositoryPagesTest {
             val created = List(MAX_WORKSPACE_PAGES - 1) { checkNotNull(repository.createPage()) }
 
             val pages = db.workspacePageDao().getAll()
+            assertEquals(9, MAX_WORKSPACE_PAGES)
+            assertEquals(9, pages.size)
             // Display order: the default page (rank 0) first, then creations in order.
             assertEquals(listOf(defaultId) + created, pages.map { it.id })
             assertEquals(List(MAX_WORKSPACE_PAGES) { it }, pages.map { it.rank })
@@ -614,7 +616,12 @@ class WorkspaceRepositoryPagesTest {
                 assertTrue(dock.all { DockPages.pageOf(it.cellIndex) == 0 })
                 assertTrue(repository.isSeeded())
                 assertEquals(true, db.workspaceStateDao().get()?.initialized)
-                assertFalse(repository.seedOrAdopt(apps))
+                var supplierCalls = 0
+                assertFalse(repository.seedOrAdopt(apps) {
+                    supplierCalls++
+                    emptyList()
+                })
+                assertEquals(0, supplierCalls)
                 assertEquals(rows.toSet(), db.workspaceItemDao().getAll().toSet())
             } finally {
                 db.close()
@@ -725,12 +732,12 @@ class WorkspaceRepositoryPagesTest {
             val hidden = controller.state.first {
                 it.activePageId == secondPageId && it.isWorkspaceEmpty && !it.canRemoveActivePage
             }
-            assertEquals(1 shl 1, hidden.reservedWorkspaceCellsMask)
+            assertEquals(1L shl 1, hidden.reservedWorkspaceCellsMask)
             assertFalse(repository.insertWorkspaceAt(apps[5], cell = 1, pageId = secondPageId))
 
             repository.removeAllForPackage(unavailable.key.packageName, unavailable.key.userSerial)
             val freed = controller.state.first { it.activePageId == secondPageId && it.canRemoveActivePage }
-            assertEquals(0, freed.reservedWorkspaceCellsMask)
+            assertEquals(0L, freed.reservedWorkspaceCellsMask)
             controller.removeEmptyWorkspacePage(secondPageId)
             val afterRemoval = controller.state.first { it.pageIds == listOf(DEFAULT_WORKSPACE_PAGE_ID) }
             assertEquals(DEFAULT_WORKSPACE_PAGE_ID, afterRemoval.activePageId)

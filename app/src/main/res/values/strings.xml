@@ -280,6 +280,10 @@
     <string name="settings_widget_corner_radius_value">%1$ddp</string>
     <string name="settings_widget_corner_radius_decrease">Decrease widget corner radius</string>
     <string name="settings_widget_corner_radius_increase">Increase widget corner radius</string>
+    <string name="settings_widget_overlap_placement">Allow overlap on placement</string>
+    <string name="settings_widget_overlap_placement_detail">When adding or moving a widget, allow it to cover app shortcuts, folders, or other widgets.</string>
+    <string name="settings_widget_overlap_resize">Allow overlap on resize</string>
+    <string name="settings_widget_overlap_resize_detail">When resizing a widget, allow it to cover app shortcuts, folders, or other widgets.</string>
     <string name="settings_padding_horizontal">Horizontal padding</string>
     <string name="settings_padding_vertical">Vertical padding</string>
     <string name="settings_padding_summary">%1$s × %2$s</string>
