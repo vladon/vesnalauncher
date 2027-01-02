@@ -96,6 +96,10 @@ internal class AppearancePreferences internal constructor(
         get() = prefs.getBoolean(SHOW_APP_NAMES, true)
         set(value) = prefs.edit { putBoolean(SHOW_APP_NAMES, value) }
 
+    var showUndoBar: Boolean
+        get() = prefs.getBoolean(SHOW_UNDO_BAR, true)
+        set(value) = prefs.edit { putBoolean(SHOW_UNDO_BAR, value) }
+
     // Pack changes must reach Home while Settings is foregrounded.
     fun registerIconPackListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
         prefs.registerOnSharedPreferenceChangeListener(listener)
@@ -143,6 +147,7 @@ internal class AppearancePreferences internal constructor(
         const val THEME_SCHEDULE_DAY = "theme_schedule_day"
         const val THEME_SCHEDULE_NIGHT = "theme_schedule_night"
         const val SHOW_APP_NAMES = "show_app_names"
+        const val SHOW_UNDO_BAR = "appearance_show_undo_bar"
         const val ICON_SHAPE = "icon_shape"
         const val PALETTE = "palette"
         const val PALETTE_CUSTOM_SEED = "palette_custom_seed"

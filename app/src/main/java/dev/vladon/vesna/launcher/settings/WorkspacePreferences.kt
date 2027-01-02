@@ -166,7 +166,8 @@ internal class WorkspacePreferences(
         DrawerPreferences.HIDDEN_APPS -> false
         LAYOUT_LOCKED, AUTO_RELOCK, PIN_NEW_APPS, HIDE_HOME_APP_NAMES, ICON_SCALE_PERCENT,
         HOME_BUTTON_MAIN_PAGE_ONLY, SWIPE_DOWN_NOTIFICATIONS_HAPTIC_ENABLED, "gesture_defaults_initialized",
-        AppearancePreferences.SHOW_APP_NAMES, AppearancePreferences.PALETTE, AppearancePreferences.PALETTE_CUSTOM_SEED,
+        AppearancePreferences.SHOW_APP_NAMES, AppearancePreferences.SHOW_UNDO_BAR,
+        AppearancePreferences.PALETTE, AppearancePreferences.PALETTE_CUSTOM_SEED,
         "notification_dots_enabled", "dock_visible", DockPreferences.DOCK_SHOW_LABELS -> true
         else -> key in GESTURE_BINDING_KEYS || SETTING_PREFIXES.any(key::startsWith)
     }

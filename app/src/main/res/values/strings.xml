@@ -548,6 +548,8 @@
     <string name="settings_palette_unavailable">Unavailable — using Vesna colors</string>
     <string name="settings_show_app_names">Show app names</string>
     <string name="settings_show_app_names_detail">On Home, in the dock, in the app drawer, and in folders</string>
+    <string name="settings_show_undo_bar">Show undo bar</string>
+    <string name="settings_show_undo_bar_detail">Show Undo after removing folders and widgets</string>
 
     <!-- Workspace / dock context menus -->
     <string name="menu_add_to_workspace">Add to workspace</string>
