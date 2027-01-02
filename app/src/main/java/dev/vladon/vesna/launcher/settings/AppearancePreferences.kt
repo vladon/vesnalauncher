@@ -79,7 +79,7 @@ internal class AppearancePreferences internal constructor(
     var palette: LauncherPalette
         get() {
             val saved = prefs.getString(PALETTE, null)
-            return LauncherPalette.entries.firstOrNull { it.preferenceValue == saved } ?: LauncherPalette.VESNA
+            return LauncherPalette.entries.firstOrNull { it.preferenceValue == saved } ?: LauncherPalette.SYSTEM
         }
         set(value) = prefs.edit { putString(PALETTE, value.preferenceValue) }
 

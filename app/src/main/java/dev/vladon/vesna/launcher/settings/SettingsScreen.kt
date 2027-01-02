@@ -1753,7 +1753,7 @@ private fun StyleTab(
     SettingsSwitch(R.string.settings_show_app_names, R.string.settings_show_app_names_detail, showAppNames, onShowAppNamesChange)
 }
 
-private val paletteChoices = listOf(LauncherPalette.VESNA, LauncherPalette.SYSTEM, LauncherPalette.WALLPAPER, LauncherPalette.CUSTOM, LauncherPalette.OCEAN, LauncherPalette.SUNSET)
+private val paletteChoices = listOf(LauncherPalette.SYSTEM, LauncherPalette.VESNA, LauncherPalette.WALLPAPER, LauncherPalette.CUSTOM, LauncherPalette.OCEAN, LauncherPalette.SUNSET)
 
 @Composable
 private fun PaletteChoiceRow(palette: LauncherPalette, onSelect: (LauncherPalette) -> Unit) {

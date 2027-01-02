@@ -36,7 +36,17 @@ internal enum class SettingsPage(private val path: String?, @StringRes val title
     val isPeerTab: Boolean get() = this == ROOT || this == STYLE
 
     companion object {
-        val styleEditors = entries.filter { it.styleSurface != null }
+        val styleEditors = listOf(
+            STYLE_SETTINGS,
+            STYLE_HOME,
+            STYLE_DRAWER,
+            STYLE_FOLDERS,
+            STYLE_POPUP,
+            STYLE_FEED,
+            STYLE_HOME_SEARCH,
+            STYLE_DRAWER_SEARCH,
+            STYLE_FEED_SEARCH,
+        )
 
         fun fromIntent(intent: Intent): SettingsPage {
             val link = intent.data

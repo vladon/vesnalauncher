@@ -40,12 +40,12 @@ class PaletteSourcesTest {
     }
 
     @Test
-    fun freshAndUpgradedInstallsDefaultToVesna() = isolated { context ->
+    fun freshAndUpgradedInstallsDefaultToSystem() = isolated { context ->
         val shared = context.getSharedPreferences("vesna_launcher", Context.MODE_PRIVATE)
-        assertEquals(LauncherPalette.VESNA, AppearancePreferences(shared).palette)
+        assertEquals(LauncherPalette.SYSTEM, AppearancePreferences(shared).palette)
         shared.edit().clear().putString(AppearancePreferences.THEME_MODE, ThemeMode.DARK.preferenceValue).commit()
         val upgraded = AppearancePreferences(shared)
-        assertEquals(LauncherPalette.VESNA, upgraded.palette)
+        assertEquals(LauncherPalette.SYSTEM, upgraded.palette)
         assertEquals(ThemeMode.DARK, upgraded.themeMode)
     }
 
@@ -61,14 +61,14 @@ class PaletteSourcesTest {
     }
 
     @Test
-    fun freshSettingsUseVesnaRolesInBothThemes() = isolated { context ->
+    fun freshSettingsUseSystemRolesInBothThemes() = isolated { context ->
         val appearance = AppearancePreferences(context)
-        assertEquals(LauncherPalette.VESNA, appearance.palette)
+        assertEquals(LauncherPalette.SYSTEM, appearance.palette)
         val style = SurfaceStylePreferences(context).get(StyleSurface.SETTINGS)
         val resolved = loadPalette(context, appearance.palette)
         for (dark in listOf(false, true)) {
             val colors = settingsBaseColors(dark, appearance.palette, resolved).withSettingsStyle(style)
-            val expected = if (dark) LauncherPalette.VESNA.darkScheme else LauncherPalette.VESNA.lightScheme
+            val expected = resolved.scheme(dark)
             assertEquals(expected.primary, colors.primary)
             assertEquals(expected.secondary, colors.secondary)
             assertEquals(expected.surface, colors.surface)

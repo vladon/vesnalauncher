@@ -130,7 +130,7 @@ class SettingsActivity : ComponentActivity() {
     private var iconShape by mutableStateOf(IconShapeMode.SYSTEM)
     private var iconPack by mutableStateOf(AppearancePreferences.SYSTEM_ICON_PACK)
     private var iconPackOptions by mutableStateOf<List<IconPackInfo>>(emptyList())
-    private var palette by mutableStateOf(LauncherPalette.VESNA)
+    private var palette by mutableStateOf(LauncherPalette.SYSTEM)
     private var resolvedPalette by mutableStateOf<ResolvedPalette?>(null)
     private var paletteRevision by mutableIntStateOf(0)
     private val wallpaperManager by lazy { getSystemService(WallpaperManager::class.java) }
