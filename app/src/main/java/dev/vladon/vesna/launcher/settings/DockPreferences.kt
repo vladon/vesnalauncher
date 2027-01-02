@@ -3,6 +3,7 @@ package dev.vladon.vesna.launcher.settings
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.core.content.edit
+import dev.vladon.vesna.launcher.workspace.DockPages
 
 internal data class DockBackgroundStyle(
     val enabled: Boolean = false,
@@ -43,6 +44,29 @@ internal class DockPreferences internal constructor(
     var showLabels: Boolean
         get() = prefs.getBoolean(DOCK_SHOW_LABELS, false)
         set(value) = prefs.edit { putBoolean(DOCK_SHOW_LABELS, value) }
+
+    var infiniteScroll: Boolean
+        get() = prefs.getBoolean(INFINITE_SCROLL, false)
+        set(value) = prefs.edit { putBoolean(INFINITE_SCROLL, value) }
+
+    var displayAsOverlay: Boolean
+        get() = prefs.getBoolean(DISPLAY_AS_OVERLAY, false)
+        set(value) = prefs.edit { putBoolean(DISPLAY_AS_OVERLAY, value) }
+
+    var autoCloseAfterLaunch: Boolean
+        get() = prefs.getBoolean(AUTO_CLOSE_AFTER_LAUNCH, false)
+        set(value) = prefs.edit { putBoolean(AUTO_CLOSE_AFTER_LAUNCH, value) }
+
+    var rememberPosition: Boolean
+        get() = prefs.getBoolean(REMEMBER_POSITION, false)
+        set(value) = prefs.edit {
+            putBoolean(REMEMBER_POSITION, value)
+            if (!value) remove(DOCK_REMEMBERED_PAGE)
+        }
+
+    var rememberedPage: Int
+        get() = prefs.getInt(DOCK_REMEMBERED_PAGE, 0).coerceIn(0, DockPages.MAX_PAGES - 1)
+        set(value) = prefs.edit { putInt(DOCK_REMEMBERED_PAGE, value.coerceIn(0, DockPages.MAX_PAGES - 1)) }
 
     var padding: DockPadding
         get() {
@@ -134,6 +158,11 @@ internal class DockPreferences internal constructor(
         private const val BACKGROUND_PADDING = BACKGROUND_KEY_PREFIX + "padding"
         private const val DOCK_VISIBLE = "dock_visible"
         const val DOCK_SHOW_LABELS = "dock_show_labels"
+        const val INFINITE_SCROLL = "dock_infinite_scroll"
+        const val DISPLAY_AS_OVERLAY = "dock_display_as_overlay"
+        const val AUTO_CLOSE_AFTER_LAUNCH = "dock_auto_close_after_launch"
+        const val REMEMBER_POSITION = "dock_remember_position"
+        private const val DOCK_REMEMBERED_PAGE = "dock_remembered_page"
         const val ICON_SCALE_PERCENT = "dock_icon_scale_percent"
         const val FOLLOWS_HOME_ICON_SCALE = "dock_icon_follows_home_icon_scale"
     }

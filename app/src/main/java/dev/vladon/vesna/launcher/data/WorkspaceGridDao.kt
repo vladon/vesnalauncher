@@ -6,6 +6,7 @@ import androidx.room.Entity
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Upsert
+import dev.vladon.vesna.launcher.workspace.DockPages
 import kotlinx.coroutines.flow.Flow
 
 /** The optional row stores the grid selected by the user; absence means the default. */
@@ -16,7 +17,7 @@ internal data class WorkspaceGridEntity(
     val rowCount: Int,
     @ColumnInfo(defaultValue = "0") val subgrid: Boolean = false,
     @ColumnInfo(defaultValue = "5") val dockCapacity: Int = 5,
-    @ColumnInfo(defaultValue = "2") val dockPageCount: Int = 2,
+    @ColumnInfo(defaultValue = "2") val dockPageCount: Int = DockPages.DEFAULT_PAGE_COUNT,
 )
 
 @Dao

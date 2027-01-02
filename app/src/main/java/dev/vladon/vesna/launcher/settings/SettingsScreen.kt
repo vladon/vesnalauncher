@@ -1024,6 +1024,7 @@ internal fun SettingsScreen(
                                                     DockPageCountSettings(dockPageCount, onDockPageCountChanged, modifier, highlighted)
                                                 }
                                             }
+                                            DockAdvancedSettings(searchTarget)
                                         }
                                     }
                                 }
@@ -1327,6 +1328,10 @@ private fun SettingsDirectory(
                     SearchEntry(SettingsPage.DOCK, R.string.settings_dock_padding, R.string.settings_dock_padding_detail),
                     SearchEntry(SettingsPage.DOCK, R.string.settings_dock_capacity, R.string.settings_dock_capacity_detail),
                     SearchEntry(SettingsPage.DOCK, R.string.settings_dock_pages, R.string.settings_dock_pages_detail),
+                    SearchEntry(SettingsPage.DOCK, R.string.settings_dock_infinite_scroll, R.string.settings_dock_infinite_scroll_detail),
+                    SearchEntry(SettingsPage.DOCK, R.string.settings_dock_overlay, R.string.settings_dock_overlay_detail),
+                    SearchEntry(SettingsPage.DOCK, R.string.settings_dock_auto_close, R.string.settings_dock_auto_close_detail),
+                    SearchEntry(SettingsPage.DOCK, R.string.settings_dock_remember_position, R.string.settings_dock_remember_position_detail),
                     SearchEntry(SettingsPage.APPEARANCE, R.string.settings_home_orientation, R.string.settings_home_orientation_detail),
                     SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_hide_home_app_names, R.string.settings_hide_home_app_names_detail),
                     SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_page_loop, R.string.settings_page_loop_detail),
@@ -3453,6 +3458,46 @@ private fun DockPageCountSettings(
     highlighted: Boolean = false,
 ) {
     DockCountSetting(pageCount, 1, DockPages.MAX_PAGES, R.string.settings_dock_pages, R.string.settings_dock_pages_value, false, onPageCountChanged, modifier, highlighted)
+}
+
+@Composable
+private fun DockAdvancedSettings(searchTarget: Int?) {
+    val context = LocalContext.current.applicationContext
+    val dock = remember(context) { DockPreferences(context) }
+    val workspace = remember(context) { WorkspacePreferences(context) }
+    var infiniteScroll by remember { mutableStateOf(dock.infiniteScroll) }
+    var overlay by remember { mutableStateOf(dock.displayAsOverlay) }
+    var autoClose by remember { mutableStateOf(dock.autoCloseAfterLaunch) }
+    var rememberPosition by remember { mutableStateOf(dock.rememberPosition) }
+    val toggleDockGestureAvailable = remember(workspace) {
+        workspace.homeButtonBinding == GestureAction.TOGGLE_DOCK ||
+            GestureId.ALL.any { workspace.gestureBinding(it) == GestureAction.TOGGLE_DOCK }
+    }
+    HomeSettingsSection(R.string.settings_dock_advanced)
+    SearchTarget(searchTarget == R.string.settings_dock_infinite_scroll) {
+        SettingsSwitch(R.string.settings_dock_infinite_scroll, R.string.settings_dock_infinite_scroll_detail, infiniteScroll, {
+            dock.infiniteScroll = it
+            infiniteScroll = it
+        })
+    }
+    SearchTarget(searchTarget == R.string.settings_dock_overlay) {
+        SettingsSwitch(R.string.settings_dock_overlay, R.string.settings_dock_overlay_detail, overlay, {
+            dock.displayAsOverlay = it
+            overlay = it
+        })
+    }
+    SearchTarget(searchTarget == R.string.settings_dock_auto_close) {
+        SettingsSwitch(R.string.settings_dock_auto_close, R.string.settings_dock_auto_close_detail, autoClose, {
+            dock.autoCloseAfterLaunch = it
+            autoClose = it
+        }, enabled = toggleDockGestureAvailable)
+    }
+    SearchTarget(searchTarget == R.string.settings_dock_remember_position) {
+        SettingsSwitch(R.string.settings_dock_remember_position, R.string.settings_dock_remember_position_detail, rememberPosition, {
+            dock.rememberPosition = it
+            rememberPosition = it
+        })
+    }
 }
 
 @Composable

@@ -10,6 +10,7 @@ import dev.vladon.vesna.launcher.data.FolderEntity
 import dev.vladon.vesna.launcher.data.LauncherDatabase
 import dev.vladon.vesna.launcher.data.WidgetEntity
 import dev.vladon.vesna.launcher.data.WorkspacePageEntity
+import dev.vladon.vesna.launcher.data.WorkspaceGridEntity
 import dev.vladon.vesna.launcher.data.toDomain
 import dev.vladon.vesna.launcher.platform.AppDiscovery
 import dev.vladon.vesna.launcher.platform.AppLauncher
@@ -226,6 +227,7 @@ class WorkspaceRepositoryPagesTest {
             db.workspaceItemDao().deleteById(row.id)
             val apps = List(6) { n -> LauncherApp(AppKey("qa.seed$n", "Main"), "Seed $n", null) }
             assertTrue(repository.seedOrAdopt(apps))
+            assertEquals(DockPages.DEFAULT_PAGE_COUNT, db.workspaceGridDao().get()?.dockPageCount)
             val items = db.workspaceItemDao().getAll().map { it.toDomain() }
             val workspaceItems = items.filter { it.container == Container.WORKSPACE }
             val dockItems = items.filter { it.container == Container.DOCK }
@@ -662,6 +664,7 @@ class WorkspaceRepositoryPagesTest {
         val discovery = CountingDiscovery(apps)
         val scope = CoroutineScope(Job() + Dispatchers.Unconfined)
         try {
+            db.workspaceGridDao().set(WorkspaceGridEntity(columnCount = 4, rowCount = 5, dockCapacity = 4, dockPageCount = 2))
             val repository = WorkspaceRepository(db.workspaceItemDao(), db, db.folderDao(), prefs)
             val controller = LauncherController(
                 scope,

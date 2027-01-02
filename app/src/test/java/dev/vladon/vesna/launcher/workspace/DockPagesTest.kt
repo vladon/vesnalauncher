@@ -7,8 +7,10 @@ import org.junit.Test
 class DockPagesTest {
 
     @Test
-    fun defaultGeometryHasTwoPages() {
-        assertEquals(8, DockPages.totalCapacity(4))
+    fun defaultGeometryStartsWithOnePageAndCanExpand() {
+        assertEquals(1, DockPages.DEFAULT_PAGE_COUNT)
+        assertEquals(4, DockPages.totalCapacity(4))
+        assertEquals(8, DockPages.totalCapacity(4, 2))
         assertEquals(20, DockPages.totalCapacity(4, 5))
         for (pages in 1..5) {
             assertEquals(4 * pages, DockPages.totalCapacity(4, pages))

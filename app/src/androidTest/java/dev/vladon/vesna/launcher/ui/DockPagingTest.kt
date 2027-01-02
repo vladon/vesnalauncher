@@ -77,6 +77,7 @@ class DockPagingTest {
     fun emptySecondPageRemainsReachable() {
         val pins = (1L..2L).map { DockPin(it, LauncherApp(AppKey("qa.empty$it", "Main"), "Pin $it")) }
         withDock(pins, capacity = 5, direction = View.LAYOUT_DIRECTION_LTR) { dock ->
+            dock.pageCount = 2
             swipe(dock, fromX = dock.width - 4f, toX = 4f, y = dock.height / 2f)
             assertEquals(1, dock.currentPage)
             assertEquals(1, dock.childCount)
@@ -107,6 +108,20 @@ class DockPagingTest {
             swipe(dock, fromX = 4f, toX = dock.width - 4f, y = dock.height / 2f)
             assertEquals("A rightward sweep returns to the first page", 0, dock.currentPage)
             assertEquals(2, dock.childCount)
+        }
+    }
+
+    @Test
+    fun wraparoundPagesAtBothEdgesInPortraitRtlAndLandscape() {
+        val pins = (1L..3L).map { DockPin(it, LauncherApp(AppKey("qa.wrap$it", "Main"), "Pin $it")) }
+        withDock(pins, capacity = 2, direction = View.LAYOUT_DIRECTION_LTR) { dock ->
+            assertPageEdges(dock)
+        }
+        withDock(pins, capacity = 2, direction = View.LAYOUT_DIRECTION_RTL) { dock ->
+            assertPageEdges(dock)
+        }
+        withDock(pins, capacity = 2, direction = View.LAYOUT_DIRECTION_LTR, landscape = true) { dock ->
+            assertPageEdges(dock)
         }
     }
 
@@ -692,6 +707,57 @@ class DockPagingTest {
         assertEquals(slot, dock.slotAtLocal(x, y))
     }
 
+    private fun assertPageEdges(dock: DockView) {
+        assertEquals(2, dock.pageCount)
+        dock.infiniteScroll = false
+        sweepPage(dock, forward = true)
+        sweepPage(dock, forward = true)
+        assertEquals(1, dock.currentPage)
+        sweepPage(dock, forward = false)
+        sweepPage(dock, forward = false)
+        assertEquals(0, dock.currentPage)
+
+        dock.infiniteScroll = true
+        dock.showPage(2)
+        assertEquals("Infinite scrolling must not affect programmatic upper clamping", 1, dock.currentPage)
+        dock.showPage(-1)
+        assertEquals("Infinite scrolling must not affect programmatic lower clamping", 0, dock.currentPage)
+        sweepPage(dock, forward = false)
+        assertEquals(1, dock.currentPage)
+        sweepPage(dock, forward = false)
+        assertEquals(0, dock.currentPage)
+        sweepPage(dock, forward = true)
+        assertEquals(1, dock.currentPage)
+        sweepPage(dock, forward = true)
+        assertEquals(0, dock.currentPage)
+
+        dock.pageCount = 1
+        sweepPage(dock, forward = true)
+        assertEquals(0, dock.currentPage)
+        sweepPage(dock, forward = false)
+        assertEquals(0, dock.currentPage)
+    }
+
+    private fun sweepPage(dock: DockView, forward: Boolean) {
+        if (dock.landscapeRail) {
+            val fromY = if (forward) 4f else dock.height - 4f
+            val toY = if (forward) dock.height - 4f else 4f
+            val x = dock.width / 2f
+            dispatch(dock, MotionEvent.ACTION_DOWN, x, fromY)
+            val steps = 6
+            for (step in 1..steps) {
+                val y = fromY + (toY - fromY) * step / steps
+                dispatch(dock, MotionEvent.ACTION_MOVE, x, y)
+            }
+            dispatch(dock, MotionEvent.ACTION_UP, x, toY)
+        } else {
+            val fromRight = forward.xor(dock.layoutDirection == View.LAYOUT_DIRECTION_RTL)
+            val fromX = if (fromRight) dock.width - 4f else 4f
+            val toX = if (fromRight) 4f else dock.width - 4f
+            swipe(dock, fromX, toX, dock.height / 2f)
+        }
+    }
+
     private fun withDock(
         pins: List<DockPin>,
         capacity: Int,
@@ -708,6 +774,7 @@ class DockPagingTest {
                     setPadding(7, 0, 19, 0)
                     this.capacity = capacity
                     landscapeRail = landscape
+                    pageCount = 2
                     bind(pins.map { dev.vladon.vesna.launcher.workspace.DockEntry.App(it) })
                 }
                 layOut(dock)

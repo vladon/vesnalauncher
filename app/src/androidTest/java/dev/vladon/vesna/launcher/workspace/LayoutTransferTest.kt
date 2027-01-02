@@ -101,6 +101,53 @@ class LayoutTransferTest {
     }, folders, pins, dockCapacity = 5, dockPageCount = 2)
 
     @Test
+    fun legacyMissingDockGeometryKeepsPageTwoPinsAcrossRestartAndExport() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val databaseName = "legacy-dock-${java.util.UUID.randomUUID()}.db"
+        val prefsKey = "legacy-dock-${java.util.UUID.randomUUID()}"
+        val prefs = context.getSharedPreferences(prefsKey, Context.MODE_PRIVATE)
+        try {
+            val first = Room.databaseBuilder(context, LauncherDatabase::class.java, databaseName)
+                .addCallback(LauncherDatabase.DEFAULT_PAGE_SEED_CALLBACK)
+                .allowMainThreadQueries()
+                .build()
+            val folderId: Long
+            try {
+                first.workspaceStateDao().set(WorkspaceStateEntity(seeded = true, initialized = true))
+                first.workspaceItemDao().insert(WorkspaceItemEntity(
+                    packageName = "qa.dock", className = "qa.dock.Main", container = "DOCK", cellIndex = 8,
+                ))
+                folderId = first.folderDao().insert(FolderEntity(title = "Empty", container = "DOCK", pageId = null, cellIndex = 9))
+                assertNull(first.workspaceGridDao().get())
+            } finally {
+                first.close()
+            }
+
+            val reopened = Room.databaseBuilder(context, LauncherDatabase::class.java, databaseName)
+                .allowMainThreadQueries()
+                .build()
+            try {
+                assertNull(reopened.workspaceGridDao().get())
+                val reopenedRepo = WorkspaceRepository(
+                    reopened.workspaceItemDao(), reopened, reopened.folderDao(), prefs,
+                    targetStore, personalProfileSerial = { 0L },
+                )
+                val exported = reopenedRepo.exportLayout()
+                assertEquals(2, exported.dockPageCount)
+                assertTrue(exported.dock.mapNotNull { it.slot }.containsAll(listOf(8, 9)))
+                assertTrue(exported.dock.any { it is DockFolderSnapshot && it.folderIndex == 0 })
+                assertTrue(exported.dock.any { it is DockPinSnapshot && it.slot == 8 })
+                assertEquals(folderId, reopened.folderDao().getAll().single().id)
+            } finally {
+                reopened.close()
+            }
+        } finally {
+            context.deleteDatabase(databaseName)
+            context.deleteSharedPreferences(prefsKey)
+        }
+    }
+
+    @Test
     fun folderActionsRoundTripAndWorkTargetsDoNotLeaveTheDevice() = runBlocking {
         val folderId = db.folderDao().insert(FolderEntity(
             title = "Tools", cellIndex = 9, pageId = 1, swipeToOpen = true,
