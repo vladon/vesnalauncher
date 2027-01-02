@@ -473,6 +473,7 @@
     <string name="settings_drawer_app_shown">Видно при просмотре</string>
     <string name="settings_appearance">Внешний вид и оформление</string>
     <string name="settings_appearance_detail">Настройки значков, всплывающего меню и строки состояния</string>
+    <string name="settings_appearance_search_alias">внешний вид</string>
     <string name="settings_about">О приложении</string>
     <string name="settings_about_detail">Версия, лицензия и исходный код</string>
     <string name="settings_search">Поиск по настройкам</string>

@@ -467,6 +467,7 @@
     <string name="settings_drawer_app_shown">Visible in browsing</string>
     <string name="settings_appearance">Look &amp; feel</string>
     <string name="settings_appearance_detail">Icon preferences, popup menu, and notification bar options</string>
+    <string name="settings_appearance_search_alias">appearance</string>
     <string name="settings_about">About</string>
     <string name="settings_about_detail">Version, license, and source code</string>
     <string name="settings_search">Search settings</string>
