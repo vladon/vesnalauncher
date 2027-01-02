@@ -16,6 +16,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import dev.vladon.vesna.launcher.R
 import dev.vladon.vesna.launcher.apps.LauncherApp
+import dev.vladon.vesna.launcher.settings.AnimationPolicy
 import dev.vladon.vesna.launcher.settings.DockPadding
 import dev.vladon.vesna.launcher.settings.WorkspacePadding
 import dev.vladon.vesna.launcher.settings.LabelFont
@@ -461,15 +462,24 @@ class DockView @JvmOverloads constructor(
             if (landscapeRail) forward else if (layoutDirection == LAYOUT_DIRECTION_RTL) !forward else forward
         } ?: (if (landscapeRail) target < previous
             else if (layoutDirection == LAYOUT_DIRECTION_RTL) target < previous else target > previous)
-        val offset = (if (cameFromEnd) 1 else -1) * (if (landscapeRail) height else width) / 4f
-        for (index in 0 until childCount) {
-            val tile = getChildAt(index)
-            if (landscapeRail) {
-                tile.translationY = offset
-                tile.animate().translationY(0f).setDuration(PAGE_ANIMATION_MS).start()
-            } else {
-                tile.translationX = offset
-                tile.animate().translationX(0f).setDuration(PAGE_ANIMATION_MS).start()
+        if (AnimationPolicy.isEnabled(context)) {
+            val offset = (if (cameFromEnd) 1 else -1) * (if (landscapeRail) height else width) / 4f
+            for (index in 0 until childCount) {
+                val tile = getChildAt(index)
+                if (landscapeRail) {
+                    tile.translationY = offset
+                    tile.animate().translationY(0f).setDuration(PAGE_ANIMATION_MS).start()
+                } else {
+                    tile.translationX = offset
+                    tile.animate().translationX(0f).setDuration(PAGE_ANIMATION_MS).start()
+                }
+            }
+        } else {
+            for (index in 0 until childCount) {
+                val tile = getChildAt(index)
+                tile.animate().cancel()
+                tile.translationX = 0f
+                tile.translationY = 0f
             }
         }
     }

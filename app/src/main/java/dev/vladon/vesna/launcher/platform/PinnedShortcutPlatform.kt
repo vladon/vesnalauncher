@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.LauncherApps
 import android.content.pm.ShortcutInfo
 import android.content.res.Resources
+import android.os.Bundle
 import android.os.Build
 import android.os.Process
 import android.os.UserHandle
@@ -31,7 +32,7 @@ internal interface PinnedShortcutPlatform {
     fun descriptor(shortcut: PinnedShortcut, key: AppKey, parent: LauncherApp): LauncherApp?
     fun cached(key: AppKey, label: String, parent: LauncherApp): LauncherApp?
     fun pin(publisher: ShortcutPublisher, ids: List<String>)
-    fun launch(key: AppKey): Boolean
+    fun launch(key: AppKey, options: Bundle? = null): Boolean
     fun pinnedPublishers(): Set<ShortcutPublisher>
 }
 
@@ -94,11 +95,11 @@ internal class AndroidPinnedShortcutPlatform(private val context: Context) : Pin
         service.pinShortcuts(publisher.packageName, ids, user)
     }
 
-    override fun launch(key: AppKey): Boolean {
+    override fun launch(key: AppKey, options: Bundle?): Boolean {
         val service = launcher ?: return false
         val user = user(key.userSerial) ?: return false
         val id = key.shortcutId ?: return false
-        service.startShortcut(key.packageName, id, null, null, user)
+        service.startShortcut(key.packageName, id, null, options, user)
         return true
     }
 

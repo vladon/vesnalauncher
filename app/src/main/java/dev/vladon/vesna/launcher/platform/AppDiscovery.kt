@@ -12,6 +12,7 @@ import android.content.pm.LauncherApps
 import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
 import android.os.Build
+import android.os.Bundle
 import android.os.Process
 import android.os.UserManager
 import dev.vladon.vesna.launcher.apps.AppKey
@@ -288,9 +289,9 @@ class AppLauncher private constructor(
      * leave the app installed (for example a locked work profile) also return false
      * without crashing, but the list itself is still correct.
      */
-    fun launch(app: LauncherApp): Boolean {
+    fun launch(app: LauncherApp, options: Bundle? = null): Boolean {
         if (app.key.className.startsWith(LAUNCHER_ACTION_PREFIX)) return false
-        if (app.key.legacyId == null && app.key.shortcutId != null) return shortcuts.launch(app.key)
+        if (app.key.legacyId == null && app.key.shortcutId != null) return shortcuts.launch(app.key, options)
         if (app.key.userSerial !in dev.vladon.vesna.launcher.data.drawerProfileAccess(appContext, setOf(app.key.userSerial)).availableSerials) return false
         if (app.key.legacyId != null) {
             if (!app.legacyReady) return false
@@ -308,7 +309,7 @@ class AppLauncher private constructor(
                 } catch (_: java.net.URISyntaxException) {
                     return false
                 }
-                return tryStart { appContext.startActivity(intent) }
+                return tryStart { appContext.startActivity(intent, options) }
             } catch (_: SecurityException) {
                 return false
             } catch (_: IllegalStateException) {
@@ -328,16 +329,16 @@ class AppLauncher private constructor(
             }
             if (!appContext.canPinScreen(activity)) return false
             return tryStart {
-                appContext.startActivity(Intent().setComponent(component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                appContext.startActivity(Intent().setComponent(component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), options)
             }
         }
         return tryStart {
             if (app.key.userSerial == userManager.getSerialNumberForUser(Process.myUserHandle())) {
-                appContext.startActivity(mainProfileIntent(app))
+                appContext.startActivity(mainProfileIntent(app), options)
             } else {
                 val launcher = launcherApps ?: return false
                 val user = userManager.getUserForSerialNumber(app.key.userSerial) ?: return false
-                launcher.startMainActivity(ComponentName(app.key.packageName, app.key.className), user, null, null)
+                launcher.startMainActivity(ComponentName(app.key.packageName, app.key.className), user, null, options)
             }
         }
     }

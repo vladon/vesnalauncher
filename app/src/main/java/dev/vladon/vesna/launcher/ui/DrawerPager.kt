@@ -1,11 +1,9 @@
 package dev.vladon.vesna.launcher.ui
 
-import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Rect
 import android.os.Bundle
-import android.provider.Settings
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
@@ -24,6 +22,7 @@ import dev.vladon.vesna.launcher.apps.AppKey
 import dev.vladon.vesna.launcher.settings.DrawerLabelStyle
 import dev.vladon.vesna.launcher.settings.DrawerPreferences
 import dev.vladon.vesna.launcher.settings.PageTransition
+import dev.vladon.vesna.launcher.settings.AnimationPolicy
 import kotlin.math.abs
 
 /** Each RecyclerView item is a viewport-sized page of drawer entries. */
@@ -53,9 +52,7 @@ internal class DrawerPager(context: Context, attrs: AttributeSet) : RecyclerView
     }
 
     fun applyPaging(preferences: DrawerPreferences) {
-        val effect = if (!ValueAnimator.areAnimatorsEnabled() ||
-            Settings.Secure.getInt(context.contentResolver, "accessibility_remove_animations", 0) == 1
-        ) PageTransition.NONE else preferences.pageTransition
+        val effect = if (AnimationPolicy.isEnabled(context)) preferences.pageTransition else PageTransition.NONE
         if (transition != effect) {
             transition = effect
             updateEffects(0)

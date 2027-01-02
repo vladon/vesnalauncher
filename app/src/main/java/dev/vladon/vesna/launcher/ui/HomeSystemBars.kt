@@ -34,6 +34,7 @@ internal class HomeSystemBars(
     private val wallpaper = activity.getSystemService(WallpaperManager::class.java)
     private val shared = activity.getSharedPreferences("vesna_launcher", Context.MODE_PRIVATE)
     private val scrim = SystemBarScrim(activity)
+    private val wallpaperShade = WallpaperShadeView(activity)
     private val originalStatusContrast = Build.VERSION.SDK_INT >= 29 && window.isStatusBarContrastEnforced
     private val originalNavigationContrast = Build.VERSION.SDK_INT >= 29 && window.isNavigationBarContrastEnforced
     private var active = false
@@ -48,7 +49,9 @@ internal class HomeSystemBars(
         if (active && (key == null || key == AppearancePreferences.SHOW_NOTIFICATION_BAR ||
                 key == AppearancePreferences.TRANSPARENT_NOTIFICATION_BAR ||
                 key == AppearancePreferences.TRANSPARENT_NAVIGATION_BAR ||
-                key == AppearancePreferences.DARK_STATUS_ICONS)) apply()
+                key == AppearancePreferences.DARK_STATUS_ICONS ||
+                key == AppearancePreferences.HOME_TOP_SHADOW ||
+                key == AppearancePreferences.HOME_BOTTOM_SHADOW)) apply()
     }
     private val wallpaperListener = if (Build.VERSION.SDK_INT >= 27) {
         WallpaperManager.OnColorsChangedListener { _, which ->
@@ -59,6 +62,7 @@ internal class HomeSystemBars(
 
     init {
         scrim.translationZ = root.findViewById<View>(R.id.drawer).elevation + activity.resources.displayMetrics.density
+        root.addView(wallpaperShade, 0, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         root.addView(scrim, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         shared.registerOnSharedPreferenceChangeListener(preferenceListener)
         if (Build.VERSION.SDK_INT >= 27 && wallpaperListener != null) {
@@ -150,6 +154,12 @@ internal class HomeSystemBars(
                 if (surfaceIsDrawer) lightSurface else wallpaperSupportsDarkText()
         }
         val darkNavigation = transparentNavigation && surfaceIsDrawer && lightSurface
+        wallpaperShade.setShadows(
+            preferences.homeTopShadow,
+            preferences.homeBottomShadow,
+            if (darkStatus) Color.WHITE else Color.BLACK,
+            if (darkNavigation) Color.WHITE else Color.BLACK,
+        )
         val statusColor = when {
             !transparentStatus -> if (darkStatus) Color.WHITE else Color.BLACK
             explicitIcons && preferences.darkStatusIcons == DarkStatusIcons.ON -> 0xC0FFFFFF.toInt()

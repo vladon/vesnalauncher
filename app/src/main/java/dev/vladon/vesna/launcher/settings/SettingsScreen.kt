@@ -1,12 +1,10 @@
 package dev.vladon.vesna.launcher.settings
 
-import android.animation.ValueAnimator
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.os.Build
-import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -327,6 +325,8 @@ internal fun SettingsScreen(
     onShowAppNamesChanged: (Boolean) -> Unit,
     layoutLocked: Boolean,
     onLayoutLockedChanged: (Boolean) -> Unit,
+    showHomeDragTargets: Boolean = false,
+    onShowHomeDragTargetsChanged: (Boolean) -> Unit = {},
     drawerOpening: DrawerOpening,
     onDrawerOpeningChanged: (DrawerOpening) -> Unit,
     autoRelock: Boolean,
@@ -349,10 +349,18 @@ internal fun SettingsScreen(
     onSearchBarPlacementChanged: (HomeSearchBarPlacement) -> Unit,
     pageTransition: PageTransition,
     onPageTransitionChanged: (PageTransition) -> Unit,
+    reduceMotion: Boolean = false,
+    onReduceMotionChanged: (Boolean) -> Unit = {},
+    appLaunchAnimation: AppLaunchAnimation = AppLaunchAnimation.SYSTEM,
+    onAppLaunchAnimationChanged: (AppLaunchAnimation) -> Unit = {},
     pageLoop: Boolean,
     onPageLoopChanged: (Boolean) -> Unit,
     wallpaperScroll: WallpaperScroll,
     onWallpaperScrollChanged: (WallpaperScroll) -> Unit,
+    wallpaperTopShadow: Boolean = false,
+    onWallpaperTopShadowChanged: (Boolean) -> Unit = {},
+    wallpaperBottomShadow: Boolean = false,
+    onWallpaperBottomShadowChanged: (Boolean) -> Unit = {},
     gestureBindings: Map<GestureId, GestureAction>,
     onGestureBindingChanged: (GestureId, GestureAction) -> Unit,
     pageIndicator: PageIndicator,
@@ -925,6 +933,14 @@ internal fun SettingsScreen(
                                             WallpaperScrollRow(wallpaperScroll, onWallpaperScrollChanged)
                                         }
                                         Spacer(Modifier.height(8.dp))
+                                        SearchTarget(searchTarget == R.string.settings_wallpaper_top_shadow) {
+                                            SettingsSwitch(R.string.settings_wallpaper_top_shadow, R.string.settings_wallpaper_top_shadow_detail, wallpaperTopShadow, onWallpaperTopShadowChanged)
+                                        }
+                                        Spacer(Modifier.height(8.dp))
+                                        SearchTarget(searchTarget == R.string.settings_wallpaper_bottom_shadow) {
+                                            SettingsSwitch(R.string.settings_wallpaper_bottom_shadow, R.string.settings_wallpaper_bottom_shadow_detail, wallpaperBottomShadow, onWallpaperBottomShadowChanged)
+                                        }
+                                        Spacer(Modifier.height(8.dp))
                                         SearchTarget(searchTarget == R.string.settings_widget_corner_radius) {
                                             WidgetCornerRadiusSetting(widgetCornerRadiusDp, onWidgetCornerRadiusChanged)
                                         }
@@ -935,6 +951,14 @@ internal fun SettingsScreen(
                                         Spacer(Modifier.height(8.dp))
                                         SearchTarget(searchTarget == R.string.settings_widget_overlap_resize) {
                                             SettingsSwitch(R.string.settings_widget_overlap_resize, R.string.settings_widget_overlap_resize_detail, widgetOverlapOnResize, onWidgetOverlapOnResizeChanged)
+                                        }
+                                        HomeSettingsSection(R.string.settings_motion, divider = true)
+                                        SearchTarget(searchTarget == R.string.settings_reduce_motion) {
+                                            SettingsSwitch(R.string.settings_reduce_motion, R.string.settings_reduce_motion_detail, reduceMotion, onReduceMotionChanged)
+                                        }
+                                        Spacer(Modifier.height(8.dp))
+                                        SearchTarget(searchTarget == R.string.settings_app_launch_animation) {
+                                            AppLaunchAnimationRow(appLaunchAnimation, onAppLaunchAnimationChanged)
                                         }
                                         Spacer(Modifier.height(8.dp))
                                         SearchTarget(searchTarget == R.string.settings_page_transition) {
@@ -950,6 +974,13 @@ internal fun SettingsScreen(
                                         }
                                         Spacer(Modifier.height(8.dp))
                                         HomeSettingsSection(R.string.settings_section_other, divider = true)
+                                        SearchTarget(searchTarget == R.string.settings_drag_targets) {
+                                            SettingsSwitch(
+                                                R.string.settings_drag_targets, R.string.settings_drag_targets_detail,
+                                                showHomeDragTargets, onShowHomeDragTargetsChanged,
+                                            )
+                                        }
+                                        Spacer(Modifier.height(4.dp))
                                         SearchTarget(searchTarget == R.string.settings_lock_layout) {
                                             SettingsSwitch(
                                                 R.string.settings_lock_layout, R.string.settings_lock_layout_detail,
@@ -1318,6 +1349,8 @@ private fun SettingsDirectory(
                     SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_widget_corner_radius, R.string.settings_widget_corner_radius_detail),
                     SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_widget_overlap_placement, R.string.settings_widget_overlap_placement_detail),
                     SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_widget_overlap_resize, R.string.settings_widget_overlap_resize_detail),
+                    SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_reduce_motion, R.string.settings_reduce_motion_detail),
+                    SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_app_launch_animation, R.string.settings_app_launch_animation_detail),
                     SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_page_transition, R.string.settings_page_transition_detail),
                     SearchEntry(SettingsPage.FOLDERS, R.string.settings_folder_paging, R.string.settings_folder_paging_detail),
                     SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_search_bar, R.string.settings_directory_search_detail),
@@ -1346,6 +1379,7 @@ private fun SettingsDirectory(
                     SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_label_font, R.string.settings_label_font_size_detail),
                     SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_label_shadow, R.string.settings_label_shadow_detail),
                     SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_label_single_line, R.string.settings_label_single_line_detail),
+                    SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_drag_targets, R.string.settings_drag_targets_detail),
                     SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_lock_layout, R.string.settings_lock_layout_detail),
                     SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_pin_new_apps, R.string.settings_pin_new_apps_detail),
                     SearchEntry(SettingsPage.BACKUP_RESTORE, R.string.settings_layout_export, R.string.settings_backup_restore_detail),
@@ -1376,6 +1410,8 @@ private fun SettingsDirectory(
                     SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_page_loop, R.string.settings_page_loop_detail),
                     SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_page_indicator, R.string.settings_page_indicator_detail),
                     SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_wallpaper_scroll, R.string.settings_wallpaper_scroll_detail),
+                    SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_wallpaper_top_shadow, R.string.settings_wallpaper_top_shadow_detail),
+                    SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_wallpaper_bottom_shadow, R.string.settings_wallpaper_bottom_shadow_detail),
                     SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_home_icon_size, R.string.settings_home_icon_size_detail),
                     SearchEntry(SettingsPage.DOCK, R.string.settings_dock_icon_size, R.string.settings_dock_icon_size_detail),
                     SearchEntry(SettingsPage.DRAWER_GROUPS, R.string.drawer_groups_title, R.string.drawer_groups_detail),
@@ -2554,6 +2590,18 @@ internal fun PageTransitionRow(transition: PageTransition, @StringRes detail: In
     ) { PageTransitionIllustration(it) }
 }
 
+@Composable
+internal fun AppLaunchAnimationRow(animation: AppLaunchAnimation, onSelect: (AppLaunchAnimation) -> Unit) {
+    TransitionRow(
+        title = stringResource(R.string.settings_app_launch_animation),
+        detail = stringResource(R.string.settings_app_launch_animation_detail),
+        transition = animation,
+        choices = AppLaunchAnimation.entries,
+        label = { it.label },
+        onSelect = onSelect,
+    )
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun <T : Enum<T>> TransitionRow(
@@ -2564,16 +2612,21 @@ private fun <T : Enum<T>> TransitionRow(
     label: (T) -> Int,
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
-    illustration: @Composable (T) -> Unit,
+    illustration: (@Composable (T) -> Unit)? = null,
 ) {
     var editing by rememberSaveable { mutableStateOf(false) }
     var draft by rememberSaveable { mutableStateOf(transition) }
+    val contentColor = LocalContentColor.current
     ListItem(
-        headlineContent = { Text(title, style = homePreferenceStyle()) },
+        headlineContent = { Text(title, style = homePreferenceStyle(), color = contentColor) },
         supportingContent = {
-            Text(detail, style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 16.sp))
+            Text(detail, style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 16.sp), color = contentColor)
         },
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        colors = ListItemDefaults.colors(
+            containerColor = Color.Transparent,
+            headlineColor = contentColor,
+            supportingColor = contentColor,
+        ),
         modifier = modifier.heightIn(min = 72.dp).vesnaFocusRing(radius = 12.dp)
             .clickable(role = Role.Button) {
                 draft = transition
@@ -2609,15 +2662,17 @@ private fun <T : Enum<T>> TransitionRow(
                                 style = MaterialTheme.typography.titleLarge,
                                 textAlign = TextAlign.Center,
                             )
-                            Spacer(Modifier.height(30.dp))
-                            Surface(
-                                modifier = Modifier.size(134.dp).clearAndSetSemantics { },
-                                shape = RoundedCornerShape(3.dp),
-                                shadowElevation = 2.dp,
-                            ) {
-                                illustration(draft)
+                            if (illustration != null) {
+                                Spacer(Modifier.height(30.dp))
+                                Surface(
+                                    modifier = Modifier.size(134.dp).clearAndSetSemantics { },
+                                    shape = RoundedCornerShape(3.dp),
+                                    shadowElevation = 2.dp,
+                                ) {
+                                    illustration(draft)
+                                }
+                                Spacer(Modifier.height(16.dp))
                             }
-                            Spacer(Modifier.height(16.dp))
                             Column(Modifier.fillMaxWidth().selectableGroup()) {
                                 for (choice in choices) {
                                     Row(
@@ -2670,16 +2725,12 @@ private fun <T : Enum<T>> TransitionRow(
     }
 }
 
-private fun transitionMotionEnabled(context: Context): Boolean =
-    ValueAnimator.areAnimatorsEnabled() &&
-        Settings.Secure.getInt(context.contentResolver, "accessibility_remove_animations", 0) != 1
-
 @Composable
 private fun DrawerTransitionIllustration(effect: DrawerTransition, searchBarPlacement: DrawerTabBarPlacement) {
     val context = LocalContext.current
     val progress = remember { Animatable(1f) }
     LaunchedEffect(effect) {
-        if (transitionMotionEnabled(context)) {
+        if (AnimationPolicy.isEnabled(context)) {
             progress.snapTo(0f)
             progress.animateTo(1f, tween(durationMillis = 250, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)))
         } else {
@@ -2724,7 +2775,7 @@ private fun PageTransitionIllustration(effect: PageTransition) {
         if (effect != previousEffect) {
             previousEffect = effect
             targetPage = 1 - targetPage
-            if (effect == PageTransition.NONE || !transitionMotionEnabled(context)) {
+            if (effect == PageTransition.NONE || !AnimationPolicy.isEnabled(context)) {
                 progress.snapTo(1f)
             } else {
                 progress.snapTo(0f)

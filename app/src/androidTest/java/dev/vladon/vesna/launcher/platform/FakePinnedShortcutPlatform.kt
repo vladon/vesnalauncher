@@ -92,7 +92,7 @@ internal class FakePinnedShortcutPlatform : PinnedShortcutPlatform {
         onPin?.invoke(publisher, pinnedIds)
     }
 
-    @Synchronized override fun launch(key: AppKey): Boolean {
+    @Synchronized override fun launch(key: AppKey, options: android.os.Bundle?): Boolean {
         val publisher = ShortcutPublisher(key)
         val id = key.shortcutId ?: return false
         val record = records[publisher]?.get(id) ?: return false
