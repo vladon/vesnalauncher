@@ -42,6 +42,29 @@ class DrawerGroupsDiscoveryTest {
     }
 
     @Test
+    fun exactPackageIdentitiesResolveToFinanceFoodAndShopping() {
+        val resolver = DrawerCategoryResolver(10L, null, null)
+        val expected = mapOf(
+            "com.google.android.apps.walletnfcrel" to DrawerSmartCategory.FINANCE,
+            "com.mcdonalds.app" to DrawerSmartCategory.FOOD,
+            "com.amazon.mShop.android.shopping" to DrawerSmartCategory.SHOPPING,
+        )
+        for ((pkg, category) in expected) {
+            assertEquals(
+                category,
+                resolver.resolve(AppKey(pkg, "Main", 10L), ApplicationInfo.CATEGORY_UNDEFINED, ApplicationInfo.FLAG_HAS_CODE),
+            )
+        }
+        assertNull(
+            resolver.resolve(
+                AppKey("com.example.shopping.fake", "Main", 10L),
+                ApplicationInfo.CATEGORY_UNDEFINED,
+                ApplicationInfo.FLAG_HAS_CODE,
+            ),
+        )
+    }
+
+    @Test
     fun onlySocialHintRequiresExecutableCodeEvenOutsidePersonalProfile() {
         val resolver = DrawerCategoryResolver(10L, null, null)
         for (serial in listOf(10L, 11L)) {
