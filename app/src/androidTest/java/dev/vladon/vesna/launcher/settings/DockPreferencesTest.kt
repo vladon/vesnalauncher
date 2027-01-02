@@ -45,6 +45,35 @@ class DockPreferencesTest {
     }
 
     @Test
+    fun advancedPagingPreferencesDefaultAndPersistIndependently() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "dock-paging-${UUID.randomUUID()}"
+        val raw = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+        try {
+            val preferences = DockPreferences(raw)
+            assertFalse(preferences.infiniteScroll)
+            assertFalse(preferences.displayAsOverlay)
+            assertFalse(preferences.autoCloseAfterLaunch)
+            assertFalse(preferences.rememberPosition)
+            preferences.infiniteScroll = true
+            preferences.displayAsOverlay = true
+            preferences.autoCloseAfterLaunch = true
+            preferences.rememberPosition = true
+            preferences.rememberedPage = 3
+            val recreated = DockPreferences(raw)
+            assertTrue(recreated.infiniteScroll)
+            assertTrue(recreated.displayAsOverlay)
+            assertTrue(recreated.autoCloseAfterLaunch)
+            assertTrue(recreated.rememberPosition)
+            assertEquals(3, recreated.rememberedPage)
+            recreated.rememberPosition = false
+            assertEquals(0, recreated.rememberedPage)
+        } finally {
+            context.deleteSharedPreferences(name)
+        }
+    }
+
+    @Test
     fun preciseDockValuesPersistAcrossHomeLinkChanges() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val name = "dock-scale-${UUID.randomUUID()}"

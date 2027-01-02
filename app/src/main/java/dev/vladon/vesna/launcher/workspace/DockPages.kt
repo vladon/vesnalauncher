@@ -4,7 +4,8 @@ package dev.vladon.vesna.launcher.workspace
 object DockPages {
 
     const val MAX_PAGES = 5
-    const val DEFAULT_PAGE_COUNT = 2
+    const val DEFAULT_PAGE_COUNT = 1
+    const val LEGACY_DEFAULT_PAGE_COUNT = 2
 
     const val MIN_CAPACITY = 2
 

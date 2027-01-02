@@ -131,6 +131,8 @@ class DockView @JvmOverloads constructor(
             renderPage()
         }
 
+    internal var infiniteScroll: Boolean = false
+
     var currentPage: Int = 0
         private set(value) {
             if (field == value) return
@@ -423,7 +425,7 @@ class DockView @JvmOverloads constructor(
                 val forward = if (landscapeRail) event.y > downY
                 else if (layoutDirection == LAYOUT_DIRECTION_RTL) event.x > downX
                 else event.x < downX
-                showPage(currentPage + if (forward) 1 else -1)
+                showPage(currentPage + if (forward) 1 else -1, movingForward = forward)
             }
             MotionEvent.ACTION_CANCEL -> {
                 pageMoved = false
@@ -443,9 +445,9 @@ class DockView @JvmOverloads constructor(
         return if (landscapeRail) dy > dragSlop && dy > dx else dx > dragSlop && dx > dy
     }
 
-    /** Flips to [page] (clamped) and slides the incoming tiles in from the swipe edge. */
-    internal fun showPage(page: Int) {
-        val target = DockPages.coercePage(page, pageCount)
+    /** Flips to [page] and slides the incoming tiles in from the swipe edge. */
+    internal fun showPage(page: Int, movingForward: Boolean? = null) {
+        val target = if (infiniteScroll && movingForward != null) Math.floorMod(page, pageCount) else DockPages.coercePage(page, pageCount)
         if (target == currentPage) return
         val focusedIndex = focusedChild?.let { indexOfChild(it) } ?: -1
         val previous = currentPage
@@ -455,8 +457,10 @@ class DockView @JvmOverloads constructor(
         if (focusedIndex >= 0 && childCount > 0) {
             getChildAt(focusedIndex.coerceAtMost(childCount - 1)).requestFocus()
         }
-        val cameFromEnd = if (landscapeRail) target < previous
-        else if (layoutDirection == LAYOUT_DIRECTION_RTL) target < previous else target > previous
+        val cameFromEnd = movingForward?.let { forward ->
+            if (landscapeRail) forward else if (layoutDirection == LAYOUT_DIRECTION_RTL) !forward else forward
+        } ?: (if (landscapeRail) target < previous
+            else if (layoutDirection == LAYOUT_DIRECTION_RTL) target < previous else target > previous)
         val offset = (if (cameFromEnd) 1 else -1) * (if (landscapeRail) height else width) / 4f
         for (index in 0 until childCount) {
             val tile = getChildAt(index)

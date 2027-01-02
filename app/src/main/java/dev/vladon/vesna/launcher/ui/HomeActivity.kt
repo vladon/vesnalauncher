@@ -1004,6 +1004,11 @@ class HomeActivity : ComponentActivity() {
             ::dockArea.isInitialized
         ) applyHomeSearchAppearance()
         if (key == null || key == "dock_visible") applyDockVisibility()
+        if (key == null || key == DockPreferences.INFINITE_SCROLL) dock.infiniteScroll = dockPreferences.infiniteScroll
+        if (key == null || key == DockPreferences.REMEMBER_POSITION) {
+            if (dockPreferences.rememberPosition) dockPreferences.rememberedPage = dock.currentPage
+        }
+        if ((key == null || key == DockPreferences.DISPLAY_AS_OVERLAY) && ::homeControls.isInitialized) updateWorkspaceBottom()
         if (key == null || key.startsWith(DockPreferences.BACKGROUND_KEY_PREFIX) || key == AppearancePreferences.THEME_MODE || key == AppearancePreferences.PALETTE || key == AppearancePreferences.PALETTE_CUSTOM_SEED) applyDockBackground()
         if (key == WorkspacePreferences.PAGE_INDICATOR) applyPageIndicatorStyle()
         if (key == null || key == WorkspacePreferences.DRAWER_SWIPE_INDICATOR ||
@@ -1282,7 +1287,7 @@ class HomeActivity : ComponentActivity() {
         if (homeUiState.pendingConfiguredShortcut == null) homeUiState.pendingConfiguredShortcut =
             savedInstanceState?.getBundle("configured_shortcut")?.let(PendingConfiguredShortcut::fromBundle)
                 ?.copy(generation = homeUiState.folderRenameAccess.generation.get())
-        pendingDockPage = homeUiState.dockPage
+        pendingDockPage = homeUiState.dockPage ?: dockPreferences.rememberedPage.takeIf { dockPreferences.rememberPosition }
         homeUiState.dockPage = null
         // View-layer launcher controls take their palette roles from the activity theme.
         appliedPaletteColors = loadPalette(this, palette)
@@ -1526,10 +1531,11 @@ class HomeActivity : ComponentActivity() {
             refreshFolderAppearanceWhenIdle()
         }
 
-        dock.onAppClick = { launchApp(it) }
+        dock.onAppClick = { launchDockApp(it) }
         dock.onAppSwipe = { slot, pin, down -> launchDockPinSwipe(slot, pin, down) }
         dock.onAppOptions = { pin, anchor -> showDockItemMenu(anchor, pin.app, pin.id) }
         dock.onPageChanged = {
+            if (dockPreferences.rememberPosition) dockPreferences.rememberedPage = dock.currentPage
             dockPageEpoch++
             if (appWidgetPickerSource?.folder?.dockPageEpoch != null) appWidgetPicker?.dismiss()
         }
@@ -2004,6 +2010,7 @@ class HomeActivity : ComponentActivity() {
     private fun applyDockVisibility() {
         dock.visibility = if (dockPreferences.visible) View.VISIBLE else View.GONE
         applySearchBarPlacement()
+        if (::homeControls.isInitialized) updateWorkspaceBottom()
         homeContent.invalidate()
     }
 
@@ -2011,6 +2018,7 @@ class HomeActivity : ComponentActivity() {
     private fun applyDockCapacity() {
         dock.capacity = renderedState.dockCapacity
         dock.pageCount = renderedState.dockPageCount
+        dock.infiniteScroll = dockPreferences.infiniteScroll
         updateDockGeometry()
     }
 
@@ -4706,7 +4714,7 @@ class HomeActivity : ComponentActivity() {
             context = this,
             folder = folder,
             pendingMemberFocus = focusedMemberId,
-            onLaunch = { launchApp(it) },
+            onLaunch = { if (folder.pageId == null) launchDockApp(it) else launchApp(it) },
             onMemberDragStarted = { startFolderMemberDrag(folder, it.id) },
             onMemberDragMoved = ::updateFolderMemberDrag,
             onMemberDragFinished = ::finishFolderMemberDrag,
@@ -6284,7 +6292,7 @@ class HomeActivity : ComponentActivity() {
                 if (current == null || current != rendered || !folderPickerProfileAvailable(current.app.key.userSerial)) {
                     announce(R.string.toast_shortcut_unavailable)
                 } else {
-                    launchApp(current.app)
+                    if (folder.pageId == null) launchDockApp(current.app) else launchApp(current.app)
                 }
             }
             is FolderAction.App -> {
@@ -6293,7 +6301,8 @@ class HomeActivity : ComponentActivity() {
                 if (target == null || !folderPickerProfileAvailable(action.key.userSerial)) {
                     announce(R.string.toast_shortcut_unavailable)
                 } else {
-                    launchApp(target, folderShortcut = action.key.shortcutId != null)
+                    if (folder.pageId == null) launchDockApp(target, folderShortcut = action.key.shortcutId != null)
+                    else launchApp(target, folderShortcut = action.key.shortcutId != null)
                 }
             }
             is FolderAction.Global -> performGestureAction(action.action)
@@ -6335,7 +6344,7 @@ class HomeActivity : ComponentActivity() {
             return
         }
         val target = current.apps.firstOrNull { it.key == key }
-        if (target != null) launchApp(target) else announce(R.string.toast_shortcut_unavailable)
+        if (target != null) launchDockApp(target) else announce(R.string.toast_shortcut_unavailable)
     }
 
     private fun launchFolderMemberSwipe(folderId: Long, captured: FolderPin, down: Boolean) {
@@ -6420,6 +6429,17 @@ class HomeActivity : ComponentActivity() {
             false
         }
     }
+
+    private fun launchDockApp(app: LauncherApp, folderShortcut: Boolean = false): Boolean {
+        val launched = launchApp(app, folderShortcut)
+        if (launched && app.key.packageName != packageName && canAutoCloseDock()) dockPreferences.visible = false
+        return launched
+    }
+
+    private fun canAutoCloseDock(): Boolean = dockPreferences.autoCloseAfterLaunch && (
+        workspacePreferences.homeButtonBinding == GestureAction.TOGGLE_DOCK ||
+            GestureId.ALL.any { workspacePreferences.gestureBinding(it) == GestureAction.TOGGLE_DOCK }
+    )
 
     private fun launchApp(app: LauncherApp, folderShortcut: Boolean = false): Boolean {
         if (!drawer.isProfileCurrent(app.key.userSerial)) { drawer.refreshProfileAccess(); return false }
@@ -6728,11 +6748,17 @@ class HomeActivity : ComponentActivity() {
     private fun updateWorkspaceBottom() {
         val landscape = dock.landscapeRail
         val emptyArea = dock.visibility == View.GONE && searchBar?.visibility == View.GONE
-        val railWidth = if (landscape && !emptyArea) dockArea.width else 0
+        val overlay = dockPreferences.displayAsOverlay
+        val railWidth = if (landscape && !emptyArea && !overlay) dockArea.width else 0
         val leftRailWidth = if (landscapeDockOnLeft) railWidth else 0
         val rightRailWidth = if (landscapeDockOnLeft) 0 else railWidth
         val workspaceParams = workspace.layoutParams as FrameLayout.LayoutParams
-        val dockInset = if (landscape || emptyArea) safeHomeInsets.bottom else dockArea.height
+        val controlsInset = if (landscape || emptyArea) safeHomeInsets.bottom else dockArea.height
+        val workspaceInset = if (overlay && !landscape && !emptyArea && dock.isVisible) {
+            (controlsInset - dock.height).coerceAtLeast(safeHomeInsets.bottom)
+        } else {
+            controlsInset
+        }
         val showSwipeHint = dock.isVisible && workspacePreferences.drawerSwipeIndicator &&
             workspacePreferences.drawerOpensBySwipe &&
             workspacePreferences.gestureBindingValue(GestureId.SWIPE_UP).let {
@@ -6740,17 +6766,18 @@ class HomeActivity : ComponentActivity() {
             }
         drawerSwipeIndicator.isVisible = showSwipeHint
         val hint = drawerSwipeIndicator.layoutParams as FrameLayout.LayoutParams
-        if (showSwipeHint && (hint.bottomMargin != dockInset || hint.leftMargin != leftRailWidth / 2 ||
+        if (showSwipeHint && (hint.bottomMargin != controlsInset || hint.leftMargin != leftRailWidth / 2 ||
                 hint.rightMargin != rightRailWidth / 2)
         ) {
-            hint.bottomMargin = dockInset
+            hint.bottomMargin = controlsInset
             hint.leftMargin = leftRailWidth / 2
             hint.rightMargin = rightRailWidth / 2
             drawerSwipeIndicator.layoutParams = hint
         }
-        val bottomMargin = dockInset + if (showSwipeHint) hint.height else 0
+        val controlsBottomMargin = controlsInset + (if (showSwipeHint) hint.height else 0)
+        val workspaceBottomMargin = workspaceInset + (if (showSwipeHint) hint.height else 0)
         if (workspaceParams.leftMargin != leftRailWidth || workspaceParams.rightMargin != rightRailWidth ||
-            workspace.paddingBottom != bottomMargin
+            workspace.paddingBottom != workspaceBottomMargin
         ) cancelWorkspaceGeometryGestures()
         if (workspaceParams.leftMargin != leftRailWidth || workspaceParams.rightMargin != rightRailWidth) {
             workspaceParams.leftMargin = leftRailWidth
@@ -6758,23 +6785,23 @@ class HomeActivity : ComponentActivity() {
             workspace.layoutParams = workspaceParams
         }
         val params = homeControls.layoutParams as FrameLayout.LayoutParams
-        if (params.bottomMargin != bottomMargin || params.leftMargin != leftRailWidth / 2 ||
+        if (params.bottomMargin != controlsBottomMargin || params.leftMargin != leftRailWidth / 2 ||
             params.rightMargin != rightRailWidth / 2) {
-            params.bottomMargin = bottomMargin
+            params.bottomMargin = controlsBottomMargin
             params.leftMargin = leftRailWidth / 2
             params.rightMargin = rightRailWidth / 2
             homeControls.layoutParams = params
         }
         val decorationParams = pageDecoration.layoutParams as FrameLayout.LayoutParams
-        if (decorationParams.bottomMargin != bottomMargin || decorationParams.leftMargin != leftRailWidth ||
+        if (decorationParams.bottomMargin != controlsBottomMargin || decorationParams.leftMargin != leftRailWidth ||
             decorationParams.rightMargin != rightRailWidth) {
-            decorationParams.bottomMargin = bottomMargin
+            decorationParams.bottomMargin = controlsBottomMargin
             decorationParams.leftMargin = leftRailWidth
             decorationParams.rightMargin = rightRailWidth
             pageDecoration.layoutParams = decorationParams
         }
-        if (workspace.paddingBottom != bottomMargin) {
-            workspace.setPadding(0, workspace.paddingTop, 0, bottomMargin)
+        if (workspace.paddingBottom != workspaceBottomMargin) {
+            workspace.setPadding(0, workspace.paddingTop, 0, workspaceBottomMargin)
         }
     }
 
@@ -7185,7 +7212,7 @@ class HomeActivity : ComponentActivity() {
             ) return@schedulePageMenu
             val popup = VesnaPopupMenu(anchor, appMenu = true)
             val editLabel = if (app.key.shortcutId == null && app.key.legacyId == null) R.string.icon_swipe_edit else R.string.menu_edit_name
-            popup.addBadgeNotifications(app.key) { if (isCurrent()) launchApp(app) }
+            popup.addBadgeNotifications(app.key) { if (isCurrent()) launchDockApp(app) }
             if (actions.isEmpty()) {
                 if (!layoutLocked) popup.add(editLabel, icon = R.drawable.ic_folder_edit, reverseWithAnchor = true) {
                     if (isCurrent()) promptDockPinRename(app, slot, pinId)
@@ -7226,7 +7253,7 @@ class HomeActivity : ComponentActivity() {
                         startPopupShortcutDrag(view, action, pageId, ShortcutDragSource(app.key, pinId, slot, null)) { isCurrent() }
                     }) else null,
                 ) {
-                    if (isCurrent() && folderPickerProfileAvailable(action.key.userSerial)) launchApp(action)
+                    if (isCurrent() && folderPickerProfileAvailable(action.key.userSerial)) launchDockApp(action)
                 }
             }
             showPopup(popup)

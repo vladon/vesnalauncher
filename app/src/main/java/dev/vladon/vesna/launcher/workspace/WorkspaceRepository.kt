@@ -380,7 +380,20 @@ class WorkspaceRepository(
 
     private suspend fun readGrid(): GridCanvas = gridDao.get().toGrid()
 
-    private suspend fun readDockGrid(): WorkspaceGridEntity = gridDao.get() ?: WorkspaceGridEntity(columnCount = GridCanvas.DEFAULT.columns, rowCount = GridCanvas.DEFAULT.rows)
+    private suspend fun readDockGrid(): WorkspaceGridEntity {
+        gridDao.get()?.let { return it }
+        val state = readWorkspaceState()
+        val pageCount = if (state.seeded || state.initialized || hasWorkspaceContent()) {
+            DockPages.LEGACY_DEFAULT_PAGE_COUNT
+        } else {
+            DockPages.DEFAULT_PAGE_COUNT
+        }
+        return WorkspaceGridEntity(
+            columnCount = GridCanvas.DEFAULT.columns,
+            rowCount = GridCanvas.DEFAULT.rows,
+            dockPageCount = pageCount,
+        )
+    }
 
     internal suspend fun setDockGeometry(capacity: Int? = null, pageCount: Int? = null) = mutationMutex.withLock {
         db.withTransaction {
@@ -540,6 +553,7 @@ class WorkspaceRepository(
             if (workspacePreferences.setupPending) return@withTransaction false
             val firstPageId = db.workspacePageDao().getAll().first().id
             val geometry = readDockGrid()
+            if (gridDao.get() == null) gridDao.set(geometry)
             dao.insertAll(SeedPlanner.plan(apps, geometry.toGrid(), geometry.dockCapacity).map {
                 val entity = it.toEntity()
                 if (entity.pageId != null && firstPageId != DEFAULT_WORKSPACE_PAGE_ID) {
