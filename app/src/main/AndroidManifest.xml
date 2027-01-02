@@ -116,6 +116,7 @@
                 <data android:scheme="vesna" android:host="settings" android:path="/appearance/icon-style" />
                 <data android:scheme="vesna" android:host="settings" android:path="/about" />
                 <data android:scheme="vesna" android:host="settings" android:path="/gestures" />
+                <data android:scheme="vesna" android:host="settings" android:path="/backup-restore" />
             </intent-filter>
         </activity>
 
@@ -157,6 +158,16 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/gesture_accessibility_service_config" />
         </service>
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.backup-share"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/layout_share_paths" />
+        </provider>
 
     </application>
 </manifest>

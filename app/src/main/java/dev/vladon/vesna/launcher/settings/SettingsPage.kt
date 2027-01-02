@@ -6,6 +6,7 @@ import dev.vladon.vesna.launcher.R
 
 internal enum class SettingsPage(private val path: String?, @StringRes val title: Int, val styleSurface: StyleSurface? = null) {
     ROOT("/", R.string.menu_launcher_settings),
+    BACKUP_RESTORE("/backup-restore", R.string.settings_backup_restore),
     STYLE(null, R.string.settings_tab_style),
     STYLE_SETTINGS(null, R.string.menu_launcher_settings, StyleSurface.SETTINGS),
     STYLE_HOME(null, R.string.settings_home_screen, StyleSurface.HOME),

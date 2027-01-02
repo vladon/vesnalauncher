@@ -435,6 +435,8 @@ internal fun SettingsScreen(
     homeScaleMaximum: Int? = null,
     dockScaleMaximum: Int? = null,
     homeSearchBackToHome: Boolean = false,
+    onShareLayout: () -> Unit = {},
+    onSetupReplayFinished: () -> Unit = {},
 ) {
     if (page == SettingsPage.POPUP_MENU) {
         PopupMenuScreen(
@@ -818,6 +820,24 @@ internal fun SettingsScreen(
                                 SettingsPage.DEFAULT_LAUNCHER -> SearchTarget(searchTarget == R.string.settings_default_launcher) {
                                     DefaultLauncherSetup(defaultHome, onSetDefaultHome)
                                 }
+                                SettingsPage.BACKUP_RESTORE -> {
+                                    LayoutBackupSettings(
+                                        onExportLayout, onRestoreLayout, onNovaRestoreLayout, onConfirmRestore,
+                                        searchTarget == R.string.settings_layout_export,
+                                        searchTarget == R.string.settings_layout_restore,
+                                        searchTarget == R.string.settings_layout_nova,
+                                    )
+                                    BackupRestoreExtras(
+                                        onShareLayout,
+                                        onSetupReplayFinished,
+                                        searchTarget == R.string.settings_layout_share,
+                                        searchTarget == R.string.settings_setup_replay,
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                    SearchTarget(searchTarget == R.string.settings_reset, revealTop = true) {
+                                        ResetSettingsRow(onResetSettings)
+                                    }
+                                }
                                 SettingsPage.HOME_SCREEN -> homeSettingsState.SaveableStateProvider("home") {
                                     if (roomyHome) {
                                         BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -946,16 +966,6 @@ internal fun SettingsScreen(
                                             )
                                         }
                                         Spacer(Modifier.height(8.dp))
-                                        LayoutBackupSettings(
-                                            onExportLayout, onRestoreLayout, onNovaRestoreLayout, onConfirmRestore,
-                                            searchTarget == R.string.settings_layout_export,
-                                            searchTarget == R.string.settings_layout_restore,
-                                            searchTarget == R.string.settings_layout_nova,
-                                        )
-                                        Spacer(Modifier.height(8.dp))
-                                        SearchTarget(searchTarget == R.string.settings_reset, revealTop = true) {
-                                            ResetSettingsRow(onResetSettings)
-                                        }
                                     }
                                 }
                                 SettingsPage.DOCK -> BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -1311,10 +1321,12 @@ private fun SettingsDirectory(
                     SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_label_single_line, R.string.settings_label_single_line_detail),
                     SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_lock_layout, R.string.settings_lock_layout_detail),
                     SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_pin_new_apps, R.string.settings_pin_new_apps_detail),
-                    SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_layout_export, R.string.settings_backup_restore_detail),
-                    SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_layout_restore, R.string.settings_layout_restore_detail),
-                    SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_layout_nova, R.string.settings_layout_nova_detail),
-                    SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_reset, R.string.settings_reset_detail),
+                    SearchEntry(SettingsPage.BACKUP_RESTORE, R.string.settings_layout_export, R.string.settings_backup_restore_detail),
+                    SearchEntry(SettingsPage.BACKUP_RESTORE, R.string.settings_layout_restore, R.string.settings_layout_restore_detail),
+                    SearchEntry(SettingsPage.BACKUP_RESTORE, R.string.settings_layout_nova, R.string.settings_layout_nova_detail),
+                    SearchEntry(SettingsPage.BACKUP_RESTORE, R.string.settings_layout_share, R.string.settings_layout_share_detail),
+                    SearchEntry(SettingsPage.BACKUP_RESTORE, R.string.settings_setup_replay, R.string.settings_setup_replay_detail),
+                    SearchEntry(SettingsPage.BACKUP_RESTORE, R.string.settings_reset, R.string.settings_reset_detail),
                     SearchEntry(SettingsPage.DOCK, R.string.settings_show_dock, R.string.settings_show_dock_detail),
                     SearchEntry(SettingsPage.DOCK, R.string.settings_dock_background, R.string.settings_dock_background_detail),
                     SearchEntry(SettingsPage.DOCK, R.string.settings_dock_background_color, R.string.settings_dock_background_color_detail),
@@ -1449,7 +1461,7 @@ private fun SettingsDirectory(
                     found = true
                     if (term.isEmpty()) {
                         SettingsDirectoryRow(R.string.settings_backup_restore, stringResource(R.string.settings_backup_restore_detail), SettingsGlyph.BACKUP, directoryColors) {
-                            open(SettingsPage.HOME_SCREEN, R.string.settings_layout_export)
+                            open(SettingsPage.BACKUP_RESTORE, null)
                         }
                         Box(
                             Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 8.dp),
@@ -1459,7 +1471,7 @@ private fun SettingsDirectory(
                         }
                     } else {
                         SettingsSearchResult(null, stringResource(R.string.settings_backup_restore), stringResource(R.string.settings_backup_restore_detail), resultColor) {
-                            open(SettingsPage.HOME_SCREEN, R.string.settings_layout_export)
+                            open(SettingsPage.BACKUP_RESTORE, null)
                         }
                     }
                 }
@@ -1474,7 +1486,7 @@ private fun SettingsDirectory(
                     SettingsPage.ROOT, SettingsPage.STYLE, SettingsPage.STYLE_SETTINGS, SettingsPage.STYLE_HOME,
                     SettingsPage.STYLE_DRAWER, SettingsPage.STYLE_FOLDERS, SettingsPage.STYLE_POPUP,
                     SettingsPage.STYLE_HOME_SEARCH, SettingsPage.STYLE_DRAWER_SEARCH, SettingsPage.STYLE_FEED, SettingsPage.STYLE_FEED_SEARCH,
-                    SettingsPage.DRAWER_GROUPS, SettingsPage.DOCK, SettingsPage.ICON_STYLE, SettingsPage.POPUP_MENU -> continue
+                    SettingsPage.BACKUP_RESTORE, SettingsPage.DRAWER_GROUPS, SettingsPage.DOCK, SettingsPage.ICON_STYLE, SettingsPage.POPUP_MENU -> continue
                     SettingsPage.DEFAULT_LAUNCHER -> defaultHome.summary to SettingsGlyph.DEFAULT
                     SettingsPage.HOME_SCREEN -> R.string.settings_home_screen_detail to SettingsGlyph.HOME
                     SettingsPage.APP_DRAWER -> R.string.settings_app_drawer_detail to SettingsGlyph.DRAWER
@@ -3184,6 +3196,60 @@ private fun LayoutBackupSettings(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun BackupRestoreExtras(
+    onShareLayout: () -> Unit,
+    onSetupReplayFinished: () -> Unit,
+    shareTargeted: Boolean,
+    replayTargeted: Boolean,
+) {
+    val context = LocalContext.current
+    val workspace = remember(context) { WorkspacePreferences(context) }
+    val drawer = remember(context) { DrawerPreferences(context) }
+    val appearance = remember(context) { AppearancePreferences(context) }
+    var showShareDisclosure by rememberSaveable { mutableStateOf(false) }
+    var showReplaySetup by rememberSaveable { mutableStateOf(false) }
+
+    SearchTarget(shareTargeted, revealTop = true) {
+        SettingsActionRow(
+            stringResource(R.string.settings_layout_share),
+            stringResource(R.string.settings_layout_share_detail),
+        ) { showShareDisclosure = true }
+    }
+    Spacer(Modifier.height(8.dp))
+    SearchTarget(replayTargeted, revealTop = true) {
+        SettingsActionRow(
+            stringResource(R.string.settings_setup_replay),
+            stringResource(R.string.settings_setup_replay_detail),
+        ) { showReplaySetup = true }
+    }
+
+    if (showShareDisclosure) {
+        AlertDialog(
+            onDismissRequest = { showShareDisclosure = false },
+            title = { Text(stringResource(R.string.settings_layout_share)) },
+            text = { Text(stringResource(R.string.settings_layout_share_disclosure)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showShareDisclosure = false
+                    onShareLayout()
+                }) { Text(stringResource(R.string.pin_icon_photo_backup_continue)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showShareDisclosure = false }) {
+                    Text(stringResource(R.string.settings_workspace_grid_cancel))
+                }
+            },
+        )
+    }
+    if (showReplaySetup) {
+        FirstRunSetup(workspace, drawer, appearance, replay = true) {
+            showReplaySetup = false
+            onSetupReplayFinished()
+        }
     }
 }
 
