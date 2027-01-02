@@ -1685,6 +1685,8 @@ class WorkspaceView @JvmOverloads constructor(
         folderContents: Map<Long, List<FolderPin>> = emptyMap(),
         widgets: List<WidgetEntity> = cells.values.filterIsInstance<CellContent.WidgetCell>().map { it.widget },
     ) {
+        // Persistent IDs keep overlap z-order stable across rebinds and restarts.
+        val orderedWidgets = widgets.sortedBy { it.id }
         boundDragPagePreview = isDragPagePreview
         val sourceCell = dragAnchor?.tag as? Int
         if (!isDragPagePreview && sourceCell != null) {
@@ -1701,7 +1703,7 @@ class WorkspaceView @JvmOverloads constructor(
             if (!sameSource) cancelDrag()
         }
         widgetResize?.let { session ->
-            if (boundContent != cells || boundWidgets != widgets) {
+            if (boundContent != cells || boundWidgets != orderedWidgets) {
                 session.lastDelta = Int.MIN_VALUE
                 if (session.edge != null) {
                     session.edge = null
@@ -1709,7 +1711,7 @@ class WorkspaceView @JvmOverloads constructor(
                     requestLayout()
                 }
             }
-            val current = widgets.firstOrNull { it.id == session.widget.id }
+            val current = orderedWidgets.firstOrNull { it.id == session.widget.id }
             if (grid != this.grid || current == null ||
                 current != session.widget && current != session.pending
             ) {
@@ -1725,7 +1727,7 @@ class WorkspaceView @JvmOverloads constructor(
             invalidate()
             requestLayout()
         }
-        if (boundContent != cells || boundWidgets != widgets) { showSubgridPreview(null); requestLayout() }
+        if (boundContent != cells || boundWidgets != orderedWidgets) { showSubgridPreview(null); requestLayout() }
         pinSwipeCandidate?.let { candidate ->
             if (pageTouchActive && !pageSwipe && !dragPromoted && !longPressed && !widgetDragArmed &&
                 cells[pinSwipeCell] != candidate
@@ -1757,7 +1759,7 @@ class WorkspaceView @JvmOverloads constructor(
         val previousContent = boundContent
         boundContent = cells
         boundFolderContents = folderContents
-        boundWidgets = widgets
+        boundWidgets = orderedWidgets
         val claimedCells = mutableSetOf<Int>()
         val claimedWidgetIds = mutableSetOf<Long>()
         for (i in childCount - 1 downTo 0) {
@@ -1765,7 +1767,7 @@ class WorkspaceView @JvmOverloads constructor(
             if (child is WidgetCellView) {
                 val id = child.widgetDatabaseId
                 val match = id?.takeIf { claimedWidgetIds.add(it) }?.let { widgetId ->
-                    widgets.firstOrNull { it.id == widgetId && grid.rectangleMask(it.cellIndex, it.spanX, it.spanY) != null }
+                    orderedWidgets.firstOrNull { it.id == widgetId && grid.rectangleMask(it.cellIndex, it.spanX, it.spanY) != null }
                 }
                 if (match != null) {
                     child.tag = match.cellIndex
@@ -1863,7 +1865,7 @@ class WorkspaceView @JvmOverloads constructor(
                 }
             }
         }
-        ensureWidgetCells(widgets)
+        ensureWidgetCells(orderedWidgets)
     }
 
     private fun ensureWidgetCells(widgets: List<dev.vladon.vesna.launcher.data.WidgetEntity>) {
@@ -1881,7 +1883,9 @@ class WorkspaceView @JvmOverloads constructor(
                 view.widgetIdentity = identity
             }
             refreshWidgetHost(view, widget)
-            view.contentDescription = context.getString(R.string.widget_cell_description)
+            val providerLabel = (view.getChildAt(0) as? AppWidgetHostView)?.appWidgetInfo
+                ?.loadLabel(context.packageManager)?.takeIf { it.isNotBlank() }
+            view.contentDescription = providerLabel ?: context.getString(R.string.widget_cell_description)
             view.visibility = View.VISIBLE
             view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
             view.bringToFront()
@@ -1895,7 +1899,9 @@ class WorkspaceView @JvmOverloads constructor(
                 widgetDragArmed = true
             }
             view.setOnClickListener {
-                widgetMoveTarget?.let { onWidgetMoveCellPicked?.invoke(it, widget.cellIndex) }
+                val target = widgetMoveTarget
+                if (target != null) onWidgetMoveCellPicked?.invoke(target, widget.cellIndex)
+                else onWidgetOptions?.invoke(widget, view)
             }
         }
     }

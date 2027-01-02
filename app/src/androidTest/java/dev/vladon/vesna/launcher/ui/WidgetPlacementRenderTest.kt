@@ -1,5 +1,8 @@
 package dev.vladon.vesna.launcher.ui
 
+import android.view.KeyEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.FrameLayout
 import androidx.room.withTransaction
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -10,6 +13,7 @@ import dev.vladon.vesna.launcher.apps.LauncherApp
 import dev.vladon.vesna.launcher.VesnaApplication
 import dev.vladon.vesna.launcher.data.WorkspacePageEntity
 import dev.vladon.vesna.launcher.data.WidgetEntity
+import dev.vladon.vesna.launcher.settings.SettingsActivity
 import dev.vladon.vesna.launcher.workspace.CellContent
 import dev.vladon.vesna.launcher.workspace.GridCanvas
 import dev.vladon.vesna.launcher.workspace.LauncherUiState
@@ -107,6 +111,123 @@ class WidgetPlacementRenderTest {
             val appCenterY = appView.height / 2f
             val local = workspace.contentAtLocal(appView.left + appCenterX, appView.top + appCenterY)
             assertEquals(CellContent.WidgetCell(widget), local?.second)
+        }
+    }
+
+    @Test
+    fun overlappingWidgetsKeepStableHitOrderAndExposeCoveredActions() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+            lateinit var workspace: WorkspaceView
+            lateinit var coveredWidget: WidgetCellView
+            lateinit var topWidget: WidgetCellView
+            var centerX = 0f
+            var centerY = 0f
+            val openedWidgetIds = mutableListOf<Long>()
+            val tappedWidgetIds = mutableListOf<Long>()
+            scenario.onActivity { activity ->
+                val root = FrameLayout(activity)
+                workspace = WorkspaceView(activity).apply {
+                    widgetCanAttach = { true }
+                    widgetViewProvider = { widget ->
+                        android.view.View(activity).apply {
+                            setOnClickListener { tappedWidgetIds += widget.id }
+                        }
+                    }
+                    onWidgetOptions = { widget, _ -> openedWidgetIds += widget.id }
+                }
+                root.addView(workspace, FrameLayout.LayoutParams(800, 800))
+                activity.setContentView(root)
+                val first = WidgetEntity(
+                    id = 2, appWidgetId = 2, providerPackage = "qa", providerClass = "qa.Widget",
+                    pageId = 1, cellIndex = 0, spanX = 2, spanY = 2, ownerToken = null,
+                )
+                val second = first.copy(id = 1, appWidgetId = 1)
+                workspace.bind(GridCanvas.DEFAULT, emptyMap(), widgets = listOf(first, second))
+                val size = android.view.View.MeasureSpec.makeMeasureSpec(800, android.view.View.MeasureSpec.EXACTLY)
+                workspace.measure(size, size)
+                workspace.layout(0, 0, 800, 800)
+                coveredWidget = workspace.findWidgetView(1) as WidgetCellView
+                topWidget = workspace.findWidgetView(2) as WidgetCellView
+                assertEquals(workspace.childCount - 1, workspace.indexOfChild(topWidget))
+                assertEquals(
+                    CellContent.WidgetCell(first),
+                    workspace.contentAtLocal(
+                        (topWidget.left + topWidget.right) / 2f,
+                        (topWidget.top + topWidget.bottom) / 2f,
+                    )?.second,
+                )
+                val location = IntArray(2)
+                topWidget.getLocationOnScreen(location)
+                centerX = location[0] + topWidget.width / 2f
+                centerY = location[1] + topWidget.height / 2f
+                assertTrue(coveredWidget.isFocusable)
+            }
+            val downTime = android.os.SystemClock.uptimeMillis()
+            val down = android.view.MotionEvent.obtain(
+                downTime, downTime,
+                android.view.MotionEvent.ACTION_DOWN, centerX, centerY, 0,
+            ).apply { source = android.view.InputDevice.SOURCE_TOUCHSCREEN }
+            val up = android.view.MotionEvent.obtain(
+                downTime, downTime + 40,
+                android.view.MotionEvent.ACTION_UP, centerX, centerY, 0,
+            ).apply { source = android.view.InputDevice.SOURCE_TOUCHSCREEN }
+            try {
+                instrumentation.sendPointerSync(down)
+                instrumentation.sendPointerSync(up)
+            } finally {
+                down.recycle()
+                up.recycle()
+            }
+            scenario.onActivity {
+                assertTrue(tappedWidgetIds.contains(2L))
+                assertTrue(coveredWidget.requestFocusFromTouch())
+                assertTrue(coveredWidget.isFocused)
+            }
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            scenario.onActivity {
+                assertTrue(openedWidgetIds.contains(1L))
+                assertTrue(topWidget.performAccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, null))
+                assertTrue(openedWidgetIds.contains(2L))
+                val first = WidgetEntity(
+                    id = 2, appWidgetId = 2, providerPackage = "qa", providerClass = "qa.Widget",
+                    pageId = 1, cellIndex = 0, spanX = 2, spanY = 2, ownerToken = null,
+                )
+                val second = first.copy(id = 1, appWidgetId = 1)
+                workspace.bind(GridCanvas.DEFAULT, emptyMap(), widgets = listOf(second, first))
+                assertEquals(workspace.childCount - 1, workspace.indexOfChild(topWidget))
+                assertEquals(
+                    CellContent.WidgetCell(first),
+                    workspace.contentAtLocal(
+                        (topWidget.left + topWidget.right) / 2f,
+                        (topWidget.top + topWidget.bottom) / 2f,
+                    )?.second,
+                )
+                workspace.bind(GridCanvas.DEFAULT, emptyMap(), widgets = listOf(second))
+                assertEquals(workspace.childCount - 1, workspace.indexOfChild(coveredWidget))
+                assertEquals(
+                    CellContent.WidgetCell(second),
+                    workspace.contentAtLocal(
+                        (coveredWidget.left + coveredWidget.right) / 2f,
+                        (coveredWidget.top + coveredWidget.bottom) / 2f,
+                    )?.second,
+                )
+                val freshWorkspace = WorkspaceView(it)
+                freshWorkspace.widgetCanAttach = { false }
+                freshWorkspace.bind(GridCanvas.DEFAULT, emptyMap(), widgets = listOf(second, first))
+                val freshSize = android.view.View.MeasureSpec.makeMeasureSpec(800, android.view.View.MeasureSpec.EXACTLY)
+                freshWorkspace.measure(freshSize, freshSize)
+                freshWorkspace.layout(0, 0, 800, 800)
+                val freshTopWidget = freshWorkspace.findWidgetView(2) as WidgetCellView
+                assertEquals(freshWorkspace.childCount - 1, freshWorkspace.indexOfChild(freshTopWidget))
+                assertEquals(
+                    CellContent.WidgetCell(first),
+                    freshWorkspace.contentAtLocal(
+                        (freshTopWidget.left + freshTopWidget.right) / 2f,
+                        (freshTopWidget.top + freshTopWidget.bottom) / 2f,
+                    )?.second,
+                )
+            }
         }
     }
 

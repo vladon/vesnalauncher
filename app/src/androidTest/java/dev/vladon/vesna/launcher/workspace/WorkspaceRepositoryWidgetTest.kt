@@ -247,6 +247,39 @@ class WorkspaceRepositoryWidgetTest {
         assertTrue(repo.updateWidgetPlacement(first, 0, 4, 2))
     }
 
+    @Test fun overlappingWidgetsSurviveResizeAndRestoreWithoutChangingGeometry() = runBlocking {
+        val settings = WorkspacePreferences(preferences)
+        settings.widgetOverlapOnPlacement = true
+        assertTrue(repo.commitWidget(widget(1, cell = 5)))
+        assertTrue(repo.commitWidget(widget(2, cell = 5)))
+        settings.widgetOverlapOnPlacement = false
+
+        assertEquals(GridResizeResult.APPLIED, repo.resizeGrid(GridCanvas(6, 7)))
+        val resized = db.widgetDao().all().sortedBy { it.appWidgetId }
+        assertEquals(2, resized.size)
+        assertEquals(resized[0].cellIndex, resized[1].cellIndex)
+        assertEquals(resized[0].spanX, resized[1].spanX)
+        assertEquals(resized[0].spanY, resized[1].spanY)
+
+        val snapshot = repo.exportLayout().copy(columns = 5, pins = emptyList())
+        repo.restorePreview(snapshot) { true }
+        repo.applyRestore(snapshot)
+        val restored = db.widgetDao().all().sortedBy { it.appWidgetId }
+        assertEquals(2, restored.size)
+        assertEquals(resized[0].copy(cellIndex = 6), restored[0])
+        assertEquals(resized[1].copy(cellIndex = 6), restored[1])
+
+        val before = db.widgetDao().all()
+        val conflicting = snapshot.copy(pins = listOf(
+            dev.vladon.vesna.launcher.data.PinSnapshot("incoming", "Main", 0, 6, null, null, null, null),
+        ))
+        try {
+            repo.applyRestore(conflicting)
+            throw AssertionError("Overlapping widget must reject restore")
+        } catch (_: LayoutSnapshotException) { }
+        assertEquals(before, db.widgetDao().all())
+    }
+
     @Test fun resizeTransactionsRejectLockAndCompetingStaleSources() = runBlocking {
         assertTrue(repo.commitWidget(widget(1, cell = 5)))
         val original = db.widgetDao().all().single()

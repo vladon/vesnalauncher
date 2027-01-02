@@ -2199,6 +2199,7 @@ class WorkspaceRepository(
             }
         }
         val widgetCells = mutableMapOf<Long, Int>()
+        val widgetsByPage = mutableMapOf<Int, MutableList<WorkspacePosition>>()
         var lastWidgetPage = -1
         for (widget in widgetDao.all()) {
             val page = pageIndices[widget.pageId] ?: throw LayoutSnapshotException("Cannot locate a widget's page")
@@ -2212,14 +2213,15 @@ class WorkspaceRepository(
             val cell = row * targetGrid.columns + column
             val mask = targetGrid.rectangleMask(cell, widget.spanX, widget.spanY)
                 ?: throw LayoutSnapshotException("Retained widget does not fit target grid")
-            val rectangles = occupied.getOrPut(page) { mutableListOf() }
+            val rectangles = occupied[page].orEmpty()
+            val widgetRectangles = widgetsByPage.getOrPut(page) { mutableListOf() }
             for (index in 0 until targetGrid.capacity) {
                 if (mask and (1L shl index) == 0L) continue
                 val position = WorkspacePosition(targetGrid.columnOf(index).toFloat(), targetGrid.rowOf(index).toFloat())
                 if (rectangles.any { workspaceRectanglesOverlap(position.x, position.y, 1f, 1f, it.x, it.y, 1f, 1f) }) {
                     throw LayoutSnapshotException("Workspace conflicts with retained widgets")
                 }
-                rectangles.add(position)
+                widgetRectangles.add(position)
             }
             widgetCells[widget.id] = cell
             lastWidgetPage = maxOf(lastWidgetPage, page)
@@ -2237,7 +2239,9 @@ class WorkspaceRepository(
                 placement.exactY = placement.oldY
                 continue
             }
-            if (rectangles.any { workspaceRectanglesOverlap(position.x, position.y, 1f, 1f, it.x, it.y, 1f, 1f) }) {
+            if (rectangles.any { workspaceRectanglesOverlap(position.x, position.y, 1f, 1f, it.x, it.y, 1f, 1f) } ||
+                widgetsByPage[placement.oldPage].orEmpty().any { workspaceRectanglesOverlap(position.x, position.y, 1f, 1f, it.x, it.y, 1f, 1f) }
+            ) {
                 throw LayoutSnapshotException("Workspace conflicts with retained work-profile items")
             }
             rectangles.add(position)
