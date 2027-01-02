@@ -1131,6 +1131,9 @@ class HomeActivity : ComponentActivity() {
         }
         if (::drawer.isInitialized) drawer.refreshSearchCalendar()
     }
+    private val contactsPermissionRequest = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (::drawer.isInitialized) drawer.onContactsPermissionResult(granted)
+    }
 
     private lateinit var feedImagePickerRequest: androidx.activity.result.ActivityResultLauncher<Array<String>>
 
@@ -1310,6 +1313,7 @@ class HomeActivity : ComponentActivity() {
         dock = findViewById(R.id.dock)
         drawer = findViewById(R.id.drawer)
         drawer.onConnectCalendar = { searchCalendarPermissionRequest.launch(android.Manifest.permission.READ_CALENDAR) }
+        drawer.onRequestContactsPermission = { contactsPermissionRequest.launch(android.Manifest.permission.READ_CONTACTS) }
         drawer.onEditAppCard = { app ->
             if (feed == null && app.key !in hiddenDrawerApps && drawer.isProfileCurrent(app.key.userSerial)) {
                 openFeed(force = true, showKeyboard = false)
@@ -6445,15 +6449,16 @@ class HomeActivity : ComponentActivity() {
     }
 
     /** Hands an explicitly selected search action to another app. */
-    private fun launchSearchAction(intent: Intent) {
-        if (intent.component == null) {
+    private fun launchSearchAction(intent: Intent): Boolean {
+        return try {
             startActivity(intent)
-            return
-        }
-        try {
-            startActivity(intent)
-        } catch (error: ActivityNotFoundException) {
+            true
+        } catch (_: ActivityNotFoundException) {
             showSnackbar(R.string.app_launch_failed, folderDialog)
+            false
+        } catch (_: SecurityException) {
+            showSnackbar(R.string.app_launch_failed, folderDialog)
+            false
         }
     }
 

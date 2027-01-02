@@ -124,6 +124,7 @@ internal fun SearchProvidersScreen(onBack: () -> Unit) {
     fun update(next: List<SearchProviderSetting>) {
         if (next == providers) return
         preferences.save(next)
+        SearchProviderHistory(context).removeProviders(next.mapTo(mutableSetOf()) { it.id })
         providers = next
     }
 

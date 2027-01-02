@@ -15,6 +15,7 @@ import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
+import android.os.CancellationSignal
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.CalendarContract
@@ -103,6 +104,17 @@ class FeedCalendarCardTest {
             assertNotNull(card.text(R.string.feed_calendar_permission))
             assertEquals(View.VISIBLE, card.text(R.string.feed_calendar_new_event)!!.visibility)
         }
+    }
+
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.Q)
+    @Test
+    fun searchByTitleFindsMatchesBeyondFeedPreviewLimit() = withCalendarFixture { _, context ->
+        context.provider.titles = listOf("One", "Two", "Three", "Needle", "Needle twin")
+        val now = System.currentTimeMillis()
+        val matches = queryFeedCalendar(context.contentResolver, now, CancellationSignal(), titleQuery = "needle", resultLimit = 8)
+        assertEquals(listOf("Needle", "Needle twin"), matches?.map { it.title })
+        val limited = queryFeedCalendar(context.contentResolver, now, CancellationSignal(), titleQuery = "needle", resultLimit = 1)
+        assertEquals(listOf("Needle"), limited?.map { it.title })
     }
 
     @Test
@@ -540,6 +552,7 @@ class FeedCalendarCardTest {
     }
 
     private class FixtureProvider : ContentProvider() {
+        var titles = listOf("Fixture event")
         val queries = AtomicInteger()
         @Volatile var entered: CountDownLatch? = null
         @Volatile var release: CountDownLatch? = null
@@ -567,7 +580,9 @@ class FeedCalendarCardTest {
             }
             val now = System.currentTimeMillis()
             return MatrixCursor(projection!!).apply {
-                addRow(arrayOf<Any>(7L, "Fixture event", now + 60_000L, now + 120_000L, 0))
+                titles.forEachIndexed { index, title ->
+                    addRow(arrayOf<Any>(index.toLong() + 7L, title, now + 60_000L, now + 120_000L, 0))
+                }
             }
         }
 

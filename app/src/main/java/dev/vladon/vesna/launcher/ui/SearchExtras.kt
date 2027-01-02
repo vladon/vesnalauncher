@@ -27,6 +27,7 @@ import android.widget.Toast
 import dev.vladon.vesna.launcher.R
 import dev.vladon.vesna.launcher.VesnaApplication
 import dev.vladon.vesna.launcher.settings.LauncherSearchPreferences
+import dev.vladon.vesna.launcher.settings.SettingsActivity
 import dev.vladon.vesna.launcher.settings.SearchProviderPreferences
 import dev.vladon.vesna.launcher.settings.SearchProviderSetting
 import dev.vladon.vesna.launcher.settings.encodeSearchProviderQuery
@@ -421,6 +422,32 @@ internal fun searchProviderWebIntent(template: String, query: String): Intent =
     Intent(Intent.ACTION_VIEW, Uri.parse(template.replace("%s", encodeSearchProviderQuery(query))).normalizeScheme())
         .addCategory(Intent.CATEGORY_BROWSABLE)
 
+internal fun searchProviderIntent(context: Context, provider: SearchProvider, query: String): Intent? {
+    if (query.isBlank() || !searchProviderAvailable(context, provider.component)) return null
+    val template = provider.template
+    val intent = if (template != null) {
+        if (!validSearchProviderTemplate(template)) return null
+        searchProviderWebIntent(template, query)
+    } else {
+        val encoded = Uri.encode(query)
+        when (provider.label) {
+            R.string.drawer_search_action_web -> if (provider.browser) Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=$encoded"))
+                else Intent(Intent.ACTION_WEB_SEARCH).putExtra(SearchManager.QUERY, query)
+            R.string.drawer_search_action_store -> Intent(Intent.ACTION_VIEW, Uri.parse("market://search?q=$encoded&c=apps"))
+            R.string.drawer_search_action_maps -> Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=$encoded"))
+            else -> Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$encoded"))
+        }
+    }
+    if (!searchProviderHandles(context, intent, provider.component)) return null
+    return intent.setComponent(provider.component)
+}
+
+internal fun searchProviderHistoryIntent(context: Context, providerId: String, query: String): Intent? {
+    val setting = SearchProviderPreferences(context).load().firstOrNull { it.id == providerId && it.enabled } ?: return null
+    val provider = resolveSearchProviders(context, listOf(setting)).singleOrNull() ?: return null
+    return searchProviderIntent(context, provider, query)
+}
+
 internal fun resolveSearchProviders(
     context: Context,
     settings: List<SearchProviderSetting> = SearchProviderPreferences(context).load(),
@@ -486,9 +513,12 @@ internal fun populateSearchExtras(
     eligibleSerials: () -> Set<Long>,
     currentQuery: () -> String,
     onProvidersInvalidated: () -> Unit,
+    onProviderDispatch: (providerId: String, query: String) -> Unit = { _, _ -> },
+    showProviderNotice: Boolean = false,
     launch: (Intent) -> Unit,
 ): String? {
     container.removeAllViews()
+    container.tag = null
     if (query.isBlank()) return null
     val context = container.context
     val density = context.resources.displayMetrics.density
@@ -555,11 +585,42 @@ internal fun populateSearchExtras(
             }
         })
     }
-    if (!external) return result
+    fun addProviderSettingsNotice(message: Int) {
+        container.tag = R.string.provider_settings_route
+        container.addView(TextView(context).apply {
+            text = context.getString(message)
+            setTextColor(textColor)
+            textSize = 14f
+            setPadding(dp(24), dp(8), dp(24), 0)
+        })
+        container.addView(TextView(context).apply {
+            setText(R.string.provider_settings_route)
+            contentDescription = context.getString(R.string.provider_settings_route)
+            setTextColor(textColor)
+            textSize = 16f
+            gravity = Gravity.CENTER_VERTICAL
+            minHeight = dp(48)
+            setPadding(dp(24), 0, dp(24), 0)
+            isFocusable = true
+            setOnClickListener {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("vesna://settings/search"))
+                    .setComponent(ComponentName(context, SettingsActivity::class.java))
+                try { launch(intent) } catch (_: ActivityNotFoundException) { } catch (_: SecurityException) { }
+            }
+        })
+    }
+    if (!external) {
+        if (showProviderNotice) addProviderSettingsNotice(R.string.provider_actions_off)
+        return result
+    }
     val scope = searchProviderScope(context, eligibleSerials())
     val providers = providerCache.providers(scope)
     if (scope == null || scope != searchProviderScope(context, eligibleSerials())) {
         providerCache.invalidate()
+        return result
+    }
+    if (providers.isEmpty()) {
+        if (showProviderNotice) addProviderSettingsNotice(R.string.provider_unavailable)
         return result
     }
     val icons = LinearLayout(context).apply {
@@ -615,28 +676,9 @@ internal fun populateSearchExtras(
                     return@setOnClickListener
                 }
                 val current = currentQuery()
-                if (current.isBlank()) return@setOnClickListener
-                val template = provider.template
-                val intent = if (template != null) {
-                    if (!validSearchProviderTemplate(template)) {
-                        invalidateProviders()
-                        return@setOnClickListener
-                    }
-                    val customIntent = searchProviderWebIntent(template, current)
-                    if (!searchProviderHandles(context, customIntent, provider.component)) {
-                        invalidateProviders()
-                        return@setOnClickListener
-                    }
-                    customIntent
-                } else {
-                    val encoded = Uri.encode(current)
-                    when (provider.label) {
-                        R.string.drawer_search_action_web -> if (provider.browser) Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=$encoded"))
-                            else Intent(Intent.ACTION_WEB_SEARCH).putExtra(SearchManager.QUERY, current)
-                        R.string.drawer_search_action_store -> Intent(Intent.ACTION_VIEW, Uri.parse("market://search?q=$encoded&c=apps"))
-                        R.string.drawer_search_action_maps -> Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=$encoded"))
-                        else -> Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$encoded"))
-                    }
+                val intent = searchProviderIntent(context, provider, current) ?: run {
+                    invalidateProviders()
+                    return@setOnClickListener
                 }
                 if (!providerCache.contains(searchProviderScope(context, eligibleSerials()), provider) ||
                     !searchProviderAvailable(context, provider.component)
@@ -644,8 +686,14 @@ internal fun populateSearchExtras(
                     invalidateProviders()
                     return@setOnClickListener
                 }
-                intent.setComponent(provider.component)
-                try { launch(intent) } catch (_: ActivityNotFoundException) { invalidateProviders() } catch (_: SecurityException) { invalidateProviders() }
+                try {
+                    launch(intent)
+                    onProviderDispatch(provider.id, current)
+                } catch (_: ActivityNotFoundException) {
+                    invalidateProviders()
+                } catch (_: SecurityException) {
+                    invalidateProviders()
+                }
             }
         }
         val targetSize = if (customName != null) LinearLayout.LayoutParams.WRAP_CONTENT else dp(56)

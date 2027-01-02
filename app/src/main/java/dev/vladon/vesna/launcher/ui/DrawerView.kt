@@ -1,5 +1,6 @@
 package dev.vladon.vesna.launcher.ui
 
+import android.Manifest
 import android.app.Activity
 import android.app.KeyguardManager
 import android.content.ActivityNotFoundException
@@ -14,6 +15,8 @@ import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
+import android.os.OperationCanceledException
 import android.os.Process
 import android.os.PowerManager
 import android.os.SystemClock
@@ -84,7 +87,12 @@ import dev.vladon.vesna.launcher.settings.DrawerTransition
 import dev.vladon.vesna.launcher.settings.EXTRA_DRAWER_FOLDER_ID
 import dev.vladon.vesna.launcher.settings.SettingsActivity
 import dev.vladon.vesna.launcher.settings.LauncherSearchMode
+import dev.vladon.vesna.launcher.search.LocalContactResult
+import dev.vladon.vesna.launcher.search.LocalContacts
 import dev.vladon.vesna.launcher.settings.LauncherSearchPreferences
+import dev.vladon.vesna.launcher.settings.SearchProviderHistory
+import dev.vladon.vesna.launcher.settings.searchProviderLabel
+import dev.vladon.vesna.launcher.settings.currentSearchProfileSerial
 import dev.vladon.vesna.launcher.settings.isPullToSearchAvailable
 import java.io.IOException
 import java.util.IdentityHashMap
@@ -97,6 +105,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
@@ -130,8 +139,9 @@ class DrawerView @JvmOverloads constructor(
     var onAppClick: ((LauncherApp) -> Boolean)? = null
 
     /** Launched when the user taps a search action; the drawer stays out of network decisions. */
-    var onSearchAction: ((Intent) -> Unit)? = null
+    var onSearchAction: ((Intent) -> Boolean)? = null
     internal var onConnectCalendar: (() -> Unit)? = null
+    internal var onRequestContactsPermission: (() -> Unit)? = null
     internal var calendarAppHandlesInsert: (String) -> Boolean = { packageName ->
         try {
             val intent = Intent(Intent.ACTION_INSERT)
@@ -519,6 +529,8 @@ class DrawerView @JvmOverloads constructor(
             focusLostToHomeOwnedWindow = false
             drawerActionEpoch++
             hideSearchCalendar()
+            cancelContactSearch()
+            cancelCalendarTitleSearch()
             invalidateShortcutSearch()
         }
     }
@@ -549,6 +561,18 @@ class DrawerView @JvmOverloads constructor(
     @Volatile private var searchCalendarGeneration = 0L
     @Volatile private var searchCalendarVisible = false
     private val searchCalendarVisibleBounds = android.graphics.Rect()
+    private var contactSearchSignal: CancellationSignal? = null
+    private var contactSearchJob: Job? = null
+    private var contactSearchGeneration = 0L
+    private var contactSearchQuery: String? = null
+    private var contactSearchIncludeContent: Boolean? = null
+    private var contactSearchResults: List<LocalContactResult> = emptyList()
+    private var contactsPermissionDenied = false
+    private var calendarTitleSearchSignal: CancellationSignal? = null
+    private var calendarTitleSearchJob: Job? = null
+    private var calendarTitleSearchGeneration = 0L
+    private var calendarTitleSearchQueryKey: String? = null
+    private var calendarTitleSearchResults: List<FeedCalendarEvent> = emptyList()
     private val adapter: DrawerAppsAdapter
     private val density = resources.displayMetrics.density
     private var contentInsets = Insets.NONE
@@ -1393,16 +1417,107 @@ class DrawerView @JvmOverloads constructor(
             snapshot != null &&
             (snapshot.hostAccess != ShortcutHostAccess.AVAILABLE || selectedTabId == DRAWER_WORK_TAB_ID)
         val actionsEpoch = filterEpoch
+        var providerLaunchAccepted = false
         val localResult = populateSearchExtras(
             searchActionsView, query, externalSearchActions, microresults, surfaceStyling.supportingTextColor,
             providerCache, ::searchProviderProfiles, { searchField.text?.toString().orEmpty() },
             { if (isOpen) applyFilter(resetScroll = false) },
+            onProviderDispatch = { providerId, submittedQuery ->
+                if (providerLaunchAccepted && searchPreferences.providerHistoryEnabled && selectedTabId != DRAWER_WORK_TAB_ID) {
+                    SearchProviderHistory(context).record(currentSearchProfileSerial(context), providerId, submittedQuery)
+                }
+            },
+            showProviderNotice = isOpen && isSearchOpen && isAttachedToWindow && isShown && windowVisibility == VISIBLE && hasWindowFocus() && !obscuredByFeed && !profileAccessPending && !privacyRefreshPending && selectedTabId != DRAWER_WORK_TAB_ID && isPersonalCalendarScope(),
         ) { intent ->
+            providerLaunchAccepted = false
             if (actionsEpoch == filterEpoch && isOpen && drawerGroups === groupsStore.state.value) {
-                onSearchAction?.invoke(intent)
-                if (closeOnLaunch()) close()
+                val dispatch = onSearchAction
+                if (dispatch != null) {
+                    providerLaunchAccepted = dispatch(intent)
+                    if (providerLaunchAccepted && closeOnLaunch()) close()
+                }
             }
         }
+        val hasProviderResults = localResult != null ||
+            (searchActionsView.childCount > 0 && searchActionsView.tag != R.string.provider_settings_route)
+        updateContactSearch(query)
+        if (isPersonalCalendarScope() && (isSearchOpen || searchPreferences.contactsSearchEnabled)) {
+            appendLocalContactSearchRows(
+                container = searchActionsView,
+                query = query,
+                permissionDenied = contactsPermissionDenied,
+                searching = contactSearchJob?.isActive == true && contactSearchQuery == query,
+                results = contactSearchResults.takeIf { contactSearchQuery == query }.orEmpty(),
+                textColor = surfaceStyling.supportingTextColor,
+                onEnable = {
+                    if (LocalContacts.hasPermission(context)) {
+                        LauncherSearchPreferences(context).contactsSearchEnabled = true
+                        contactsPermissionDenied = false
+                        applyFilter(resetScroll = false)
+                    } else onRequestContactsPermission?.invoke()
+                },
+                onIntent = { intent ->
+                    try { context.startActivity(intent) } catch (_: ActivityNotFoundException) {
+                        Toast.makeText(context, R.string.search_url_unavailable, Toast.LENGTH_SHORT).show()
+                    } catch (_: SecurityException) {
+                        Toast.makeText(context, R.string.search_url_unavailable, Toast.LENGTH_SHORT).show()
+                    }
+                },
+            )
+        }
+        updateCalendarTitleSearch(query)
+        if (selectedTabId != DRAWER_WORK_TAB_ID) {
+            if (query.isNotBlank() && isPersonalCalendarScope() &&
+            searchCalendarDeviceAvailable() &&
+            context.checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED &&
+            FeedCalendarConsent(context, CalendarConsentScope.SEARCH).isConnected()
+        ) {
+            appendCalendarTitleSearchRows(
+                container = searchActionsView,
+                query = query,
+                events = calendarTitleSearchResults.takeIf { calendarTitleSearchQueryKey == query }.orEmpty(),
+                searching = calendarTitleSearchJob?.isActive == true && calendarTitleSearchQueryKey == query,
+                textColor = surfaceStyling.supportingTextColor,
+                onOpen = { intent ->
+                    try { context.startActivity(intent) } catch (_: ActivityNotFoundException) {
+                        Toast.makeText(context, R.string.search_url_unavailable, Toast.LENGTH_SHORT).show()
+                    } catch (_: SecurityException) {
+                        Toast.makeText(context, R.string.search_url_unavailable, Toast.LENGTH_SHORT).show()
+                    }
+                },
+            )
+            }
+        }
+        if (externalSearchActions) appendProviderSearchHistory(
+            searchActionsView, query, isSearchOpen, selectedTabId == DRAWER_WORK_TAB_ID, searchPreferences,
+            surfaceStyling.supportingTextColor,
+            onUse = { providerId, savedQuery ->
+                val intent = searchProviderHistoryIntent(context, providerId, savedQuery)
+                if (intent == null) {
+                    Toast.makeText(context, R.string.provider_unavailable, Toast.LENGTH_SHORT).show()
+                } else {
+                    val dispatch = onSearchAction
+                    if (dispatch != null && externalSearchActions && isOpen && isSearchOpen && hasWindowFocus() && !obscuredByFeed &&
+                        !profileAccessPending && !privacyRefreshPending && selectedTabId != DRAWER_WORK_TAB_ID &&
+                        isPersonalCalendarScope() && drawerGroups === groupsStore.state.value
+                    ) {
+                        try {
+                            if (dispatch(intent) && closeOnLaunch()) close()
+                        } catch (_: ActivityNotFoundException) {
+                            Toast.makeText(context, R.string.provider_unavailable, Toast.LENGTH_SHORT).show()
+                        } catch (_: SecurityException) {
+                            Toast.makeText(context, R.string.provider_unavailable, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            },
+            onRemove = { applyFilter(resetScroll = false) },
+        )
+        // Setup and empty-state rows are not matches. Card actions are appended below.
+        val rowsBeforeCards = searchActionsView.childCount
+        val hasLocalMatches =
+            (contactSearchQuery == query && (contactSearchJob?.isActive == true || contactSearchResults.isNotEmpty())) ||
+                (calendarTitleSearchQueryKey == query && (calendarTitleSearchJob?.isActive == true || calendarTitleSearchResults.isNotEmpty()))
         searchField.inlineResult = localResult?.takeIf { isOpen && isSearchOpen && !isWindowSearchOpen && it != query }
         syncSearchCalendar(query, queryChanged)
         val namedCardNeedle = searchKey(query)
@@ -1446,13 +1561,18 @@ class DrawerView @JvmOverloads constructor(
         for (card in savedCards) if (card.matches(namedCardNeedle)) {
             addNamedCardActions(card, namedCardNeedle, snapshot)
         }
-        quickLaunchResult = if (query.isNotBlank() && searchActionsView.childCount == 0 && (!shortcutsEnabled || shortcutJob == null && snapshot != null)) {
-            unique?.takeIf { it is DrawerEntry.App || it is DrawerEntry.Shortcut }
-        } else null
         searchCalendarFeatured = (displayedApps.singleOrNull() as? DrawerEntry.App)?.takeIf {
             hasCalendar && it.asCard && it.app.key.userSerial == personalProfileSerial &&
                 calendarAppHandlesInsert(it.app.key.packageName)
         }?.app?.key
+        quickLaunchResult = if (
+            query.isNotBlank() &&
+            !hasCalendar &&
+            !hasProviderResults && !hasLocalMatches && searchActionsView.childCount == rowsBeforeCards &&
+            (!shortcutsEnabled || shortcutJob == null && snapshot != null)
+        ) {
+            unique?.takeIf { it is DrawerEntry.App || it is DrawerEntry.Shortcut }
+        } else null
         searchActionsView.isVisible = searchActionsView.childCount > 0
         val newDisplayedAppKeys = displayedApps.asSequence().mapNotNull { (it as? DrawerEntry.App)?.app?.key }.toSet()
         val heldApp = heldDrawerApp
@@ -1622,6 +1742,119 @@ class DrawerView @JvmOverloads constructor(
                     invalidateShortcutSearch()
                     return@launch
                 }
+            }
+        }
+    }
+
+    private fun cancelContactSearch() {
+        contactSearchGeneration++
+        contactSearchJob?.cancel()
+        contactSearchJob = null
+        contactSearchSignal?.cancel()
+        contactSearchSignal = null
+        contactSearchQuery = null
+        contactSearchIncludeContent = null
+        contactSearchResults = emptyList()
+    }
+
+    private fun cancelCalendarTitleSearch() {
+        calendarTitleSearchGeneration++
+        calendarTitleSearchJob?.cancel()
+        calendarTitleSearchJob = null
+        calendarTitleSearchSignal?.cancel()
+        calendarTitleSearchSignal = null
+        calendarTitleSearchQueryKey = null
+        calendarTitleSearchResults = emptyList()
+    }
+
+    internal fun onContactsPermissionResult(granted: Boolean) {
+        LauncherSearchPreferences(context).contactsSearchEnabled = granted
+        contactsPermissionDenied = !granted
+        cancelContactSearch()
+        if (isOpen) applyFilter(resetScroll = false)
+    }
+
+    internal fun updateContactSearch(query: String) {
+        val prefs = LauncherSearchPreferences(context)
+        val includeContent = prefs.contactCardContentEnabled
+        if (query.isBlank() || !prefs.contactsSearchEnabled || !isPersonalCalendarScope()) {
+            cancelContactSearch()
+            return
+        }
+        if (!LocalContacts.hasPermission(context)) {
+            prefs.contactsSearchEnabled = false
+            cancelContactSearch()
+            return
+        }
+        if (!LocalContacts.canSearch(context)) {
+            cancelContactSearch()
+            return
+        }
+        if (contactSearchQuery == query && contactSearchIncludeContent == includeContent) return
+        cancelContactSearch()
+        contactSearchQuery = query
+        contactSearchIncludeContent = includeContent
+        val signal = CancellationSignal()
+        contactSearchSignal = signal
+        val generation = contactSearchGeneration
+        contactSearchJob = drawerScope?.launch {
+            kotlinx.coroutines.delay(160)
+            val results = try {
+                withContext(Dispatchers.IO) { LocalContacts.search(context, query, includeContent, signal) }
+            } catch (_: SecurityException) {
+                emptyList()
+            } catch (_: OperationCanceledException) {
+                emptyList()
+            } catch (_: IllegalStateException) {
+                emptyList()
+            }
+            if (generation == contactSearchGeneration && contactSearchQuery == query && isOpen && isPersonalCalendarScope()) {
+                contactSearchJob = null
+                contactSearchSignal = null
+                if (!LocalContacts.hasPermission(context)) prefs.contactsSearchEnabled = false
+                contactSearchResults = if (LocalContacts.canSearch(context)) results else emptyList()
+                applyFilter(resetScroll = false)
+            }
+        }
+    }
+
+    internal fun updateCalendarTitleSearch(query: String) {
+        val hasPermission = context.checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
+        val connected = FeedCalendarConsent(context, CalendarConsentScope.SEARCH).isConnected()
+        if (query.isBlank() || selectedTabId == DRAWER_WORK_TAB_ID || !isPersonalCalendarScope() ||
+            !searchCalendarDeviceAvailable() || !hasPermission || !connected
+        ) {
+            cancelCalendarTitleSearch()
+            return
+        }
+        if (calendarTitleSearchQueryKey == query) return
+        cancelCalendarTitleSearch()
+        calendarTitleSearchQueryKey = query
+        val signal = CancellationSignal()
+        calendarTitleSearchSignal = signal
+        val generation = calendarTitleSearchGeneration
+        calendarTitleSearchJob = drawerScope?.launch {
+            kotlinx.coroutines.delay(160)
+            val results = try {
+                withContext(Dispatchers.IO) {
+                    queryFeedCalendar(context.contentResolver, System.currentTimeMillis(), signal, titleQuery = query, resultLimit = 8) ?: emptyList()
+                }
+            } catch (_: SecurityException) {
+                emptyList()
+            } catch (_: OperationCanceledException) {
+                emptyList()
+            } catch (_: IllegalStateException) {
+                emptyList()
+            }
+            if (generation == calendarTitleSearchGeneration && calendarTitleSearchQueryKey == query && isOpen) {
+                calendarTitleSearchJob = null
+                calendarTitleSearchSignal = null
+                val stillAllowed = selectedTabId != DRAWER_WORK_TAB_ID && isPersonalCalendarScope() &&
+                    searchCalendarDeviceAvailable() &&
+                    context.checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED &&
+                    FeedCalendarConsent(context, CalendarConsentScope.SEARCH).isConnected()
+                calendarTitleSearchResults = if (stillAllowed) results else emptyList()
+                applyFilter(resetScroll = false)
             }
         }
     }
@@ -2676,6 +2909,8 @@ class DrawerView @JvmOverloads constructor(
     fun close() {
         discardUnconfirmedAutoCloseViewport()
         if (!isOpen) return
+        cancelContactSearch()
+        cancelCalendarTitleSearch()
         if (heldDrawerApp != null) {
             heldDrawerApp = null
             onItemDragCancelled?.invoke()
@@ -2774,6 +3009,8 @@ class DrawerView @JvmOverloads constructor(
 
     override fun onDetachedFromWindow() {
         hideSearchCalendar()
+        cancelContactSearch()
+        cancelCalendarTitleSearch()
         profileAccessEpoch++
         profileAccessPending = true
         if (heldDrawerApp != null) {

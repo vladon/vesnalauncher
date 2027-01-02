@@ -44,6 +44,21 @@ internal class LauncherSearchPreferences(context: Context, private val upgradedI
         get() = prefs.getBoolean(PRIVATE_KEYBOARD, true)
         set(value) = prefs.edit { putBoolean(PRIVATE_KEYBOARD, value) }
 
+    var contactsSearchEnabled: Boolean
+        get() = prefs.getBoolean(CONTACTS_SEARCH_ENABLED, false)
+        set(value) = prefs.edit { putBoolean(CONTACTS_SEARCH_ENABLED, value) }
+
+    var contactCardContentEnabled: Boolean
+        get() = prefs.getBoolean(CONTACT_CARD_CONTENT_ENABLED, false)
+        set(value) = prefs.edit { putBoolean(CONTACT_CARD_CONTENT_ENABLED, value) }
+
+    var providerHistoryEnabled: Boolean
+        get() = prefs.getBoolean(PROVIDER_HISTORY_ENABLED, true)
+        set(value) {
+            prefs.edit { putBoolean(PROVIDER_HISTORY_ENABLED, value) }
+            if (!value) SearchProviderHistory(appContext).clear()
+        }
+
     companion object {
         internal const val MODE = "launcher_search_mode"
         private const val LIMIT_APPS = "launcher_search_limit_apps_to_one_row"
@@ -51,5 +66,8 @@ internal class LauncherSearchPreferences(context: Context, private val upgradedI
         private const val MICRORESULTS = "launcher_search_microresults_enabled"
         private const val SHORTCUTS = "launcher_search_shortcuts_enabled"
         private const val PRIVATE_KEYBOARD = "launcher_search_private_keyboard"
+        private const val CONTACTS_SEARCH_ENABLED = "launcher_search_contacts_enabled"
+        private const val CONTACT_CARD_CONTENT_ENABLED = "launcher_search_contact_card_content_enabled"
+        private const val PROVIDER_HISTORY_ENABLED = "launcher_search_provider_history_enabled"
     }
 }

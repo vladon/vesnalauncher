@@ -22,6 +22,8 @@ import dev.vladon.vesna.launcher.R
 import dev.vladon.vesna.launcher.settings.LauncherSearchPreferences
 import dev.vladon.vesna.launcher.settings.SearchProviderPreferences
 import dev.vladon.vesna.launcher.settings.SearchProviderSetting
+import dev.vladon.vesna.launcher.settings.SearchProviderHistory
+import dev.vladon.vesna.launcher.settings.currentSearchProfileSerial
 import dev.vladon.vesna.launcher.settings.SettingsActivity
 import java.util.UUID
 import org.junit.After
@@ -127,6 +129,37 @@ class SearchProviderDispatchTest {
                 assertTrue(icon.performClick())
                 assertEquals(1, handed.size)
                 assertEquals(2, invalidated)
+            }
+        }
+    }
+
+    @Test
+    fun providerHistoryKeepsProviderIdentityAndRejectsRemovedProvider() {
+        var used: Pair<String, String>? = null
+        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                val isolated = object : ContextWrapper(activity) {
+                    override fun getSharedPreferences(name: String, mode: Int) =
+                        baseContext.getSharedPreferences(fixture, mode)
+                }
+                SearchProviderPreferences(isolated).save(listOf(SearchProviderSetting("web")))
+                val serial = currentSearchProfileSerial(isolated)
+                SearchProviderHistory(isolated).record(serial, "web", "saved trail")
+                val container = LinearLayout(isolated).apply { orientation = LinearLayout.VERTICAL }
+                activity.findViewById<ViewGroup>(android.R.id.content).addView(container)
+                appendProviderSearchHistory(
+                    container, "", searchOpen = true, workSelected = false,
+                    preferences = LauncherSearchPreferences(isolated), textColor = Color.BLACK,
+                    onUse = { providerId, query -> used = providerId to query },
+                    onRemove = {},
+                )
+                assertNull(used)
+                val row = container.getChildAt(1) as ViewGroup
+                assertTrue(row.getChildAt(0).performClick())
+                assertEquals("web" to "saved trail", used)
+                val disabledProviders = SearchProviderPreferences(isolated).load().map { if (it.id == "web") it.copy(enabled = false) else it }
+                SearchProviderPreferences(isolated).save(disabledProviders)
+                assertNull(searchProviderHistoryIntent(isolated, "web", "saved trail"))
             }
         }
     }
@@ -345,6 +378,40 @@ class SearchProviderDispatchTest {
                 assertNull(attempted.single().component)
                 assertEquals(query, attempted.single().data.toString())
                 assertFalse(unavailable)
+            }
+        }
+    }
+
+    @Test
+    fun disabledProviderActionsRouteToSettingsWithoutSendingQuery() {
+        val query = "private account token 8472"
+        val handed = mutableListOf<Intent>()
+        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+            until {
+                var focused = false
+                scenario.onActivity { focused = it.hasWindowFocus() }
+                focused
+            }
+            scenario.onActivity { activity ->
+                val container = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+                activity.findViewById<ViewGroup>(android.R.id.content).addView(container)
+                populateSearchExtras(container, query, external = false, microresultsEnabled = true,
+                    showProviderNotice = true, textColor = Color.BLACK,
+                    providerCache = SearchProviderCache { emptyList() },
+                    eligibleSerials = { emptySet() }, currentQuery = { query }, onProvidersInvalidated = {},
+                    launch = { handed.add(Intent(it)) })
+
+                val route = requireNotNull(findAction(container, activity.getString(R.string.provider_settings_route)))
+                assertTrue(route.performClick())
+                assertEquals(1, handed.size)
+                val intent = handed.single()
+                assertEquals(Intent.ACTION_VIEW, intent.action)
+                assertEquals("vesna://settings/search", intent.data.toString())
+                assertEquals(ComponentName(activity, SettingsActivity::class.java), intent.component)
+                assertFalse(intent.data.toString().contains(query))
+                assertTrue(intent.extras?.keySet()?.none { key ->
+                    intent.extras?.get(key)?.toString()?.contains(query) == true
+                } ?: true)
             }
         }
     }

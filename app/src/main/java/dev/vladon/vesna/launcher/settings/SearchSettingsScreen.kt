@@ -1,6 +1,10 @@
 package dev.vladon.vesna.launcher.settings
 
+import android.Manifest
+import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -103,6 +107,11 @@ import dev.vladon.vesna.launcher.ui.vesnaFocusRing
 @Composable
 internal fun SearchSettingsScreen(onBack: () -> Unit, searchTarget: Int? = null) {
     var showingProviders by rememberSaveable { mutableStateOf(false) }
+    var showingIntegrations by rememberSaveable { mutableStateOf(false) }
+    if (showingIntegrations) {
+        SearchIntegrationsScreen(onBack = { showingIntegrations = false })
+        return
+    }
     if (showingProviders) {
         SearchProvidersScreen(onBack = { showingProviders = false })
         return
@@ -133,6 +142,45 @@ internal fun SearchSettingsScreen(onBack: () -> Unit, searchTarget: Int? = null)
     var shortcuts by remember(preferences) { mutableStateOf(preferences.shortcutsEnabled) }
     var privateKeyboard by remember(preferences) { mutableStateOf(preferences.privateKeyboard) }
     var externalActions by remember(drawerPreferences) { mutableStateOf(drawerPreferences.externalSearchActions) }
+    var contactsSearchEnabled by remember(preferences) { mutableStateOf(preferences.contactsSearchEnabled) }
+    var contactCardContentEnabled by remember(preferences) { mutableStateOf(preferences.contactCardContentEnabled) }
+    var providerHistoryEnabled by remember(preferences) { mutableStateOf(preferences.providerHistoryEnabled) }
+    var showContactConsent by remember { mutableStateOf(false) }
+    var contactPermissionDenied by remember { mutableStateOf(false) }
+    val contactsPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        preferences.contactsSearchEnabled = granted
+        contactsSearchEnabled = granted
+        contactPermissionDenied = !granted
+    }
+    if (showContactConsent) {
+        AlertDialog(
+            onDismissRequest = { showContactConsent = false },
+            title = { Text(stringResource(R.string.settings_local_contacts_enable)) },
+            text = { Text(stringResource(R.string.settings_local_contacts_detail)) },
+            dismissButton = {
+                TextButton(onClick = { showContactConsent = false }, modifier = Modifier.vesnaFocusRing()) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showContactConsent = false
+                        if (context.checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) {
+                            preferences.contactsSearchEnabled = true
+                            contactsSearchEnabled = true
+                            contactPermissionDenied = false
+                        } else {
+                            contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                        }
+                    },
+                    modifier = Modifier.vesnaFocusRing(),
+                ) {
+                    Text(stringResource(R.string.search_contacts_allow))
+                }
+            },
+        )
+    }
     var hiddenApps by remember(drawerPreferences) { mutableStateOf(drawerPreferences.hiddenApps) }
     DisposableEffect(lifecycleOwner, preferences, drawerPreferences) {
         val observer = LifecycleEventObserver { _, event ->
@@ -144,6 +192,13 @@ internal fun SearchSettingsScreen(onBack: () -> Unit, searchTarget: Int? = null)
                 shortcuts = preferences.shortcutsEnabled
                 privateKeyboard = preferences.privateKeyboard
                 externalActions = drawerPreferences.externalSearchActions
+                contactsSearchEnabled = preferences.contactsSearchEnabled
+                contactCardContentEnabled = preferences.contactCardContentEnabled
+                providerHistoryEnabled = preferences.providerHistoryEnabled
+                if (context.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+                    preferences.contactsSearchEnabled = false
+                    contactsSearchEnabled = false
+                }
                 hiddenApps = drawerPreferences.hiddenApps
             }
         }
@@ -263,6 +318,60 @@ internal fun SearchSettingsScreen(onBack: () -> Unit, searchTarget: Int? = null)
                                 trailingContent = { Icon(painterResource(R.drawable.ic_settings_forward), contentDescription = null) },
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).vesnaFocusRing()
                                     .clickable(role = Role.Button) { showingProviders = true },
+                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                            )
+                        }
+                        Text(
+                            stringResource(R.string.search_settings_privacy),
+                            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 28.dp, bottom = 4.dp).semantics { heading() },
+                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Default),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        SearchSettingsTarget(searchTarget == R.string.settings_search_actions, R.string.settings_search_actions) {
+                            SearchToggle(R.string.settings_search_actions, R.string.settings_search_actions_detail, externalActions, asSwitch = true) { value ->
+                                drawerPreferences.externalSearchActions = value
+                                externalActions = value
+                            }
+                        }
+                        SearchSettingsTarget(searchTarget == R.string.settings_local_contacts_enable, R.string.settings_local_contacts_enable) {
+                            Column {
+                                SearchToggle(R.string.settings_local_contacts_enable, R.string.settings_local_contacts_detail, contactsSearchEnabled, asSwitch = true) { value ->
+                                    if (value) {
+                                        showContactConsent = true
+                                    } else {
+                                        preferences.contactsSearchEnabled = false
+                                        contactsSearchEnabled = false
+                                        contactPermissionDenied = false
+                                    }
+                                }
+                                if (contactPermissionDenied) {
+                                    Text(stringResource(R.string.search_contacts_denied), Modifier.padding(start = 16.dp, bottom = 8.dp), color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
+                        SearchSettingsTarget(searchTarget == R.string.contact_card_content_title, R.string.contact_card_content_title) {
+                            SearchToggle(R.string.contact_card_content_title, R.string.contact_card_content_detail, contactCardContentEnabled, asSwitch = true) { value ->
+                                preferences.contactCardContentEnabled = value
+                                contactCardContentEnabled = value
+                            }
+                        }
+                        SearchSettingsTarget(searchTarget == R.string.provider_history_title, R.string.provider_history_title) {
+                            Column {
+                                SearchToggle(R.string.provider_history_title, R.string.provider_history_detail, providerHistoryEnabled, asSwitch = true) { value ->
+                                    preferences.providerHistoryEnabled = value
+                                    providerHistoryEnabled = value
+                                }
+                                OutlinedButton(onClick = { SearchProviderHistory(context).clear() }, modifier = Modifier.padding(start = 16.dp).vesnaFocusRing()) {
+                                    Text(stringResource(R.string.provider_history_clear))
+                                }
+                            }
+                        }
+                        SearchSettingsTarget(searchTarget == R.string.search_integration_title, R.string.search_integration_title) {
+                            ListItem(
+                                headlineContent = { Text(stringResource(R.string.search_integration_title), style = searchPreferenceStyle()) },
+                                supportingContent = { Text(stringResource(R.string.search_integration_detail)) },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp).vesnaFocusRing()
+                                    .clickable(role = Role.Button) { showingIntegrations = true },
                                 colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                             )
                         }
