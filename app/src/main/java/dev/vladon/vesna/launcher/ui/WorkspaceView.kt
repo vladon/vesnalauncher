@@ -104,6 +104,7 @@ class WorkspaceView @JvmOverloads constructor(
     internal var onWidgetResizeModeChanged: ((Boolean) -> Unit)? = null
     internal var onWidgetReconfigure: ((WidgetEntity) -> Unit)? = null
     internal var onWidgetSizeChanged: ((AppWidgetHostView, Int, Int) -> Unit)? = null
+    internal var allowWidgetOverlapOnResize: () -> Boolean = { false }
 
     private class WidgetResizeSession(
         var widget: WidgetEntity,
@@ -163,9 +164,9 @@ class WorkspaceView @JvmOverloads constructor(
     internal fun beginWidgetResize(widget: WidgetEntity, info: AppWidgetProviderInfo, canConfigure: Boolean): Boolean {
         if (isLayoutLocked() || widgetCanAttach?.invoke(widget) != true ||
             info.resizeMode and AppWidgetProviderInfo.RESIZE_BOTH == 0 ||
-            (boundContent[widget.cellIndex] as? CellContent.WidgetCell)?.widget != widget
+            boundWidgets.firstOrNull { it.id == widget.id } != widget
         ) return false
-        val cell = findChildForCell(widget.cellIndex) as? WidgetCellView ?: return false
+        val cell = findWidgetView(widget.id) ?: return false
         if (cell.getChildAt(0) !is AppWidgetHostView) return false
         endWidgetResize()
         widgetResize = WidgetResizeSession(widget, info, canConfigure, cell, cell.importantForAccessibility, layoutDirection)
@@ -266,12 +267,13 @@ class WorkspaceView @JvmOverloads constructor(
     }
 
     private fun resizeCandidate(session: WidgetResizeSession, edge: WidgetResizeEdge, delta: Int): WidgetEntity? {
-        val host = (findChildForCell(session.widget.cellIndex) as? WidgetCellView)?.getChildAt(0) as? AppWidgetHostView
+        val host = findWidgetView(session.widget.id)?.getChildAt(0) as? AppWidgetHostView
             ?: return null
         val result = resizeWidgetEdge(session.widget, grid, session.info, edge, delta,
             layoutDirection == LAYOUT_DIRECTION_RTL, lastCellW, lastCellH,
             host.paddingLeft + host.paddingRight + 2 * cellHPadPx,
             host.paddingTop + host.paddingBottom + 2 * cellVPadPx)
+        if (allowWidgetOverlapOnResize()) return result
         val oldColumn = grid.columnOf(session.widget.cellIndex)
         val oldRow = grid.rowOf(session.widget.cellIndex)
         for (row in grid.rowOf(result.cellIndex) until grid.rowOf(result.cellIndex) + result.spanY) {
@@ -324,7 +326,7 @@ class WorkspaceView @JvmOverloads constructor(
                     updateResizeGestureExclusion()
                     announceForAccessibility(context.getString(R.string.widget_resize_description, candidate.spanX, candidate.spanY))
                 }
-                val bound = (boundContent[candidate.cellIndex] as? CellContent.WidgetCell)?.widget
+                val bound = boundWidgets.firstOrNull { it.id == candidate.id }
                 session.preview = if (accepted && bound != candidate) candidate else null
                 requestLayout()
                 invalidate()
@@ -651,6 +653,7 @@ class WorkspaceView @JvmOverloads constructor(
     private val dragSlop = ViewConfiguration.get(context).scaledTouchSlop
 
     private var boundContent: Map<Int, CellContent> = emptyMap()
+    private var boundWidgets: List<WidgetEntity> = emptyList()
     private var boundFolderContents: Map<Long, List<FolderPin>> = emptyMap()
 
     /** Geometry every measure, draw and hit test resolves against. */
@@ -698,12 +701,12 @@ class WorkspaceView @JvmOverloads constructor(
 
     internal val isDragging: Boolean get() = dragAnchor != null
     internal val draggingFolder: Folder? get() = (dragContent as? CellContent.FolderCell)?.folder
-    internal var reservedCellsMask = 0
+    internal var reservedCellsMask: Long = 0L
         set(value) {
             if (field == value) return
             field = value
             val target = dragTargetPosition
-            if (!grid.subgrid && target != null && grid.cellForPosition(target.x, target.y)?.let(::isCellReserved) == true) showDropHighlight(null)
+            if (widgetDragEntity == null && !grid.subgrid && target != null && grid.cellForPosition(target.x, target.y)?.let(::isCellReserved) == true) showDropHighlight(null)
         }
 
     private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1312,7 +1315,7 @@ class WorkspaceView @JvmOverloads constructor(
         showDropHighlight(null)
         if (cancelled || entity == null) return
         if (!moved) {
-            findChildForCell(fromCell)?.let { onWidgetOptions?.invoke(entity, it) }
+            findWidgetView(entity.id)?.let { onWidgetOptions?.invoke(entity, it) }
         } else {
             val cell = widgetDropCell(x, y)
             if (cell != null && cell != fromCell) {
@@ -1467,7 +1470,7 @@ class WorkspaceView @JvmOverloads constructor(
 
     internal fun cancelDrag() {
         if (widgetDragEntity != null) {
-            val widgetView = findChildForCell(widgetDragFromCell)
+            val widgetView = widgetDragEntity?.let { findWidgetView(it.id) }
             widgetDragEntity = null
             widgetDragArmed = false
             widgetDragActive = false
@@ -1511,6 +1514,7 @@ class WorkspaceView @JvmOverloads constructor(
         if (!hadMoves && moved.isEmpty()) return
         for (index in 0 until childCount) {
             val child = getChildAt(index)
+            if (child is WidgetCellView) continue
             val cell = child.tag as? Int ?: continue
             val old = boundContent[cell]?.let { contentPosition(cell, it) }
             val next = moved[cell]
@@ -1582,6 +1586,16 @@ class WorkspaceView @JvmOverloads constructor(
         val visualX = (x - gridLeft) / lastCellW
         val logicalX = if (layoutDirection == LAYOUT_DIRECTION_RTL) grid.columns - visualX else visualX
         val logicalY = (y - gridTop) / lastCellH
+        val widget = boundWidgets.lastOrNull { candidate ->
+            val cell = candidate.cellIndex
+            if (cell !in 0 until grid.columns * grid.rows || grid.rectangleMask(cell, candidate.spanX, candidate.spanY) == null) false else {
+                val column = grid.columnOf(cell).toFloat()
+                val row = grid.rowOf(cell).toFloat()
+                logicalX >= column && logicalX < column + candidate.spanX &&
+                    logicalY >= row && logicalY < row + candidate.spanY
+            }
+        }
+        if (widget != null) return widget.cellIndex to CellContent.WidgetCell(widget)
         return boundContent.entries.firstOrNull { (cell, content) ->
             val position = contentPosition(cell, content)
             val spanX = (content as? CellContent.WidgetCell)?.widget?.spanX ?: 1
@@ -1592,7 +1606,7 @@ class WorkspaceView @JvmOverloads constructor(
     }
 
     /** Whether a valid grid cell is held by a saved shortcut that is not drawn. */
-    internal fun isCellReserved(cell: Int): Boolean = reservedCellsMask and (1 shl cell) != 0
+    internal fun isCellReserved(cell: Int): Boolean = reservedCellsMask and (1L shl cell) != 0L
 
     internal var suppressPageDrawing = false
         set(value) {
@@ -1659,7 +1673,7 @@ class WorkspaceView @JvmOverloads constructor(
         if (visibleProfileSerials == serials) return
         visibleProfileSerials = serials
         cancelDrag()
-        bind(grid, boundContent, boundDragPagePreview, boundFolderContents)
+        bind(grid, boundContent, boundDragPagePreview, boundFolderContents, boundWidgets)
     }
 
     private fun profileVisible(serial: Long): Boolean = visibleProfileSerials?.contains(serial) != false
@@ -1669,6 +1683,7 @@ class WorkspaceView @JvmOverloads constructor(
         cells: Map<Int, CellContent>,
         isDragPagePreview: Boolean = false,
         folderContents: Map<Long, List<FolderPin>> = emptyMap(),
+        widgets: List<WidgetEntity> = cells.values.filterIsInstance<CellContent.WidgetCell>().map { it.widget },
     ) {
         boundDragPagePreview = isDragPagePreview
         val sourceCell = dragAnchor?.tag as? Int
@@ -1686,7 +1701,7 @@ class WorkspaceView @JvmOverloads constructor(
             if (!sameSource) cancelDrag()
         }
         widgetResize?.let { session ->
-            if (boundContent != cells) {
+            if (boundContent != cells || boundWidgets != widgets) {
                 session.lastDelta = Int.MIN_VALUE
                 if (session.edge != null) {
                     session.edge = null
@@ -1694,8 +1709,7 @@ class WorkspaceView @JvmOverloads constructor(
                     requestLayout()
                 }
             }
-            val current = cells.values.asSequence().filterIsInstance<CellContent.WidgetCell>()
-                .firstOrNull { it.widget.id == session.widget.id }?.widget
+            val current = widgets.firstOrNull { it.id == session.widget.id }
             if (grid != this.grid || current == null ||
                 current != session.widget && current != session.pending
             ) {
@@ -1711,7 +1725,7 @@ class WorkspaceView @JvmOverloads constructor(
             invalidate()
             requestLayout()
         }
-        if (boundContent != cells) { showSubgridPreview(null); requestLayout() }
+        if (boundContent != cells || boundWidgets != widgets) { showSubgridPreview(null); requestLayout() }
         pinSwipeCandidate?.let { candidate ->
             if (pageTouchActive && !pageSwipe && !dragPromoted && !longPressed && !widgetDragArmed &&
                 cells[pinSwipeCell] != candidate
@@ -1743,9 +1757,23 @@ class WorkspaceView @JvmOverloads constructor(
         val previousContent = boundContent
         boundContent = cells
         boundFolderContents = folderContents
+        boundWidgets = widgets
         val claimedCells = mutableSetOf<Int>()
+        val claimedWidgetIds = mutableSetOf<Long>()
         for (i in childCount - 1 downTo 0) {
             val child = getChildAt(i)
+            if (child is WidgetCellView) {
+                val id = child.widgetDatabaseId
+                val match = id?.takeIf { claimedWidgetIds.add(it) }?.let { widgetId ->
+                    widgets.firstOrNull { it.id == widgetId && grid.rectangleMask(it.cellIndex, it.spanX, it.spanY) != null }
+                }
+                if (match != null) {
+                    child.tag = match.cellIndex
+                } else {
+                    removeViewAt(i)
+                }
+                continue
+            }
             val oldCell = child.tag as? Int
             val oldContent = oldCell?.let(previousContent::get)
             val match = cells.entries.firstOrNull { (cell, content) ->
@@ -1755,8 +1783,7 @@ class WorkspaceView @JvmOverloads constructor(
                         else cell == oldCell && content.app.key == oldContent.app.key
                     is CellContent.FolderCell -> content is CellContent.FolderCell &&
                         content.folder.id == oldContent.folder.id
-                    is CellContent.WidgetCell -> content is CellContent.WidgetCell &&
-                        content.widget.id == oldContent.widget.id
+                    is CellContent.WidgetCell -> false
                     null -> false
                 }
             }
@@ -1768,31 +1795,17 @@ class WorkspaceView @JvmOverloads constructor(
             }
         }
         for ((cell, content) in cells) {
-            val wantWidget = content is CellContent.WidgetCell
-            var view = findChildForCell(cell)
-            // A stale tag mismatch (a widget child at a cell whose content
-            // became an app/folder, or the reverse) must not survive the
-            // rebind: replace the child with the correct view type.
-            if (view != null && (view is WidgetCellView) != wantWidget) {
-                removeView(view)
-                view = null
-            }
-            view = view ?: if (wantWidget) {
-                WidgetCellView(context).also {
-                    it.tag = cell
-                    addView(it)
-                }
-            } else {
-                AppIconView(context).also {
-                    it.useWallpaperStyle()
-                    it.gravity = android.view.Gravity.CENTER
-                    // The grid already insets each cell. Keep the tile's vertical
-                    // space for the icon and a complete line of scaled label text.
-                    it.setPadding(it.paddingLeft, 0, it.paddingRight, 0)
-                    it.tag = cell
-                    it.artworkScale = iconScale
-                    addView(it)
-                }
+            if (content is CellContent.WidgetCell) continue
+            var view = findChildForCell(cell) as? AppIconView
+            view = view ?: AppIconView(context).also {
+                it.useWallpaperStyle()
+                it.gravity = android.view.Gravity.CENTER
+                // The grid already insets each cell. Keep the tile's vertical
+                // space for the icon and a complete line of scaled label text.
+                it.setPadding(it.paddingLeft, 0, it.paddingRight, 0)
+                it.tag = cell
+                it.artworkScale = iconScale
+                addView(it)
             }
             if (content is CellContent.App && !profileVisible(content.app.key.userSerial)) {
                 val tile = view as AppIconView
@@ -1810,41 +1823,6 @@ class WorkspaceView @JvmOverloads constructor(
                 view.visibility = View.VISIBLE
                 view.isEnabled = true
                 view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
-            }
-            if (view is WidgetCellView && content is CellContent.WidgetCell) {
-                if (view.spanX != content.widget.spanX || view.spanY != content.widget.spanY) {
-                    view.requestLayout()
-                }
-                view.cornerRadiusDp = widgetCornerRadiusDp
-                view.spanX = content.widget.spanX
-                view.spanY = content.widget.spanY
-                val widget = content.widget
-                val identity = Triple(widget.appWidgetId, widget.ownerToken, widget.providerPackage + "/" + widget.providerClass)
-                if (identity != view.widgetIdentity) {
-                    view.removeAllViews()
-                    view.widgetIdentity = identity
-                }
-                refreshWidgetHost(view, widget)
-                view.contentDescription = context.getString(R.string.widget_cell_description)
-                // The long press arrives through the cell's own gesture
-                // detector: the host view consumes ordinary taps.
-                val cellView = view
-                view.onWidgetAccessibilityOptions = { onWidgetOptions?.invoke(content.widget, cellView) }
-                view.onWidgetDragProgress = { x, y -> reportWidgetDragProgress(x, y) }
-                view.onWidgetDragEnd = { x, y, cancelled -> finishWidgetDrag(x, y, cancelled) }
-                view.onWidgetLongPress = {
-                    cancelPendingPageSwipe()
-                    widgetDragEntity = content.widget
-                    widgetDragFromCell = cell
-                    widgetDragArmed = true
-                }
-                val moveTarget = widgetMoveTarget
-                view.setOnClickListener {
-                    if (moveTarget != null) {
-                        onWidgetMoveCellPicked?.invoke(moveTarget, cell)
-                    }
-                }
-                continue
             }
             val iconView = view as AppIconView
             iconView.setWorkspaceLabelOptions(labelShadow, labelSingleLine)
@@ -1885,13 +1863,47 @@ class WorkspaceView @JvmOverloads constructor(
                 }
             }
         }
+        ensureWidgetCells(widgets)
+    }
+
+    private fun ensureWidgetCells(widgets: List<dev.vladon.vesna.launcher.data.WidgetEntity>) {
+        for (widget in widgets) {
+            if (grid.rectangleMask(widget.cellIndex, widget.spanX, widget.spanY) == null) continue
+            val view = findWidgetView(widget.id) ?: WidgetCellView(context).also { addView(it) }
+            view.widgetDatabaseId = widget.id
+            view.tag = widget.cellIndex
+            view.spanX = widget.spanX
+            view.spanY = widget.spanY
+            view.cornerRadiusDp = widgetCornerRadiusDp
+            val identity = Triple(widget.appWidgetId, widget.ownerToken, widget.providerPackage + "/" + widget.providerClass)
+            if (view.widgetIdentity != identity) {
+                view.removeAllViews()
+                view.widgetIdentity = identity
+            }
+            refreshWidgetHost(view, widget)
+            view.contentDescription = context.getString(R.string.widget_cell_description)
+            view.visibility = View.VISIBLE
+            view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+            view.bringToFront()
+            view.onWidgetAccessibilityOptions = { onWidgetOptions?.invoke(widget, view) }
+            view.onWidgetDragProgress = { x, y -> reportWidgetDragProgress(x, y) }
+            view.onWidgetDragEnd = { x, y, cancelled -> finishWidgetDrag(x, y, cancelled) }
+            view.onWidgetLongPress = {
+                cancelPendingPageSwipe()
+                widgetDragEntity = widget
+                widgetDragFromCell = widget.cellIndex
+                widgetDragArmed = true
+            }
+            view.setOnClickListener {
+                widgetMoveTarget?.let { onWidgetMoveCellPicked?.invoke(it, widget.cellIndex) }
+            }
+        }
     }
 
     internal fun refreshWidgetHosts() {
         for (i in 0 until childCount) {
             val view = getChildAt(i) as? WidgetCellView ?: continue
-            val cell = view.tag as? Int ?: continue
-            val widget = (boundContent[cell] as? CellContent.WidgetCell)?.widget ?: continue
+            val widget = view.widgetDatabaseId?.let { id -> boundWidgets.firstOrNull { it.id == id } } ?: continue
             refreshWidgetHost(view, widget)
         }
     }
@@ -1962,7 +1974,7 @@ class WorkspaceView @JvmOverloads constructor(
             widgetViewProvider = previewWidget
             widgetCanAttach = this@WorkspaceView.widgetCanAttach
             this@WorkspaceView.visibleProfileSerials?.let { setVisibleProfiles(it) }
-            bind(state.grid, state.workspaceCells, folderContents = state.folderContents)
+            bind(state.grid, state.workspaceCells, folderContents = state.folderContents, widgets = state.workspaceWidgets)
             measure(MeasureSpec.makeMeasureSpec(this@WorkspaceView.width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(this@WorkspaceView.height, MeasureSpec.EXACTLY))
             layout(0, 0, this@WorkspaceView.width, this@WorkspaceView.height)
         }
@@ -2015,9 +2027,20 @@ class WorkspaceView @JvmOverloads constructor(
     fun contentAt(cell: Int): CellContent? = boundContent[cell]
 
     internal fun findChildForCell(cell: Int): View? {
+        var widgetFallback: WidgetCellView? = null
         for (i in 0 until childCount) {
             val child = getChildAt(i)
-            if ((child.tag as? Int) == cell) return child
+            if ((child.tag as? Int) != cell) continue
+            if (child !is WidgetCellView) return child
+            if (widgetFallback == null) widgetFallback = child
+        }
+        return widgetFallback
+    }
+
+    internal fun findWidgetView(id: Long): WidgetCellView? {
+        for (i in 0 until childCount) {
+            val child = getChildAt(i) as? WidgetCellView ?: continue
+            if (child.widgetDatabaseId == id) return child
         }
         return null
     }
@@ -2108,7 +2131,7 @@ class WorkspaceView @JvmOverloads constructor(
             val child = getChildAt(i)
             val spans = child as? WidgetCellView
             val resize = widgetResize?.takeIf {
-                spans != null && ((child.tag as? Int)?.let(boundContent::get) as? CellContent.WidgetCell)?.widget?.id == it.widget.id
+                spans != null && spans.widgetDatabaseId == it.widget.id
             }?.preview
             val childWSpan = if (spans == null) childW else (resize?.spanX ?: spans.spanX) * cellW - 2 * cellHPadPx
             val childHSpan = if (spans == null) childH else (resize?.spanY ?: spans.spanY) * cellH - 2 * cellVPadPx
@@ -2128,12 +2151,14 @@ class WorkspaceView @JvmOverloads constructor(
             val child = getChildAt(i)
             val cell = child.tag as? Int ?: continue
             val spans = child as? WidgetCellView
-            val resize = widgetResize?.takeIf {
-                spans != null && (boundContent[cell] as? CellContent.WidgetCell)?.widget?.id == it.widget.id
-            }?.preview
-            val position = resize?.let {
-                WorkspacePosition(grid.columnOf(it.cellIndex).toFloat(), grid.rowOf(it.cellIndex).toFloat())
-            } ?: boundContent[cell]?.let { contentPosition(cell, it) } ?: continue
+            val widget = spans?.widgetDatabaseId?.let { id -> boundWidgets.firstOrNull { it.id == id } }
+            val resize = widgetResize?.takeIf { widget?.id == it.widget.id }?.preview
+            val position = if (spans != null) {
+                val placedWidget = resize ?: widget ?: continue
+                WorkspacePosition(grid.columnOf(placedWidget.cellIndex).toFloat(), grid.rowOf(placedWidget.cellIndex).toFloat())
+            } else {
+                boundContent[cell]?.let { contentPosition(cell, it) } ?: continue
+            }
             val xPad = if (spans == null) min(cellHPadPx, (cellW - 1).coerceAtLeast(0) / 2) else 0
             val expandIcon = spans == null && child is AppIconView && canExpandLandscapeIcons(cellH)
             val yPad = if (spans == null && !expandIcon) min(cellVPadPx, (cellH - 1).coerceAtLeast(0) / 2) else 0
@@ -2142,7 +2167,6 @@ class WorkspaceView @JvmOverloads constructor(
             child.layout(x, y, x + child.measuredWidth, y + child.measuredHeight)
             if (child is WidgetCellView && resize == null) {
                 val host = child.getChildAt(0) as? AppWidgetHostView
-                val widget = (boundContent[cell] as? CellContent.WidgetCell)?.widget
                 val report = onWidgetSizeChanged
                 if (host != null && widget != null && widgetCanAttach?.invoke(widget) == true && report != null &&
                     (child.reportedWidth != child.measuredWidth || child.reportedHeight != child.measuredHeight)

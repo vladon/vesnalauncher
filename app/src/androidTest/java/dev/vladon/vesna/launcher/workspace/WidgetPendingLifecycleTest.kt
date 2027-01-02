@@ -119,11 +119,14 @@ class WidgetPendingLifecycleTest {
 
     @Test
     fun pendingConfigurationSurvivesRecreationAndStaleResultsCannotCancelIt() = runBlocking {
-        val first = requireNotNull(manager.begin(provider, 1, 3, 1, 2, 0))
+        val grid = GridCanvas.FIRST_RUN_DEFAULT
+        repo.resizeGrid(grid, updateSubgrid = true)
+        val first = requireNotNull(manager.begin(provider, 1, 3, 1, 2, 0, grid = grid))
         allocated.add(first.appWidgetId)
         val configuring = requireNotNull(manager.advance(first.token, WidgetPlacementPhase.BIND, WidgetPlacementPhase.CONFIGURE))
         val recreated = WidgetHostManager(context, db.widgetDao(), repo, hostId, stateName)
         assertEquals(configuring, recreated.pending())
+        assertEquals(grid, requireNotNull(recreated.pending()).grid)
         recreated.reconcile()
         assertTrue(first.appWidgetId in recreated.host().appWidgetIds)
         assertNull(recreated.begin(provider, 1, 0, 1, 1, 0))

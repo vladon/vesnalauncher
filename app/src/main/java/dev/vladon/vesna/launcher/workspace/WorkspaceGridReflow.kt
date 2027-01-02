@@ -21,7 +21,7 @@ internal fun reflowWorkspaceGrid(
     to: GridCanvas,
     pageCount: Int,
     placements: MutableList<GridPlacement>,
-    reserved: IntArray = IntArray(MAX_WORKSPACE_PAGES),
+    reserved: LongArray = LongArray(MAX_WORKSPACE_PAGES),
     fixed: Map<Int, List<WorkspacePosition>> = emptyMap(),
 ): Int? {
     if (pageCount !in 1..MAX_WORKSPACE_PAGES) return null
@@ -29,9 +29,9 @@ internal fun reflowWorkspaceGrid(
     placements.sortWith(compareBy<GridPlacement> { it.oldPage }.thenBy { it.oldCell }.thenBy { it.folder }.thenBy { it.id })
     val occupied = Array(MAX_WORKSPACE_PAGES) { mutableListOf<WorkspacePosition>() }
     for (page in occupied.indices) {
-        val mask = reserved.getOrElse(page) { 0 }
+        val mask = reserved.getOrElse(page) { 0L }
         for (cell in 0 until to.capacity) {
-            if (mask and (1 shl cell) != 0) occupied[page].add(to.position(cell, null, null)!!)
+            if (mask and (1L shl cell) != 0L) occupied[page].add(to.position(cell, null, null)!!)
         }
     }
     fun free(page: Int, position: WorkspacePosition): Boolean =

@@ -361,6 +361,10 @@ internal fun SettingsScreen(
     onHomePaddingChanged: (WorkspacePadding, WorkspacePadding) -> Unit,
     widgetCornerRadiusDp: Int,
     onWidgetCornerRadiusChanged: (Int) -> Unit,
+    widgetOverlapOnPlacement: Boolean,
+    onWidgetOverlapOnPlacementChanged: (Boolean) -> Unit,
+    widgetOverlapOnResize: Boolean,
+    onWidgetOverlapOnResizeChanged: (Boolean) -> Unit,
     grid: GridCanvas?,
     onApplyGridResize: suspend (GridCanvas) -> GridResizeResult,
     pinNewApps: Boolean,
@@ -905,6 +909,14 @@ internal fun SettingsScreen(
                                             WidgetCornerRadiusSetting(widgetCornerRadiusDp, onWidgetCornerRadiusChanged)
                                         }
                                         Spacer(Modifier.height(8.dp))
+                                        SearchTarget(searchTarget == R.string.settings_widget_overlap_placement) {
+                                            SettingsSwitch(R.string.settings_widget_overlap_placement, R.string.settings_widget_overlap_placement_detail, widgetOverlapOnPlacement, onWidgetOverlapOnPlacementChanged)
+                                        }
+                                        Spacer(Modifier.height(8.dp))
+                                        SearchTarget(searchTarget == R.string.settings_widget_overlap_resize) {
+                                            SettingsSwitch(R.string.settings_widget_overlap_resize, R.string.settings_widget_overlap_resize_detail, widgetOverlapOnResize, onWidgetOverlapOnResizeChanged)
+                                        }
+                                        Spacer(Modifier.height(8.dp))
                                         SearchTarget(searchTarget == R.string.settings_page_transition) {
                                             PageTransitionRow(pageTransition, onSelect = onPageTransitionChanged)
                                         }
@@ -1281,6 +1293,8 @@ private fun SettingsDirectory(
                     SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_workspace_grid, R.string.settings_workspace_grid_detail),
                     SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_home_padding, R.string.settings_home_padding_detail),
                     SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_widget_corner_radius, R.string.settings_widget_corner_radius_detail),
+                    SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_widget_overlap_placement, R.string.settings_widget_overlap_placement_detail),
+                    SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_widget_overlap_resize, R.string.settings_widget_overlap_resize_detail),
                     SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_page_transition, R.string.settings_page_transition_detail),
                     SearchEntry(SettingsPage.FOLDERS, R.string.settings_folder_paging, R.string.settings_folder_paging_detail),
                     SearchEntry(SettingsPage.HOME_SCREEN, R.string.settings_search_bar, R.string.settings_directory_search_detail),

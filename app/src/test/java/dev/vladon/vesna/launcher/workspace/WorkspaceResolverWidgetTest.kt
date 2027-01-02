@@ -34,7 +34,7 @@ class WorkspaceResolverWidgetTest {
         assertTrue(layout.cells[5] is CellContent.WidgetCell)
         // The 4x5 grid: a 2x2 anchored at 5 (row 1, col 1) covers 5, 6, 9, 10.
         for (covered in intArrayOf(5, 6, 9, 10)) {
-            assertTrue("Cell $covered must be reserved", layout.reservedCellsMask and (1 shl covered) != 0)
+            assertTrue("Cell $covered must be reserved", layout.reservedCellsMask and (1L shl covered) != 0L)
         }
     }
 
@@ -46,7 +46,7 @@ class WorkspaceResolverWidgetTest {
             widgets = listOf(widget(cell = 5, pageId = 1L)),
         )
         assertEquals(0, layout.cells.size)
-        assertEquals(0, layout.reservedCellsMask)
+        assertEquals(0L, layout.reservedCellsMask)
     }
 
     @Test
@@ -62,6 +62,18 @@ class WorkspaceResolverWidgetTest {
         )
         // The app keeps its cell; the covered neighbours are still reserved.
         assertTrue(layout.cells[5] is CellContent.App)
-        assertTrue(layout.reservedCellsMask and (1 shl 9) != 0)
+        assertEquals((1L shl 5) or (1L shl 6) or (1L shl 9) or (1L shl 10), layout.reservedCellsMask)
+        assertEquals(listOf(widget(cell = 5, pageId = 1L)), layout.widgets)
+    }
+
+    @Test
+    fun `widget overlapping last row preserves cell 41`() {
+        val grid = GridCanvas(columns = 6, rows = 7)
+        val layout = WorkspaceResolver.workspaceLayout(
+            emptyList(), emptyMap(), emptyList(), pageId = 1L, grid = grid,
+            widgets = listOf(widget(cell = 41, pageId = 1L, spanX = 1, spanY = 1)),
+        )
+        assertTrue(layout.cells[41] is CellContent.WidgetCell)
+        assertEquals(1L shl 41, layout.reservedCellsMask)
     }
 }

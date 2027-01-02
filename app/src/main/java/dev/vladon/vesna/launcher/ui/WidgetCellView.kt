@@ -36,6 +36,7 @@ class WidgetCellView(context: Context) : FrameLayout(context) {
     var spanX: Int = 2
     var spanY: Int = 2
     var widgetIdentity: Triple<Int, String?, String>? = null
+    internal var widgetDatabaseId: Long? = null
     internal var reportedWidth = -1
     internal var reportedHeight = -1
     internal var cornerRadiusDp = WorkspacePreferences.DEFAULT_WIDGET_CORNER_RADIUS_DP

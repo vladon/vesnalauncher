@@ -4,6 +4,8 @@ import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.provider.MediaStore
 import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
 import android.content.pm.LauncherApps
@@ -50,6 +52,9 @@ interface AppDiscovery {
     fun isPackageConfirmedInstalled(packageName: String, userSerial: Long): Boolean
 
     fun isActivityAvailable(key: AppKey): Boolean = false
+
+    /** Returns null when handler ordering cannot be provided; an empty list is a known empty result. */
+    fun freshDockPackageOrder(): List<String>? = null
 }
 
 internal fun Context.canPinScreen(info: ActivityInfo): Boolean {
@@ -203,6 +208,22 @@ internal class LauncherAppsAppDiscovery(
             )
         }
         return result
+    }
+
+    override fun freshDockPackageOrder(): List<String> {
+        val packageManager = appContext.packageManager
+        fun resolvedPackage(intent: Intent): String? = try {
+            packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+        } catch (_: SecurityException) {
+            null
+        }
+
+        val dialer = resolvedPackage(Intent(Intent.ACTION_DIAL))
+        val sms = resolvedPackage(Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:")))
+        val maps = resolvedPackage(Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=")))
+        val browser = resolvedPackage(Intent(Intent.ACTION_VIEW, Uri.parse("https://example.invalid")))
+        val camera = resolvedPackage(Intent(MediaStore.ACTION_IMAGE_CAPTURE))
+        return listOfNotNull(dialer, sms, maps, browser, camera).distinct()
     }
 
     override fun isActivityAvailable(key: AppKey): Boolean {

@@ -119,9 +119,9 @@ internal class WorkspacePreferences(
     }
 
     private fun putFreshDefaults(editor: SharedPreferences.Editor) {
-        editor.putInt(ICON_SCALE_PERCENT, 110)
-        editor.putInt(DockPreferences.ICON_SCALE_PERCENT, 110)
-        editor.putInt(DrawerPreferences.ICON_SCALE_PERCENT, 110)
+        editor.putInt(ICON_SCALE_PERCENT, 125)
+        editor.putInt(DockPreferences.ICON_SCALE_PERCENT, 125)
+        editor.putInt(DrawerPreferences.ICON_SCALE_PERCENT, 125)
         editor.putBoolean(DockPreferences.FOLLOWS_HOME_ICON_SCALE, true)
         // Once gesture presets are saved, the drawer can no longer distinguish a fresh install from a restore.
         editor.putString(DrawerPreferences.LABEL_FONT, LabelFont.CONDENSED.preferenceValue)
@@ -174,6 +174,14 @@ internal class WorkspacePreferences(
     var widgetCornerRadiusDp: Int
         get() = prefs.getInt(WIDGET_CORNER_RADIUS, DEFAULT_WIDGET_CORNER_RADIUS_DP).coerceIn(0, MAX_WIDGET_CORNER_RADIUS_DP)
         set(value) = prefs.edit { putInt(WIDGET_CORNER_RADIUS, value.coerceIn(0, MAX_WIDGET_CORNER_RADIUS_DP)) }
+
+    var widgetOverlapOnPlacement: Boolean
+        get() = prefs.getBoolean(WIDGET_OVERLAP_ON_PLACEMENT, false)
+        set(value) = prefs.edit { putBoolean(WIDGET_OVERLAP_ON_PLACEMENT, value) }
+
+    var widgetOverlapOnResize: Boolean
+        get() = prefs.getBoolean(WIDGET_OVERLAP_ON_RESIZE, false)
+        set(value) = prefs.edit { putBoolean(WIDGET_OVERLAP_ON_RESIZE, value) }
 
     var homePadding: Pair<WorkspacePadding, WorkspacePadding>
         get() = Pair(
@@ -483,6 +491,8 @@ internal class WorkspacePreferences(
         }
 
         const val WIDGET_CORNER_RADIUS = "home_widget_corner_radius"
+        const val WIDGET_OVERLAP_ON_PLACEMENT = "home_widget_overlap_on_placement"
+        const val WIDGET_OVERLAP_ON_RESIZE = "home_widget_overlap_on_resize"
         const val DEFAULT_WIDGET_CORNER_RADIUS_DP = 16
         const val MAX_WIDGET_CORNER_RADIUS_DP = 28
         const val HOME_PADDING_HORIZONTAL = "home_padding_horizontal"

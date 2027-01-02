@@ -93,9 +93,9 @@ class SettingsResetTest {
         WorkspacePreferences(prefs).initializeDefaults(upgradedInstall = true)
         assertFalse(dock.showLabels)
         assertEquals(WorkspacePadding.NONE to WorkspacePadding.NONE, home.homePadding)
-        assertEquals(110, home.iconScalePercent)
-        assertEquals(110, dock.iconScalePercent)
-        assertEquals(110, drawer.iconScalePercent)
+        assertEquals(125, home.iconScalePercent)
+        assertEquals(125, dock.iconScalePercent)
+        assertEquals(125, drawer.iconScalePercent)
         assertTrue(dock.followsHomeIconScale)
     }
 
@@ -129,9 +129,9 @@ class SettingsResetTest {
         assertFalse(dock.showLabels)
         assertTrue(dock.followsHomeIconScale)
         assertEquals(WorkspacePadding.NONE to WorkspacePadding.NONE, home.homePadding)
-        assertEquals(110, home.iconScalePercent)
-        assertEquals(110, dock.iconScalePercent)
-        assertEquals(110, DrawerPreferences(context) { true }.iconScalePercent)
+        assertEquals(125, home.iconScalePercent)
+        assertEquals(125, dock.iconScalePercent)
+        assertEquals(125, DrawerPreferences(context) { true }.iconScalePercent)
         home.iconScalePercent = 95
         assertEquals(95, dock.effectiveIconScalePercent(home.iconScalePercent))
     }
@@ -183,6 +183,23 @@ class SettingsResetTest {
         assertFalse(prefs.contains("style_home_text"))
         assertEquals(GestureAction.EXPAND_NOTIFICATIONS, workspace.gestureBinding(GestureId.SWIPE_DOWN))
         assertEquals(GestureAction.DESKTOP_PREVIEWS, workspace.gestureBinding(GestureId.PINCH_IN))
+    }
+
+    @Test fun overlapPreferencesStartDisabledCanBeEnabledIndependentlyAndReset() {
+        val preferences = WorkspacePreferences(prefs)
+        assertFalse(preferences.widgetOverlapOnPlacement)
+        assertFalse(preferences.widgetOverlapOnResize)
+
+        preferences.widgetOverlapOnPlacement = true
+        assertTrue(preferences.widgetOverlapOnPlacement)
+        assertFalse(preferences.widgetOverlapOnResize)
+        preferences.widgetOverlapOnResize = true
+        assertTrue(preferences.widgetOverlapOnPlacement)
+        assertTrue(preferences.widgetOverlapOnResize)
+
+        assertTrue(preferences.resetSettings())
+        assertFalse(preferences.widgetOverlapOnPlacement)
+        assertFalse(preferences.widgetOverlapOnResize)
     }
 
     @Test fun failedCommitRestoresOldSettingsAndRemovesNewPresets() {

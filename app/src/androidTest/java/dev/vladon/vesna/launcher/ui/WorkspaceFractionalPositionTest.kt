@@ -135,7 +135,7 @@ class WorkspaceFractionalPositionTest {
             pageId = 1, cellIndex = 12, spanX = 2, spanY = 1,
         ))
         val cells: Map<Int, CellContent> = mapOf(0 to app, 6 to folder, 12 to widget)
-        view.reservedCellsMask = (1 shl 12) or (1 shl 13)
+        view.reservedCellsMask = (1L shl 12) or (1L shl 13)
         var appClicks = 0
         var folderClicks = 0
         view.onAppClick = { assertSame(app.app, it); appClicks++ }

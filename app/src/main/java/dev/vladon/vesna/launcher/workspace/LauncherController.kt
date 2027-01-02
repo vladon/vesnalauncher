@@ -71,7 +71,9 @@ data class LauncherUiState(
     val apps: List<LauncherApp> = emptyList(),
     val catalogueReady: Boolean = false,
     val workspaceCells: Map<Int, CellContent> = emptyMap(),
-    val reservedWorkspaceCellsMask: Int = 0,
+    val reservedWorkspaceCellsMask: Long = 0L,
+    val workspaceWidgets: List<dev.vladon.vesna.launcher.data.WidgetEntity> =
+        workspaceCells.values.filterIsInstance<CellContent.WidgetCell>().map { it.widget },
     val grid: GridCanvas = GridCanvas.DEFAULT,
     val dock: DockLayout = DockLayout(emptyList(), emptyList()),
     val dockCapacity: Int = DockPages.DEFAULT_CAPACITY,
@@ -91,7 +93,7 @@ data class LauncherUiState(
     internal val folderRenameSignal: Long = 0,
     internal val folderRenameRevision: Long = 0,
 ) {
-    val isWorkspaceEmpty: Boolean get() = workspaceCells.isEmpty()
+    val isWorkspaceEmpty: Boolean get() = workspaceCells.isEmpty() && workspaceWidgets.isEmpty()
 }
 
 internal data class WorkspacePageGestureState(
@@ -107,12 +109,13 @@ internal class WorkspacePageVisuals(
     private val project: (Long) -> WorkspaceLayout,
 ) {
     fun page(pageId: Long): WorkspaceLayout =
-        if (pageId in pageIds) project(pageId) else WorkspaceLayout(emptyMap(), 0)
+        if (pageId in pageIds) project(pageId) else WorkspaceLayout(emptyMap(), 0L)
 
     fun matches(state: LauncherUiState): Boolean {
         if (state.activePageId !in pageIds || state.grid != grid) return false
-        val cells = page(state.activePageId).cells
-        if (cells != state.workspaceCells) return false
+        val layout = page(state.activePageId)
+        val cells = layout.cells
+        if (cells != state.workspaceCells || layout.widgets != state.workspaceWidgets) return false
         return cells.values.none { cell ->
             cell is CellContent.FolderCell &&
                 folderContents[cell.folder.id].orEmpty() != state.folderContents[cell.folder.id].orEmpty()
@@ -363,7 +366,8 @@ class LauncherController(
                 apps = layout.catalogue.apps,
                 catalogueReady = layout.catalogue.ready,
                 workspaceCells = workspace?.cells.orEmpty(),
-                reservedWorkspaceCellsMask = workspace?.reservedCellsMask ?: 0,
+                reservedWorkspaceCellsMask = workspace?.reservedCellsMask ?: 0L,
+                workspaceWidgets = workspace?.widgets.orEmpty(),
                 grid = saved.grid,
                 dock = layout.dock,
                 dockCapacity = saved.dockCapacity,
@@ -2186,7 +2190,7 @@ class LauncherController(
         val catalogue = discoverApps(savedKeys)
         publishCatalogue(catalogue)
         if (catalogue.apps.isNotEmpty()) {
-            workspaceRepository.seedOrAdopt(catalogue.apps)
+            workspaceRepository.seedOrAdopt(catalogue.apps, discovery::freshDockPackageOrder)
         }
         withContext(Dispatchers.IO) {
             workspaceRepository.confirmInstalledPackages(discovery::isPackageConfirmedInstalled)

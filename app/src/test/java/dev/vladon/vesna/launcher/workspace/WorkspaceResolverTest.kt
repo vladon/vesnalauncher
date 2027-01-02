@@ -43,10 +43,10 @@ class WorkspaceResolverTest {
         val available = mapOf(keyA to app(keyA))
         val first = WorkspaceResolver.workspaceLayout(items, available, emptyList())
         assertEquals(mapOf(0 to CellContent.App(app(keyA), pinId = 1L)), first.cells)
-        assertEquals(1 shl 3, first.reservedCellsMask)
+        assertEquals(1L shl 3, first.reservedCellsMask)
         val second = WorkspaceResolver.workspaceLayout(items, available, emptyList(), pageId = 2)
         assertTrue(second.cells.isEmpty())
-        assertEquals(1 shl 4, second.reservedCellsMask)
+        assertEquals(1L shl 4, second.reservedCellsMask)
     }
 
     @Test
@@ -59,13 +59,13 @@ class WorkspaceResolverTest {
             for (apps in listOf(mapOf(keyA to app(keyA)), mapOf(keyA to app(keyA), keyB to app(keyB)))) {
                 val layout = WorkspaceResolver.workspaceLayout(listOf(visible, invalid), apps, emptyList(), grid = grid)
                 assertEquals(expected, layout.cells)
-                assertEquals(-1, layout.reservedCellsMask)
+                assertEquals(-1L, layout.reservedCellsMask)
             }
             val otherPage = WorkspaceResolver.workspaceLayout(
                 listOf(visible, invalid), mapOf(keyA to app(keyA)), emptyList(), pageId = 2, grid = grid,
             )
             assertTrue(otherPage.cells.isEmpty())
-            assertEquals(0, otherPage.reservedCellsMask)
+            assertEquals(0L, otherPage.reservedCellsMask)
         }
     }
 
@@ -79,14 +79,14 @@ class WorkspaceResolverTest {
             val folder = Folder(id = 7, title = "Tools", cellIndex = cell)
             val layout = WorkspaceResolver.workspaceLayout(listOf(visible), apps, listOf(folder), grid = grid)
             assertEquals(expected, layout.cells)
-            assertEquals(-1, layout.reservedCellsMask)
+            assertEquals(-1L, layout.reservedCellsMask)
 
             val otherPage = WorkspaceResolver.workspaceLayout(listOf(visible), apps, listOf(folder.copy(pageId = 2)), grid = grid)
             assertEquals(expected, otherPage.cells)
-            assertEquals(0, otherPage.reservedCellsMask)
+            assertEquals(0L, otherPage.reservedCellsMask)
             val dock = WorkspaceResolver.workspaceLayout(listOf(visible), apps, listOf(folder.copy(container = Container.DOCK)), grid = grid)
             assertEquals(expected, dock.cells)
-            assertEquals(0, dock.reservedCellsMask)
+            assertEquals(0L, dock.reservedCellsMask)
         }
     }
 
@@ -99,21 +99,21 @@ class WorkspaceResolverTest {
         val expected = mapOf(2 to CellContent.App(app(keyA), pinId = 1L))
         val pinLayout = WorkspaceResolver.workspaceLayout(listOf(visible, invalid), apps, emptyList())
         assertEquals(expected, pinLayout.cells)
-        assertEquals(-1, pinLayout.reservedCellsMask)
+        assertEquals(-1L, pinLayout.reservedCellsMask)
         val folderLayout = WorkspaceResolver.workspaceLayout(listOf(visible), apps, listOf(folder))
         assertEquals(expected, folderLayout.cells)
-        assertEquals(-1, folderLayout.reservedCellsMask)
+        assertEquals(-1L, folderLayout.reservedCellsMask)
     }
 
     @Test
     fun `fractional hidden pins reserve every covered cell`() {
         val hidden = WorkspaceItem(1, keyA, Container.WORKSPACE, cellIndex = 4, exactX = 0f, exactY = 1.5f)
         val hiddenLayout = WorkspaceResolver.workspaceLayout(listOf(hidden), emptyMap(), emptyList())
-        assertEquals((1 shl 4) or (1 shl 8), hiddenLayout.reservedCellsMask)
+        assertEquals((1L shl 4) or (1L shl 8), hiddenLayout.reservedCellsMask)
 
         val visible = WorkspaceItem(2, keyB, Container.WORKSPACE, cellIndex = 6, exactX = 2f, exactY = 1.5f)
         val layout = WorkspaceResolver.workspaceLayout(listOf(hidden, visible), mapOf(keyB to app(keyB)), emptyList())
-        assertTrue(layout.reservedCellsMask and (1 shl 10) != 0)
+        assertTrue(layout.reservedCellsMask and (1L shl 10) != 0L)
         assertEquals(CellContent.App(app(keyB), 2f, 1.5f, pinId = 2L), layout.cells[6])
     }
 

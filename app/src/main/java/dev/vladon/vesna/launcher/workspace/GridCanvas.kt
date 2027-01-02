@@ -12,6 +12,7 @@ data class GridCanvas(val columns: Int, val rows: Int, val subgrid: Boolean = fa
     }
 
     val capacity: Int = columns * rows
+    val fullMask: Long = (1L shl capacity) - 1L
 
     fun isValidCell(cellIndex: Int): Boolean = cellIndex in 0 until capacity
 
@@ -19,14 +20,14 @@ data class GridCanvas(val columns: Int, val rows: Int, val subgrid: Boolean = fa
 
     fun columnOf(cellIndex: Int): Int = cellIndex % columns
 
-    internal fun rectangleMask(cell: Int, spanX: Int, spanY: Int): Int? {
+    internal fun rectangleMask(cell: Int, spanX: Int, spanY: Int): Long? {
         if (!isValidCell(cell) || spanX <= 0 || spanY <= 0 ||
             spanX > columns - columnOf(cell) || spanY > rows - rowOf(cell)
         ) return null
-        var mask = 0
+        var mask = 0L
         for (y in 0 until spanY) {
             for (x in 0 until spanX) {
-                mask = mask or (1 shl (cell + y * columns + x))
+                mask = mask or (1L shl (cell + y * columns + x))
             }
         }
         return mask
@@ -88,10 +89,11 @@ data class GridCanvas(val columns: Int, val rows: Int, val subgrid: Boolean = fa
 
     companion object {
         const val MIN_COLUMNS = 2
-        const val MAX_COLUMNS = 5
+        const val MAX_COLUMNS = 6
         const val MIN_ROWS = 2
-        const val MAX_ROWS = 6
+        const val MAX_ROWS = 7
         val DEFAULT = GridCanvas(columns = 4, rows = 5)
+        val FIRST_RUN_DEFAULT = GridCanvas(columns = 5, rows = 6, subgrid = true)
 
         /** Default favorite slots per dock page, independent of the workspace grid. */
         const val DOCK_CAPACITY = 5

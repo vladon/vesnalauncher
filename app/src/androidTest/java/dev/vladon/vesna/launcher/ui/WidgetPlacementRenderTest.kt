@@ -5,6 +5,8 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.vladon.vesna.launcher.R
+import dev.vladon.vesna.launcher.apps.AppKey
+import dev.vladon.vesna.launcher.apps.LauncherApp
 import dev.vladon.vesna.launcher.VesnaApplication
 import dev.vladon.vesna.launcher.data.WorkspacePageEntity
 import dev.vladon.vesna.launcher.data.WidgetEntity
@@ -65,6 +67,46 @@ class WidgetPlacementRenderTest {
             val cell = workspace.findChildForCell(0) as WidgetCellView
             assertTrue("The quarantined widget must retain a placeholder", cell.childCount > 0)
             bitmap.recycle()
+        }
+    }
+
+    @Test
+    fun overlappingWidgetRendersAboveButKeepsTheAppAccessible() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.runOnMainSync {
+            val workspace = WorkspaceView(instrumentation.targetContext)
+            val app = LauncherApp(AppKey("qa", "qa.App"), "QA app")
+            val widget = WidgetEntity(
+                id = 1,
+                appWidgetId = 1,
+                providerPackage = "qa",
+                providerClass = "qa.Widget",
+                pageId = 1,
+                cellIndex = 0,
+                spanX = 1,
+                spanY = 1,
+                ownerToken = null,
+            )
+            workspace.widgetCanAttach = { false }
+            workspace.bind(GridCanvas.DEFAULT, mapOf(0 to CellContent.App(app)), widgets = listOf(widget))
+            val size = android.view.View.MeasureSpec.makeMeasureSpec(800, android.view.View.MeasureSpec.EXACTLY)
+            workspace.measure(size, size)
+            workspace.layout(0, 0, 800, 800)
+
+            val appView = workspace.findChildForCell(0) as AppIconView
+            val widgetView = workspace.findWidgetView(widget.id) as WidgetCellView
+            assertEquals(android.view.View.VISIBLE, widgetView.visibility)
+            assertEquals(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_AUTO, widgetView.importantForAccessibility)
+            assertTrue(appView.isImportantForAccessibility)
+            assertTrue(widgetView.isImportantForAccessibility)
+            assertTrue(appView.isFocusable)
+            assertTrue(widgetView.isFocusable)
+            assertEquals(workspace.childCount - 1, workspace.indexOfChild(widgetView))
+            assertEquals(CellContent.App(app), workspace.contentAt(0))
+            val appCenterX = appView.width / 2f
+            val appCenterY = appView.height / 2f
+            val local = workspace.contentAtLocal(appView.left + appCenterX, appView.top + appCenterY)
+            assertEquals(CellContent.WidgetCell(widget), local?.second)
         }
     }
 
