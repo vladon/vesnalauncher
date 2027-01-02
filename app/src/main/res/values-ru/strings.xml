@@ -553,6 +553,8 @@
     <string name="settings_palette_unavailable">Недоступно — используются цвета Vesna</string>
     <string name="settings_show_app_names">Показывать названия приложений</string>
     <string name="settings_show_app_names_detail">На рабочем столе, в доке, в списке приложений и в папках</string>
+    <string name="settings_show_undo_bar">Показывать отмену</string>
+    <string name="settings_show_undo_bar_detail">Показывать действие «Отменить» при удалении папок и виджетов</string>
 
     <!-- Меню рабочего стола и дока -->
     <string name="menu_add_to_workspace">Добавить на рабочий стол</string>

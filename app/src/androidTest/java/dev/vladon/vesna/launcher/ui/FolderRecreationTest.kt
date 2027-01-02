@@ -29,6 +29,7 @@ import dev.vladon.vesna.launcher.data.FolderEntity
 import dev.vladon.vesna.launcher.data.GestureTargetStore
 import dev.vladon.vesna.launcher.data.WorkspaceItemEntity
 import dev.vladon.vesna.launcher.data.WorkspacePageEntity
+import dev.vladon.vesna.launcher.settings.AppearancePreferences
 import dev.vladon.vesna.launcher.settings.DockPreferences
 import dev.vladon.vesna.launcher.settings.DrawerPreferences
 import dev.vladon.vesna.launcher.settings.GestureAction
@@ -798,6 +799,8 @@ class FolderRecreationTest {
     fun dockFolderMenuOpensTheSameEditorAndSaves() = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
+        val appearance = AppearancePreferences(context)
+        val previousUndoBar = appearance.showUndoBar
         val automation = instrumentation.uiAutomation
         val graph = VesnaApplication.graph(context)
         val controller = graph.controller
@@ -860,6 +863,7 @@ class FolderRecreationTest {
         }
         var failure: Throwable? = null
         try {
+            appearance.showUndoBar = true
             serviceInfo.flags = previousFlags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
             automation.serviceInfo = serviceInfo
             awaitState(controller, "fixture dock folder") {
@@ -1000,12 +1004,32 @@ class FolderRecreationTest {
                     assertTrue(requireNotNull(dock.childAtPin(index)).performAccessibilityAction(R.id.folder_accessibility_open, null))
                 }
                 await("Dock folder can still be opened accessibly") { node(context.getString(R.string.folder_options)) != null }
+                scenario.onActivity { it.findViewById<DrawerView>(R.id.drawer).close() }
+                ParcelFileDescriptor.AutoCloseInputStream(
+                    automation.executeShellCommand("input keyevent ${KeyEvent.KEYCODE_BACK}"),
+                ).use { it.readBytes() }
+                await("Back dismisses the open dock folder") { node(context.getString(R.string.folder_options)) == null }
+                appearance.showUndoBar = false
+                scenario.onActivity { activity ->
+                    val dock = activity.findViewById<DockView>(R.id.dock)
+                    val index = controller.state.value.dock.entries.indexOfFirst { entry ->
+                        entry is DockEntry.Folder && entry.folder.id == folderId
+                    }
+                    assertTrue(requireNotNull(dock.childAtPin(index)).performLongClick())
+                }
+                click(context.getString(R.string.folder_unpin))
+                awaitState(controller, "dock folder removed without undo bar") { folderId !in it.folders }
+                assertNull(folders.getById(folderId))
+                assertTrue(items.folderMembersInOrder(folderId).isEmpty())
+                assertNull(node(context.getString(R.string.folder_unpinned)))
+                assertNull(node(context.getString(R.string.folder_unpin_undo)))
             }
         } catch (error: Throwable) {
             failure = error
             throw error
         } finally {
             try {
+                appearance.showUndoBar = previousUndoBar
                 serviceInfo.flags = previousFlags
                 automation.serviceInfo = serviceInfo
                 db.withTransaction {

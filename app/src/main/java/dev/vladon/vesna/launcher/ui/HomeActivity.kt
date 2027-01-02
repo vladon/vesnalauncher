@@ -6509,7 +6509,7 @@ class HomeActivity : ComponentActivity() {
             var undo = false
             val result: FolderRestoreResult?
             try {
-                if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                if (appearance.showUndoBar && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                     undo = homeSnackbar.showSnackbar(
                         FolderUndoVisuals(
                             getString(R.string.folder_unpinned),
@@ -7769,7 +7769,7 @@ class HomeActivity : ComponentActivity() {
             try {
                 withContext(NonCancellable) { removed = widgetHostManager.remove(widget) }
                 if (!removed) return@launch
-                if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                if (appearance.showUndoBar && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                     undo = homeSnackbar.showSnackbar(
                         FolderUndoVisuals(
                             getString(R.string.widget_removed),

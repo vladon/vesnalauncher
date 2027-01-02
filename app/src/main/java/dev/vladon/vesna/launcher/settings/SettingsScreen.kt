@@ -1092,6 +1092,9 @@ internal fun SettingsScreen(
                                     onTestNotification, searchTarget, palette, effectiveThemeMode,
                                 )
                                 SettingsPage.APPEARANCE -> {
+                                    val context = LocalContext.current
+                                    val appearancePreferences = remember(context) { AppearancePreferences(context) }
+                                    var showUndoBar by remember(appearancePreferences) { mutableStateOf(appearancePreferences.showUndoBar) }
                                     IconStyleLink { onNavigate(SettingsPage.ICON_STYLE, null) }
                                     ListItem(
                                         headlineContent = { Text(stringResource(R.string.settings_style_popup), style = homePreferenceStyle()) },
@@ -1121,6 +1124,16 @@ internal fun SettingsScreen(
                                         SettingsSwitch(
                                             R.string.settings_show_app_names, R.string.settings_show_app_names_detail,
                                             showAppNames, onShowAppNamesChanged,
+                                        )
+                                    }
+                                    Spacer(Modifier.height(8.dp))
+                                    SearchTarget(searchTarget == R.string.settings_show_undo_bar) {
+                                        SettingsSwitch(
+                                            R.string.settings_show_undo_bar, R.string.settings_show_undo_bar_detail,
+                                            showUndoBar, {
+                                                showUndoBar = it
+                                                appearancePreferences.showUndoBar = it
+                                            },
                                         )
                                     }
                                 }
@@ -1419,6 +1432,7 @@ private fun SettingsDirectory(
                     SearchEntry(SettingsPage.ICON_STYLE, R.string.settings_icon_pack, R.string.settings_icon_pack_detail),
                     SearchEntry(SettingsPage.APPEARANCE, R.string.settings_palette, R.string.settings_palette_detail),
                     SearchEntry(SettingsPage.APPEARANCE, R.string.settings_show_app_names, R.string.settings_show_app_names_detail),
+                    SearchEntry(SettingsPage.APPEARANCE, R.string.settings_show_undo_bar, R.string.settings_show_undo_bar_detail),
                 )
                 for (entry in entries) {
                     val title = stringResource(entry.title)

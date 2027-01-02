@@ -146,6 +146,7 @@ class SettingsResetTest {
         drawer.tabBarPlacement = DrawerTabBarPlacement.BOTTOM
         drawer.foldersFirst = false
         search.foldersEnabled = true
+        AppearancePreferences(context).showUndoBar = false
         workspace.setGestureBinding(GestureId.SWIPE_DOWN, GestureAction.NONE)
         workspace.setGestureBinding(GestureId.PINCH_IN, GestureAction.OPEN_SETTINGS)
         prefs.edit().putBoolean("workspace_seeded", true).putLong("workspace_active_page", 12)
@@ -157,8 +158,10 @@ class SettingsResetTest {
             .putString("theme_mode", ThemeMode.DARK.preferenceValue).apply()
 
         assertTrue(workspace.resetSettings())
+        assertTrue(AppearancePreferences(context).showUndoBar)
         val after = prefs.all
         assertTrue(workspace.resetSettings())
+        assertTrue(AppearancePreferences(context).showUndoBar)
         assertEquals(after, prefs.all)
         assertEquals(hidden, drawer.hiddenApps)
         assertEquals(12L, after["workspace_active_page"])
